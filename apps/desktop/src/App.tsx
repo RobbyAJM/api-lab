@@ -1,5 +1,6 @@
 import React, { useEffect, useState, useRef } from 'react';
 import { useQuery } from '@tanstack/react-query';
+import { useShallow } from 'zustand/react/shallow';
 import { useAppStore } from './store/useAppStore';
 import { apiRequest } from './api/client';
 import { useWorkspaceSync } from './hooks/useWorkspaceSync';
@@ -78,7 +79,47 @@ export const App: React.FC = () => {
     setAppSettingsOpen,
     backendUnavailable,
     setBackendUnavailable,
-  } = useAppStore();
+  } = useAppStore(
+    useShallow((s) => ({
+      token: s.token,
+      setAuth: s.setAuth,
+      setWorkspaces: s.setWorkspaces,
+      openEndpoints: s.openEndpoints,
+      openEndpoint: s.openEndpoint,
+      activeEndpoint: s.activeEndpoint,
+      activeEndpointId: s.activeEndpointId,
+      closeEndpoint: s.closeEndpoint,
+      closeOtherEndpoints: s.closeOtherEndpoints,
+      closeAllEndpoints: s.closeAllEndpoints,
+      openWorkflows: s.openWorkflows,
+      openWorkflow: s.openWorkflow,
+      activeWorkflow: s.activeWorkflow,
+      activeWorkflowId: s.activeWorkflowId,
+      activeWorkbenchTabKind: s.activeWorkbenchTabKind,
+      closeWorkflow: s.closeWorkflow,
+      openAuthModal: s.openAuthModal,
+      envModalOpen: s.envModalOpen,
+      setEnvModalOpen: s.setEnvModalOpen,
+      membersModalOpen: s.membersModalOpen,
+      setMembersModalOpen: s.setMembersModalOpen,
+      workspaceModalOpen: s.workspaceModalOpen,
+      setWorkspaceModalOpen: s.setWorkspaceModalOpen,
+      workspaceDropdownOpen: s.workspaceDropdownOpen,
+      setWorkspaceDropdownOpen: s.setWorkspaceDropdownOpen,
+      endpointSearchOpen: s.endpointSearchOpen,
+      setEndpointSearchOpen: s.setEndpointSearchOpen,
+      commandPaletteOpen: s.commandPaletteOpen,
+      setCommandPaletteOpen: s.setCommandPaletteOpen,
+      shortcutsHelpOpen: s.shortcutsHelpOpen,
+      setShortcutsHelpOpen: s.setShortcutsHelpOpen,
+      themeModalOpen: s.themeModalOpen,
+      setThemeModalOpen: s.setThemeModalOpen,
+      appSettingsOpen: s.appSettingsOpen,
+      setAppSettingsOpen: s.setAppSettingsOpen,
+      backendUnavailable: s.backendUnavailable,
+      setBackendUnavailable: s.setBackendUnavailable,
+    }))
+  );
 
   // Vertical resizer state between Request & Response
   const [requestHeightPercent, setRequestHeightPercent] = useState<number>(() => {

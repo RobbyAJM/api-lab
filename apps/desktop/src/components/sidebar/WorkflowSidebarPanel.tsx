@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useShallow } from 'zustand/react/shallow';
 import type { Workflow, WorkflowSummary } from '@api-lab/api-types';
 import {
   Check,
@@ -32,7 +33,16 @@ export const WorkflowSidebarPanel: React.FC<{
     openWorkflow,
     updateOpenWorkflow,
     closeWorkflow,
-  } = useAppStore();
+  } = useAppStore(
+    useShallow((s) => ({
+      activeWorkspaceId: s.activeWorkspaceId,
+      activeWorkflowId: s.activeWorkflowId,
+      activeWorkbenchTabKind: s.activeWorkbenchTabKind,
+      openWorkflow: s.openWorkflow,
+      updateOpenWorkflow: s.updateOpenWorkflow,
+      closeWorkflow: s.closeWorkflow,
+    }))
+  );
   const workflowRuns = useWorkflowRunStore((s) => s.runs);
 
   const [searchQuery, setSearchQuery] = useState('');

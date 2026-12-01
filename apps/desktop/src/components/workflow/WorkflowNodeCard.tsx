@@ -138,7 +138,7 @@ function handleTopPercent(index: number, total: number): string {
   return `${Math.round(step * (index + 1))}%`;
 }
 
-export const WorkflowNodeCard: React.FC<NodeProps> = ({ data, selected }) => {
+const WorkflowNodeCardInner: React.FC<NodeProps> = ({ data, selected }) => {
   const nodeData = data as WorkflowCanvasNodeData;
   const nodeType = nodeData.nodeType || 'http_request';
   const ports = getNodePortLayout(nodeType);
@@ -349,3 +349,6 @@ export const WorkflowNodeCard: React.FC<NodeProps> = ({ data, selected }) => {
     </div>
   );
 };
+
+export const WorkflowNodeCard = React.memo(WorkflowNodeCardInner);
+WorkflowNodeCard.displayName = 'WorkflowNodeCard';

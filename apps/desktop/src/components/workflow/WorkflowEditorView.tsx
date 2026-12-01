@@ -22,7 +22,6 @@ import type {
   WorkflowDefinition,
   WorkflowEdge,
   WorkflowFileMeta,
-  WorkflowNode,
   WorkflowNodeData,
   WorkflowNodeType,
   WorkflowRun,
@@ -46,22 +45,44 @@ import {
 import { apiRequest } from '../../api/client';
 import { useAppStore } from '../../store/useAppStore';
 import {
-  createEmptyWorkflowRuntime,
+  EMPTY_WORKFLOW_RUNTIME,
   useWorkflowRunStore,
 } from '../../store/useWorkflowRunStore';
 import { createNativeWorkflowAdapter } from '../../utils/workflowNativeAdapter';
+import {
+  applyWorkflowEdgeChanges,
+  applyWorkflowNodeChanges,
+  areStringSetsEqual,
+  createWorkflowDraftSyncController,
+  detectNodeDragStateChange,
+  getPrimarySelectedNodeId,
+  hasSelectionChanges,
+  hasWorkflowEdgeDataChanges,
+  hasWorkflowNodeDataChanges,
+  normalizeWorkflowDefinition,
+  projectWorkflowEdgesToReactFlow,
+  projectWorkflowNodesToReactFlow,
+  recordNodeDimensionChanges,
+  resolveSelectedIdsFromChanges,
+  type NodeMeasuredSize,
+  type ProjectedCanvasEdge,
+  type ProjectedCanvasNode,
+  type ProjectedEdgeCacheEntry,
+  type ProjectedNodeCacheEntry,
+  type WorkflowDraftSyncController,
+} from '../../utils/workflowCanvasSync';
 import {
   createDefaultWorkflowDefinition,
   createNodeForEndpoint,
   createUtilityNode,
   createWorkflowId,
   findMissingEndpointNodeIds,
-  isWorkflowDirty,
+  normalizeWorkflowDefinitionForDirtyCheck,
   validateWorkflowConnection,
 } from '../../utils/workflowSchema';
 import { autoLayoutWorkflowNodes } from '../../utils/workflowLayout';
 import { WorkflowNodeCard, type WorkflowCanvasNodeData } from './WorkflowNodeCard';
-import { WorkflowAnimatedEdge, type WorkflowAnimatedEdgeData } from './WorkflowAnimatedEdge';
+import { WorkflowAnimatedEdge } from './WorkflowAnimatedEdge';
 import { WorkflowNodePickerModal } from './WorkflowNodePickerModal';
 import { WorkflowFilesDrawer } from './WorkflowFilesDrawer';
 import { WorkflowInspectorPanel } from './WorkflowInspectorPanel';
@@ -73,6 +94,24 @@ const NODE_TYPES = {
 
 const EDGE_TYPES = {
   workflowEdge: WorkflowAnimatedEdge,
+};
+
+const EMPTY_ENDPOINTS: WorkspaceEndpointSummary[] = [];
+const EMPTY_COLLECTIONS: Collection[] = [];
+const EMPTY_ENV_VARS: VariableResponse[] = [];
+const EMPTY_FILES: WorkflowFileMeta[] = [];
+const EMPTY_RUNS: WorkflowRun[] = [];
+const EMPTY_ID_SET: ReadonlySet<string> = new Set();
+const FIT_VIEW_OPTIONS = { padding: 0.24 };
+const PRO_OPTIONS = { hideAttribution: true };
+const DELETE_KEY_CODE = ['Backspace', 'Delete'];
+const MINIMAP_STYLE: React.CSSProperties = {
+  width: 156,
+  height: 98,
+  borderRadius: 5,
+  border: '1px solid rgb(var(--color-zinc-800))',
+  bottom: 36,
+  right: 12,
 };
 
 function minimapNodeColor(node: Node): string {
@@ -160,21 +199,26 @@ const WorkflowCanvasControls: React.FC<{
 const WorkflowEditorInner: React.FC<{ workflow: Workflow }> = ({ workflow }) => {
   const queryClient = useQueryClient();
   const { fitView, setCenter, getNodes } = useReactFlow();
-  const {
-    activeWorkspaceId,
-    activeEnvironmentId,
-    updateOpenWorkflow,
-    setWorkflowDraft,
-    clearWorkflowDraft,
-    openEndpoint,
-  } = useAppStore();
+  const activeWorkspaceId = useAppStore((s) => s.activeWorkspaceId);
+  const activeEnvironmentId = useAppStore((s) => s.activeEnvironmentId);
+  const updateOpenWorkflow = useAppStore((s) => s.updateOpenWorkflow);
+  const setWorkflowDraft = useAppStore((s) => s.setWorkflowDraft);
+  const clearWorkflowDraft = useAppStore((s) => s.clearWorkflowDraft);
+  const openEndpoint = useAppStore((s) => s.openEndpoint);
 
   const runtime = useWorkflowRunStore(
-    (s) => s.runs[workflow.id] || createEmptyWorkflowRuntime()
+    (s) => s.runs[workflow.id] ?? EMPTY_WORKFLOW_RUNTIME
   );
   const startRun = useWorkflowRunStore((s) => s.startRun);
   const stopRun = useWorkflowRunStore((s) => s.stopRun);
   const clearRun = useWorkflowRunStore((s) => s.clearRun);
+
+  const measuredRef = useRef<Map<string, NodeMeasuredSize>>(new Map());
+  const nodeProjectionCacheRef = useRef<Map<string, ProjectedNodeCacheEntry>>(new Map());
+  const edgeProjectionCacheRef = useRef<Map<string, ProjectedEdgeCacheEntry>>(new Map());
+  const prevRfNodesRef = useRef<ProjectedCanvasNode[] | undefined>(undefined);
+  const prevRfEdgesRef = useRef<ProjectedCanvasEdge[] | undefined>(undefined);
+  const prevMissingEndpointIdsRef = useRef<ReadonlySet<string>>(EMPTY_ID_SET);
 
   const initialDraft = useAppStore.getState().workflowDrafts[workflow.id];
   const [name, setName] = useState(workflow.name);
@@ -184,11 +228,58 @@ const WorkflowEditorInner: React.FC<{ workflow: Workflow }> = ({ workflow }) => 
   const currentVersionRef = useRef(workflow.version);
   currentVersionRef.current = currentVersion;
 
-  const [definition, setDefinition] = useState<WorkflowDefinition>(
-    () => initialDraft || workflow.definition || createDefaultWorkflowDefinition()
+  const [definition, setDefinition] = useState<WorkflowDefinition>(() =>
+    normalizeWorkflowDefinition(initialDraft || workflow.definition, createDefaultWorkflowDefinition)
   );
+  // Authoritative ref updated ONLY through updateDefinition (never overwritten during render)
+  // so concrete value updates prevent React 18 mixed-lane rebase re-allocation loops.
+  const definitionRef = useRef<WorkflowDefinition>(definition);
+
+  const updateDefinition = useCallback(
+    (updater: WorkflowDefinition | ((prev: WorkflowDefinition) => WorkflowDefinition)) => {
+      const prev = definitionRef.current;
+      const next = typeof updater === 'function' ? updater(prev) : updater;
+      if (next === prev) return;
+      definitionRef.current = next;
+      setDefinition(next);
+    },
+    []
+  );
+
   const [runMode, setRunMode] = useState<WorkflowRunMode>('test');
-  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
+  const [selectedNodeIds, setSelectedNodeIds] = useState<ReadonlySet<string>>(EMPTY_ID_SET);
+  const selectedNodeIdsRef = useRef<ReadonlySet<string>>(EMPTY_ID_SET);
+  const updateSelectedNodeIds = useCallback((next: ReadonlySet<string>) => {
+    if (areStringSetsEqual(selectedNodeIdsRef.current, next)) return;
+    selectedNodeIdsRef.current = next;
+    setSelectedNodeIds(next);
+  }, []);
+
+  const [selectedEdgeIds, setSelectedEdgeIds] = useState<ReadonlySet<string>>(EMPTY_ID_SET);
+  const selectedEdgeIdsRef = useRef<ReadonlySet<string>>(EMPTY_ID_SET);
+  const updateSelectedEdgeIds = useCallback((next: ReadonlySet<string>) => {
+    if (areStringSetsEqual(selectedEdgeIdsRef.current, next)) return;
+    selectedEdgeIdsRef.current = next;
+    setSelectedEdgeIds(next);
+  }, []);
+
+  const selectSingleNode = useCallback(
+    (nodeId: string | null) => {
+      if (nodeId === null) {
+        updateSelectedNodeIds(EMPTY_ID_SET);
+      } else {
+        const curr = selectedNodeIdsRef.current;
+        if (curr.size !== 1 || !curr.has(nodeId)) {
+          updateSelectedNodeIds(new Set([nodeId]));
+        }
+      }
+      if (selectedEdgeIdsRef.current.size > 0) {
+        updateSelectedEdgeIds(EMPTY_ID_SET);
+      }
+    },
+    [updateSelectedNodeIds, updateSelectedEdgeIds]
+  );
+
   const [pickerOpen, setPickerOpen] = useState(false);
   const [filesDrawerOpen, setFilesDrawerOpen] = useState(false);
   const [consoleExpanded, setConsoleExpanded] = useState(true);
@@ -197,54 +288,80 @@ const WorkflowEditorInner: React.FC<{ workflow: Workflow }> = ({ workflow }) => 
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [conflictRemote, setConflictRemote] = useState<Workflow | null>(null);
 
-  // Sync draft state for dirty indicator in workbench tab bar
+  const savedDefinitionDigest = useMemo(
+    () => normalizeWorkflowDefinitionForDirtyCheck(workflow.definition),
+    [workflow.definition]
+  );
+
+  const draftSyncRef = useRef<WorkflowDraftSyncController | null>(null);
+  if (!draftSyncRef.current) {
+    draftSyncRef.current = createWorkflowDraftSyncController({
+      savedDigest: savedDefinitionDigest,
+      onSyncDraft: (draft) => setWorkflowDraft(workflow.id, draft),
+      onClearDraft: () => clearWorkflowDraft(workflow.id),
+      dragFallbackMs: 300,
+    });
+  }
+
+  // Sync draft state for dirty indicator in workbench tab bar (deferred while dragging)
   useEffect(() => {
-    if (isWorkflowDirty(workflow.definition, definition)) {
-      setWorkflowDraft(workflow.id, definition);
-    } else {
-      clearWorkflowDraft(workflow.id);
-    }
-  }, [definition, workflow.definition, workflow.id, setWorkflowDraft, clearWorkflowDraft]);
+    const controller = draftSyncRef.current;
+    if (!controller) return;
+    controller.setSavedDigest(savedDefinitionDigest);
+    controller.notifyDefinition(definition);
+  }, [definition, savedDefinitionDigest]);
+
+  useEffect(() => {
+    const handleWindowBlur = () => {
+      draftSyncRef.current?.setDragging(false);
+      draftSyncRef.current?.flush();
+    };
+    window.addEventListener('blur', handleWindowBlur);
+    return () => {
+      window.removeEventListener('blur', handleWindowBlur);
+      draftSyncRef.current?.dispose();
+    };
+  }, []);
 
   // Fetch same-workspace endpoints
-  const { data: workspaceEndpoints = [] } = useQuery<WorkspaceEndpointSummary[]>({
+  const { data: workspaceEndpoints = EMPTY_ENDPOINTS } = useQuery<WorkspaceEndpointSummary[]>({
     queryKey: ['workspace_endpoints', activeWorkspaceId],
     queryFn: () =>
       activeWorkspaceId
         ? apiRequest<WorkspaceEndpointSummary[]>(`/workspaces/${activeWorkspaceId}/endpoints`)
-        : Promise.resolve([]),
+        : Promise.resolve(EMPTY_ENDPOINTS),
     enabled: !!activeWorkspaceId,
   });
 
   // Fetch workspace collections (for auth/header inheritance)
-  const { data: collections = [] } = useQuery<Collection[]>({
+  const { data: collections = EMPTY_COLLECTIONS } = useQuery<Collection[]>({
     queryKey: ['collections', activeWorkspaceId],
     queryFn: () =>
       activeWorkspaceId
         ? apiRequest<Collection[]>(`/workspaces/${activeWorkspaceId}/collections`)
-        : Promise.resolve([]),
+        : Promise.resolve(EMPTY_COLLECTIONS),
     enabled: !!activeWorkspaceId,
   });
 
   // Fetch active environment variables
-  const { data: envVars = [] } = useQuery<VariableResponse[]>({
+  const { data: envVars = EMPTY_ENV_VARS } = useQuery<VariableResponse[]>({
     queryKey: ['variables', activeEnvironmentId],
     queryFn: () =>
       activeEnvironmentId
         ? apiRequest<VariableResponse[]>(`/environments/${activeEnvironmentId}/variables`)
-        : Promise.resolve([]),
+        : Promise.resolve(EMPTY_ENV_VARS),
     enabled: !!activeEnvironmentId,
   });
 
   // Fetch workflow stored files metadata
-  const { data: workflowFiles = [], refetch: refetchFiles } = useQuery<WorkflowFileMeta[]>({
+  const { data: workflowFiles = EMPTY_FILES, refetch: refetchFiles } = useQuery<WorkflowFileMeta[]>({
     queryKey: ['workflow_files', workflow.id],
     queryFn: () => apiRequest<WorkflowFileMeta[]>(`/workflows/${workflow.id}/files`),
     initialData: workflow.files,
   });
 
   // Fetch workflow run history
-  const { data: runHistory = [], refetch: refetchRuns } = useQuery<WorkflowRun[]>({
+  const { data: runHistory = EMPTY_RUNS, refetch: refetchRuns } = useQuery<WorkflowRun[]>({
     queryKey: ['workflow_runs', workflow.id],
     queryFn: () => apiRequest<WorkflowRun[]>(`/workflows/${workflow.id}/runs`),
   });
@@ -259,66 +376,78 @@ const WorkflowEditorInner: React.FC<{ workflow: Workflow }> = ({ workflow }) => 
     return map;
   }, [envVars, definition.variables, runtime.variables]);
 
-  const missingEndpointNodeIds = useMemo(
-    () => findMissingEndpointNodeIds(definition, workspaceEndpoints),
-    [definition, workspaceEndpoints]
+  const missingEndpointNodeIds = useMemo(() => {
+    const next = findMissingEndpointNodeIds(definition, workspaceEndpoints);
+    if (areStringSetsEqual(prevMissingEndpointIdsRef.current, next)) {
+      return prevMissingEndpointIdsRef.current;
+    }
+    prevMissingEndpointIdsRef.current = next;
+    return next;
+  }, [definition, workspaceEndpoints]);
+
+  const primarySelectedNodeId = useMemo(
+    () => getPrimarySelectedNodeId(selectedNodeIds, definition.nodes),
+    [selectedNodeIds, definition.nodes]
   );
 
   const selectedNode = useMemo(
-    () => definition.nodes.find((n) => n.id === selectedNodeId) || null,
-    [definition.nodes, selectedNodeId]
+    () =>
+      primarySelectedNodeId
+        ? definition.nodes.find((n) => n.id === primarySelectedNodeId) || null
+        : null,
+    [definition.nodes, primarySelectedNodeId]
   );
 
-  const handleDeleteEdge = useCallback((edgeId: string) => {
-    setDefinition((prev) => ({
-      ...prev,
-      edges: prev.edges.filter((e) => e.id !== edgeId),
-    }));
-  }, []);
+  const handleDeleteEdge = useCallback(
+    (edgeId: string) => {
+      updateDefinition((prev) => {
+        const nextEdges = prev.edges.filter((e) => e.id !== edgeId);
+        if (nextEdges.length === prev.edges.length) return prev;
+        return { ...prev, edges: nextEdges };
+      });
+      if (selectedEdgeIdsRef.current.has(edgeId)) {
+        const next = new Set(selectedEdgeIdsRef.current);
+        next.delete(edgeId);
+        updateSelectedEdgeIds(next.size === 0 ? EMPTY_ID_SET : next);
+      }
+    },
+    [updateDefinition, updateSelectedEdgeIds]
+  );
 
-  // Build React Flow Node[] and Edge[] projections
+  // Build React Flow Node[] and Edge[] projections while preserving per-item object identity
   const rfNodes: Node[] = useMemo(() => {
-    return definition.nodes.map((node) => ({
-      id: node.id,
-      type: 'workflowNode',
-      position: node.position,
-      selected: node.id === selectedNodeId,
-      data: {
-        ...node.data,
-        nodeType: node.type,
-        liveState: runtime.nodeStates[node.id],
-        isMissingEndpoint: missingEndpointNodeIds.has(node.id),
-      } satisfies WorkflowCanvasNodeData,
-    }));
-  }, [definition.nodes, selectedNodeId, runtime.nodeStates, missingEndpointNodeIds]);
+    const projected = projectWorkflowNodesToReactFlow({
+      nodes: definition.nodes,
+      selectedNodeIds,
+      measuredMap: measuredRef.current,
+      nodeStates: runtime.nodeStates,
+      missingEndpointNodeIds,
+      cache: nodeProjectionCacheRef.current,
+      prevArray: prevRfNodesRef.current,
+    });
+    prevRfNodesRef.current = projected;
+    return projected as unknown as Node[];
+  }, [definition.nodes, selectedNodeIds, runtime.nodeStates, missingEndpointNodeIds]);
 
   const animateEdges = definition.settings?.animate_edges !== false;
 
   const rfEdges: Edge[] = useMemo(() => {
-    return definition.edges.map((edge) => {
-      const pulse = runtime.edgePulses[edge.id];
-      const sourceState = runtime.nodeStates[edge.source];
-      return {
-        id: edge.id,
-        source: edge.source,
-        target: edge.target,
-        sourceHandle: edge.sourceHandle ?? undefined,
-        targetHandle: edge.targetHandle ?? undefined,
-        type: 'workflowEdge',
-        data: {
-          animateEdges,
-          isWorkflowRunning: runtime.isRunning,
-          isSourceListening: sourceState?.status === 'listening',
-          pulseTone: pulse?.tone,
-          pulseCount: pulse?.count,
-          lastPulseAt: pulse?.lastPulseAt,
-          edgeLabel: edge.label,
-          onDeleteEdge: handleDeleteEdge,
-        } satisfies WorkflowAnimatedEdgeData,
-      };
+    const projected = projectWorkflowEdgesToReactFlow({
+      edges: definition.edges,
+      selectedEdgeIds,
+      animateEdges,
+      isWorkflowRunning: runtime.isRunning,
+      nodeStates: runtime.nodeStates,
+      edgePulses: runtime.edgePulses,
+      onDeleteEdge: handleDeleteEdge,
+      cache: edgeProjectionCacheRef.current,
+      prevArray: prevRfEdgesRef.current,
     });
+    prevRfEdgesRef.current = projected;
+    return projected as unknown as Edge[];
   }, [
     definition.edges,
+    selectedEdgeIds,
     animateEdges,
     runtime.edgePulses,
     runtime.isRunning,
@@ -326,59 +455,94 @@ const WorkflowEditorInner: React.FC<{ workflow: Workflow }> = ({ workflow }) => 
     handleDeleteEdge,
   ]);
 
-  const onNodesChange: OnNodesChange<Node> = useCallback((changes) => {
-    setDefinition((prev) => {
-      const currentRf: Node[] = prev.nodes.map((n) => ({
-        id: n.id,
-        type: 'workflowNode',
-        position: n.position,
-        data: { ...n.data },
-      }));
-      const nextRf = changes.applyTo(currentRf);
-      const nextById = new Map<string, Node>(nextRf.map((n) => [n.id, n]));
-      const surviving: WorkflowNode[] = [];
-      for (const oldNode of prev.nodes) {
-        const updated = nextById.get(oldNode.id);
-        if (!updated) continue;
-        surviving.push({
-          ...oldNode,
-          position: updated.position,
-        });
-      }
-      const survivingIds = new Set(surviving.map((n) => n.id));
-      return {
-        ...prev,
-        nodes: surviving,
-        edges: prev.edges.filter(
-          (e) => survivingIds.has(e.source) && survivingIds.has(e.target)
-        ),
-      };
-    });
+  const handleDragStart = useCallback(() => {
+    draftSyncRef.current?.setDragging(true);
   }, []);
 
-  const onEdgesChange: OnEdgesChange<Edge> = useCallback((changes) => {
-    setDefinition((prev) => {
-      const currentRf: Edge[] = prev.edges.map((e) => ({
-        id: e.id,
-        source: e.source,
-        target: e.target,
-        sourceHandle: e.sourceHandle ?? undefined,
-        targetHandle: e.targetHandle ?? undefined,
-        type: 'workflowEdge',
-      }));
-      const nextRf = changes.applyTo(currentRf);
-      const survivingIds = new Set(nextRf.map((e) => e.id));
-      return {
-        ...prev,
-        edges: prev.edges.filter((e) => survivingIds.has(e.id)),
-      };
-    });
+  const handleDragStop = useCallback(() => {
+    draftSyncRef.current?.setDragging(false);
   }, []);
+
+  const onNodesChange: OnNodesChange<Node> = useCallback(
+    (changes) => {
+      const changeList = changes.toArray();
+      const dragState = detectNodeDragStateChange(changeList);
+      if (dragState === 'dragging') {
+        draftSyncRef.current?.setDragging(true);
+      }
+
+      // Record node measurements synchronously outside React state updaters
+      recordNodeDimensionChanges(changeList, measuredRef.current);
+
+      if (hasWorkflowNodeDataChanges(changeList)) {
+        updateDefinition((prev) => {
+          const result = applyWorkflowNodeChanges(prev.nodes, prev.edges, changeList);
+          if (!result.changed) return prev;
+          return {
+            ...prev,
+            nodes: result.nodes,
+            edges: result.edges,
+          };
+        });
+      }
+
+      if (hasSelectionChanges(changeList)) {
+        const nextSelected = resolveSelectedIdsFromChanges(
+          selectedNodeIdsRef.current,
+          changeList
+        );
+        updateSelectedNodeIds(nextSelected);
+        const newlySelectedNode = changeList.some(
+          (c) => c.type === 'select' && Boolean((c as { selected?: boolean }).selected)
+        );
+        if (newlySelectedNode && selectedEdgeIdsRef.current.size > 0) {
+          updateSelectedEdgeIds(EMPTY_ID_SET);
+        }
+      }
+
+      if (dragState === 'idle') {
+        draftSyncRef.current?.setDragging(false);
+      }
+    },
+    [updateDefinition, updateSelectedNodeIds, updateSelectedEdgeIds]
+  );
+
+  const onEdgesChange: OnEdgesChange<Edge> = useCallback(
+    (changes) => {
+      const changeList = changes.toArray();
+      if (hasWorkflowEdgeDataChanges(changeList)) {
+        updateDefinition((prev) => {
+          const result = applyWorkflowEdgeChanges(prev.edges, changeList);
+          if (!result.changed) return prev;
+          return {
+            ...prev,
+            edges: result.edges,
+          };
+        });
+      }
+
+      if (hasSelectionChanges(changeList)) {
+        const nextSelected = resolveSelectedIdsFromChanges(
+          selectedEdgeIdsRef.current,
+          changeList
+        );
+        updateSelectedEdgeIds(nextSelected);
+        const newlySelectedEdge = changeList.some(
+          (c) => c.type === 'select' && Boolean((c as { selected?: boolean }).selected)
+        );
+        if (newlySelectedEdge && selectedNodeIdsRef.current.size > 0) {
+          updateSelectedNodeIds(EMPTY_ID_SET);
+        }
+      }
+    },
+    [updateDefinition, updateSelectedEdgeIds, updateSelectedNodeIds]
+  );
 
   const onConnect = useCallback(
     (connection: Connection) => {
       if (!connection.source || !connection.target) return;
-      const check = validateWorkflowConnection(definition.nodes, definition.edges, {
+      const currDef = definitionRef.current;
+      const check = validateWorkflowConnection(currDef.nodes, currDef.edges, {
         source: connection.source,
         target: connection.target,
         sourceHandle: connection.sourceHandle,
@@ -397,31 +561,39 @@ const WorkflowEditorInner: React.FC<{ workflow: Workflow }> = ({ workflow }) => 
         targetHandle: connection.targetHandle ?? null,
         animated: true,
       };
-      setDefinition((prev) => ({
+      updateDefinition((prev) => ({
         ...prev,
         edges: [...prev.edges, newEdge],
       }));
     },
-    [definition.nodes, definition.edges]
+    [updateDefinition]
   );
 
+  const handlePaneClick = useCallback(() => {
+    selectSingleNode(null);
+  }, [selectSingleNode]);
+
+  const handleToggleLock = useCallback(() => {
+    setCanvasLocked((prev) => !prev);
+  }, []);
+
   const nextNewNodePosition = useCallback(() => {
-    const count = definition.nodes.length;
+    const count = definitionRef.current.nodes.length;
     const col = count % 4;
     const row = Math.floor(count / 4);
     return { x: 100 + col * 290, y: 120 + row * 170 };
-  }, [definition.nodes.length]);
+  }, []);
 
   const handleAddEndpointNode = useCallback(
     (endpoint: WorkspaceEndpointSummary) => {
       const node = createNodeForEndpoint(endpoint, nextNewNodePosition());
-      setDefinition((prev) => ({
+      updateDefinition((prev) => ({
         ...prev,
         nodes: [...prev.nodes, node],
       }));
-      setSelectedNodeId(node.id);
+      selectSingleNode(node.id);
     },
-    [nextNewNodePosition]
+    [nextNewNodePosition, updateDefinition, selectSingleNode]
   );
 
   const handleAddUtilityNode = useCallback(
@@ -432,13 +604,13 @@ const WorkflowEditorInner: React.FC<{ workflow: Workflow }> = ({ workflow }) => 
       >
     ) => {
       const node = createUtilityNode(type, nextNewNodePosition());
-      setDefinition((prev) => ({
+      updateDefinition((prev) => ({
         ...prev,
         nodes: [...prev.nodes, node],
       }));
-      setSelectedNodeId(node.id);
+      selectSingleNode(node.id);
     },
-    [nextNewNodePosition]
+    [nextNewNodePosition, updateDefinition, selectSingleNode]
   );
 
   const handleAddFileAssetNode = useCallback(
@@ -452,43 +624,51 @@ const WorkflowEditorInner: React.FC<{ workflow: Workflow }> = ({ workflow }) => 
         file_content_type: file.content_type,
         file_size_bytes: file.size_bytes,
       };
-      setDefinition((prev) => ({
+      updateDefinition((prev) => ({
         ...prev,
         nodes: [...prev.nodes, node],
       }));
-      setSelectedNodeId(node.id);
+      selectSingleNode(node.id);
     },
-    [nextNewNodePosition]
+    [nextNewNodePosition, updateDefinition, selectSingleNode]
   );
 
   const handleUpdateNodeData = useCallback(
     (nodeId: string, patch: Partial<WorkflowNodeData>) => {
-      setDefinition((prev) => ({
+      updateDefinition((prev) => ({
         ...prev,
         nodes: prev.nodes.map((n) =>
           n.id === nodeId ? { ...n, data: { ...n.data, ...patch } } : n
         ),
       }));
     },
-    []
+    [updateDefinition]
   );
 
-  const handleDeleteNode = useCallback((nodeId: string) => {
-    setDefinition((prev) => ({
-      ...prev,
-      nodes: prev.nodes.filter((n) => n.id !== nodeId),
-      edges: prev.edges.filter((e) => e.source !== nodeId && e.target !== nodeId),
-    }));
-    setSelectedNodeId((curr) => (curr === nodeId ? null : curr));
-  }, []);
+  const handleDeleteNode = useCallback(
+    (nodeId: string) => {
+      measuredRef.current.delete(nodeId);
+      updateDefinition((prev) => ({
+        ...prev,
+        nodes: prev.nodes.filter((n) => n.id !== nodeId),
+        edges: prev.edges.filter((e) => e.source !== nodeId && e.target !== nodeId),
+      }));
+      if (selectedNodeIdsRef.current.has(nodeId)) {
+        const next = new Set(selectedNodeIdsRef.current);
+        next.delete(nodeId);
+        updateSelectedNodeIds(next.size === 0 ? EMPTY_ID_SET : next);
+      }
+    },
+    [updateDefinition, updateSelectedNodeIds]
+  );
 
   const handleAutoLayout = useCallback(() => {
-    setDefinition((prev) => ({
+    updateDefinition((prev) => ({
       ...prev,
       nodes: autoLayoutWorkflowNodes(prev.nodes, prev.edges),
     }));
     setTimeout(() => void fitView({ padding: 0.22, duration: 220 }), 30);
-  }, [fitView]);
+  }, [fitView, updateDefinition]);
 
   const handleSave = useCallback(
     async (forceVersion?: number) => {
@@ -500,13 +680,14 @@ const WorkflowEditorInner: React.FC<{ workflow: Workflow }> = ({ workflow }) => 
           body: JSON.stringify({
             name: name.trim() || workflow.name,
             description,
-            definition,
+            definition: definitionRef.current,
             version: forceVersion ?? currentVersionRef.current,
           }),
         });
         setCurrentVersion(res.version);
         currentVersionRef.current = res.version;
         setConflictRemote(null);
+        draftSyncRef.current?.markSaved(res.definition);
         clearWorkflowDraft(workflow.id);
         updateOpenWorkflow(res);
         queryClient.setQueryData(['workflow', workflow.id], res);
@@ -534,7 +715,6 @@ const WorkflowEditorInner: React.FC<{ workflow: Workflow }> = ({ workflow }) => 
       workflow.name,
       name,
       description,
-      definition,
       clearWorkflowDraft,
       updateOpenWorkflow,
       queryClient,
@@ -567,7 +747,7 @@ const WorkflowEditorInner: React.FC<{ workflow: Workflow }> = ({ workflow }) => 
     try {
       await startRun({
         workflowId: workflow.id,
-        definition,
+        definition: definitionRef.current,
         mode: runMode,
         envVariables: envMap,
         adapter,
@@ -618,7 +798,6 @@ const WorkflowEditorInner: React.FC<{ workflow: Workflow }> = ({ workflow }) => 
     collections,
     queryClient,
     startRun,
-    definition,
     runMode,
     refetchRuns,
     activeWorkspaceId,
@@ -641,7 +820,7 @@ const WorkflowEditorInner: React.FC<{ workflow: Workflow }> = ({ workflow }) => 
 
   const focusNodeOnCanvas = useCallback(
     (nodeId: string) => {
-      setSelectedNodeId(nodeId);
+      selectSingleNode(nodeId);
       const target = getNodes().find((n) => n.id === nodeId);
       if (target) {
         void setCenter(target.position.x + 124, target.position.y + 40, {
@@ -650,10 +829,18 @@ const WorkflowEditorInner: React.FC<{ workflow: Workflow }> = ({ workflow }) => 
         });
       }
     },
-    [getNodes, setCenter]
+    [getNodes, setCenter, selectSingleNode]
   );
 
-  const dirty = isWorkflowDirty(workflow.definition, definition) || name !== workflow.name || description !== (workflow.description || '');
+  const currentDefinitionDigest = useMemo(
+    () => normalizeWorkflowDefinitionForDirtyCheck(definition),
+    [definition]
+  );
+
+  const dirty =
+    currentDefinitionDigest !== savedDefinitionDigest ||
+    name !== workflow.name ||
+    description !== (workflow.description || '');
 
   return (
     <div className="flex-1 flex flex-col min-h-0 overflow-hidden bg-zinc-950">
@@ -807,7 +994,12 @@ const WorkflowEditorInner: React.FC<{ workflow: Workflow }> = ({ workflow }) => 
             <button
               type="button"
               onClick={() => {
-                setDefinition(conflictRemote.definition);
+                const normalized = normalizeWorkflowDefinition(
+                  conflictRemote.definition,
+                  createDefaultWorkflowDefinition
+                );
+                draftSyncRef.current?.markSaved(normalized);
+                updateDefinition(normalized);
                 setName(conflictRemote.name);
                 setDescription(conflictRemote.description || '');
                 setCurrentVersion(conflictRemote.version);
@@ -844,17 +1036,20 @@ const WorkflowEditorInner: React.FC<{ workflow: Workflow }> = ({ workflow }) => 
             onNodesChange={onNodesChange}
             onEdgesChange={onEdgesChange}
             onConnect={onConnect}
-            onNodeClick={(_e, node) => setSelectedNodeId(node.id)}
-            onPaneClick={() => setSelectedNodeId(null)}
+            onNodeDragStart={handleDragStart}
+            onNodeDragStop={handleDragStop}
+            onSelectionDragStart={handleDragStart}
+            onSelectionDragStop={handleDragStop}
+            onPaneClick={handlePaneClick}
             nodesDraggable={!canvasLocked}
             nodesConnectable={!canvasLocked}
             elementsSelectable
             fitView
-            fitViewOptions={{ padding: 0.24 }}
+            fitViewOptions={FIT_VIEW_OPTIONS}
             minZoom={0.25}
             maxZoom={2}
-            proOptions={{ hideAttribution: true }}
-            deleteKeyCode={['Backspace', 'Delete']}
+            proOptions={PRO_OPTIONS}
+            deleteKeyCode={DELETE_KEY_CODE}
           >
             <Background
               variant={BackgroundVariant.Dots}
@@ -865,14 +1060,7 @@ const WorkflowEditorInner: React.FC<{ workflow: Workflow }> = ({ workflow }) => 
             <MiniMap
               nodeColor={minimapNodeColor}
               maskColor="rgb(var(--color-zinc-950) / 0.72)"
-              style={{
-                width: 156,
-                height: 98,
-                borderRadius: 5,
-                border: '1px solid rgb(var(--color-zinc-800))',
-                bottom: 36,
-                right: 12,
-              }}
+              style={MINIMAP_STYLE}
               pannable
               zoomable
             />
@@ -881,7 +1069,7 @@ const WorkflowEditorInner: React.FC<{ workflow: Workflow }> = ({ workflow }) => 
           {/* Bottom-Left Vertical Control Rail */}
           <WorkflowCanvasControls
             locked={canvasLocked}
-            onToggleLock={() => setCanvasLocked((prev) => !prev)}
+            onToggleLock={handleToggleLock}
             onAutoLayout={handleAutoLayout}
           />
 
@@ -913,7 +1101,7 @@ const WorkflowEditorInner: React.FC<{ workflow: Workflow }> = ({ workflow }) => 
             workflowFiles={workflowFiles}
             activeVariables={activeVariables}
             onUpdateDescription={setDescription}
-            onUpdateDefinition={setDefinition}
+            onUpdateDefinition={updateDefinition}
             onUpdateNodeData={handleUpdateNodeData}
             onDeleteNode={handleDeleteNode}
             onOpenEndpointInTab={(ep) => openEndpoint(ep)}
@@ -944,10 +1132,13 @@ const WorkflowEditorInner: React.FC<{ workflow: Workflow }> = ({ workflow }) => 
   );
 };
 
-export const WorkflowEditorView: React.FC<{ workflow: Workflow }> = ({ workflow }) => {
+const WorkflowEditorViewInner: React.FC<{ workflow: Workflow }> = ({ workflow }) => {
   return (
     <ReactFlowProvider>
       <WorkflowEditorInner workflow={workflow} />
     </ReactFlowProvider>
   );
 };
+
+export const WorkflowEditorView = React.memo(WorkflowEditorViewInner);
+WorkflowEditorView.displayName = 'WorkflowEditorView';

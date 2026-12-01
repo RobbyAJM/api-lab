@@ -78,6 +78,14 @@ export function createEmptyWorkflowRuntime(): WorkflowRuntimeSnapshot {
   };
 }
 
+/**
+ * Referentially stable fallback snapshot for Zustand selectors (`useSyncExternalStore`).
+ * Never call `createEmptyWorkflowRuntime()` directly inside a selector.
+ */
+export const EMPTY_WORKFLOW_RUNTIME: WorkflowRuntimeSnapshot = Object.freeze(
+  createEmptyWorkflowRuntime()
+);
+
 interface WorkflowRunStore {
   runs: Record<string, WorkflowRuntimeSnapshot>;
   startRun: (params: {

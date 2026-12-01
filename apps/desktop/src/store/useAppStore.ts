@@ -19,7 +19,10 @@ import {
 import { useFixSessionStore } from './useFixSessionStore';
 import { useWorkflowRunStore } from './useWorkflowRunStore';
 import { isFixSessionActive } from '../utils/fixSession';
-import { isWorkflowDirty as checkWorkflowDirty } from '../utils/workflowSchema';
+import {
+  isWorkflowDirty as checkWorkflowDirty,
+  normalizeWorkflowDefinitionForDirtyCheck,
+} from '../utils/workflowSchema';
 import {
   openEndpointInTabs,
   closeEndpointInTabs,
@@ -780,16 +783,32 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   setWorkflowDraft: (workflowId, draft) => {
-    set((state) => ({
-      workflowDrafts: {
-        ...state.workflowDrafts,
-        [workflowId]: draft,
-      },
-    }));
+    set((state) => {
+      const existing = state.workflowDrafts[workflowId];
+      if (existing === draft) {
+        return state;
+      }
+      if (
+        existing &&
+        normalizeWorkflowDefinitionForDirtyCheck(existing) ===
+          normalizeWorkflowDefinitionForDirtyCheck(draft)
+      ) {
+        return state;
+      }
+      return {
+        workflowDrafts: {
+          ...state.workflowDrafts,
+          [workflowId]: draft,
+        },
+      };
+    });
   },
 
   clearWorkflowDraft: (workflowId) => {
     set((state) => {
+      if (!Object.prototype.hasOwnProperty.call(state.workflowDrafts, workflowId)) {
+        return state;
+      }
       const next = { ...state.workflowDrafts };
       delete next[workflowId];
       return { workflowDrafts: next };

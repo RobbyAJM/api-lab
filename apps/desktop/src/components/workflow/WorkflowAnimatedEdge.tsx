@@ -19,7 +19,7 @@ export interface WorkflowAnimatedEdgeData {
   [key: string]: unknown;
 }
 
-export const WorkflowAnimatedEdge: React.FC<EdgeProps> = ({
+const WorkflowAnimatedEdgeInner: React.FC<EdgeProps> = ({
   id,
   sourceX,
   sourceY,
@@ -184,3 +184,6 @@ export const WorkflowAnimatedEdge: React.FC<EdgeProps> = ({
     </>
   );
 };
+
+export const WorkflowAnimatedEdge = React.memo(WorkflowAnimatedEdgeInner);
+WorkflowAnimatedEdge.displayName = 'WorkflowAnimatedEdge';
