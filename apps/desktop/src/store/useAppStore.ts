@@ -71,6 +71,7 @@ export interface StreamMessageItem {
 
 export type SidebarTab = 'collections' | 'workflows';
 export type WorkbenchTabKind = 'endpoint' | 'workflow';
+export type AppSettingsTab = 'profile' | 'appearance' | 'general' | 'shortcuts' | 'update';
 
 interface AppState {
   token: string | null;
@@ -153,9 +154,9 @@ interface AppState {
 
   // Modals
   appSettingsOpen: boolean;
-  appSettingsTab: 'profile' | 'appearance' | 'general' | 'shortcuts';
+  appSettingsTab: AppSettingsTab;
   setAppSettingsOpen: (open: boolean) => void;
-  setAppSettingsTab: (tab: 'profile' | 'appearance' | 'general' | 'shortcuts') => void;
+  setAppSettingsTab: (tab: AppSettingsTab) => void;
   authModalOpen: boolean;
   authModalTab: 'login' | 'register' | 'forgot' | 'reset';
   envModalOpen: boolean;

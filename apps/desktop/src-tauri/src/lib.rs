@@ -253,6 +253,19 @@ pub use commands::*;
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_process::init())
+        .setup(|app| {
+            if let Err(error) = app
+                .handle()
+                .plugin(tauri_plugin_updater::Builder::new().build())
+            {
+                tracing::warn!(
+                    %error,
+                    "updater plugin did not initialize (ensure plugins.updater.pubkey is configured in tauri.conf.json)"
+                );
+            }
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             execute_http_request,
             execute_grpc_request,

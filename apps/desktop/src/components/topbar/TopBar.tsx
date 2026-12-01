@@ -5,10 +5,15 @@ import {
   ArrowRight,
   Search,
   UserPlus,
+  ArrowUpCircle,
+  RefreshCw,
 } from 'lucide-react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { invoke } from '@tauri-apps/api/core';
+import { useShallow } from 'zustand/react/shallow';
 import { useAppStore } from '../../store/useAppStore';
+import { useUpdateStore } from '../../store/useUpdateStore';
+import { formatVersionLabel } from '../../utils/appVersion';
 import { WorkspaceDropdown } from './WorkspaceDropdown';
 import { OnlineUsersPopover } from './OnlineUsersPopover';
 import { NotificationPopover } from './NotificationPopover';
@@ -18,8 +23,40 @@ import { WindowControls } from '../common/WindowControls';
 export const TopBar: React.FC = () => {
   const setEndpointSearchOpen = useAppStore((s) => s.setEndpointSearchOpen);
   const setMembersModalOpen = useAppStore((s) => s.setMembersModalOpen);
+  const setAppSettingsOpen = useAppStore((s) => s.setAppSettingsOpen);
+  const setAppSettingsTab = useAppStore((s) => s.setAppSettingsTab);
   const activeWorkspaceId = useAppStore((s) => s.activeWorkspaceId);
+  const { updateStatus, availableUpdate, downloadProgress } = useUpdateStore(
+    useShallow((s) => ({
+      updateStatus: s.status,
+      availableUpdate: s.availableUpdate,
+      downloadProgress: s.downloadProgress,
+    }))
+  );
   const lastToggleRef = useRef(0);
+
+  const showUpdateButton =
+    updateStatus === 'available' ||
+    updateStatus === 'downloading' ||
+    updateStatus === 'installing' ||
+    updateStatus === 'ready';
+  const isUpdating = updateStatus === 'downloading' || updateStatus === 'installing';
+  const updateButtonLabel =
+    updateStatus === 'ready'
+      ? 'Restart'
+      : updateStatus === 'installing'
+      ? 'Installing...'
+      : updateStatus === 'downloading'
+      ? downloadProgress?.percent !== null && downloadProgress?.percent !== undefined
+        ? `Updating ${downloadProgress.percent}%`
+        : 'Updating...'
+      : 'Update';
+  const updateButtonTooltip =
+    updateStatus === 'ready'
+      ? 'Update installed — click to open Update settings and restart'
+      : availableUpdate
+      ? `Update available: ${formatVersionLabel(availableUpdate.version)} — click to review & install`
+      : 'Update available — click to open Update settings';
 
   const toggleMaximize = () => {
     const now = Date.now();
@@ -174,6 +211,27 @@ export const TopBar: React.FC = () => {
           >
             <UserPlus size={12} className="text-zinc-400" />
             <span>Invite</span>
+          </button>
+        )}
+
+        {/* Update button (appears beside Invite when an update is available) */}
+        {showUpdateButton && (
+          <button
+            type="button"
+            onClick={() => {
+              setAppSettingsTab('update');
+              setAppSettingsOpen(true);
+            }}
+            className="flex items-center gap-1 px-2 py-0.5 rounded text-xs font-medium text-primary bg-primary/15 hover:bg-primary/25 border border-primary/35 transition tabular-nums"
+            title={updateButtonTooltip}
+            aria-label={updateButtonTooltip}
+          >
+            {isUpdating ? (
+              <RefreshCw size={12} className="animate-spin" />
+            ) : (
+              <ArrowUpCircle size={12} />
+            )}
+            <span>{updateButtonLabel}</span>
           </button>
         )}
 

@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useAppStore } from '../../store/useAppStore';
+import { useUpdateStore } from '../../store/useUpdateStore';
 import { Terminal, X, CornerDownLeft, Layers, ArrowDownUp } from 'lucide-react';
 import {
   searchCommandsForPalette,
@@ -29,6 +30,7 @@ export const CommandPaletteModal: React.FC = () => {
     setWorkspaceDropdownOpen,
     setEnvModalOpen,
     setAppSettingsOpen,
+    setAppSettingsTab,
     setShortcutsHelpOpen,
     setThemeModalOpen,
     setMembersModalOpen,
@@ -108,6 +110,11 @@ export const CommandPaletteModal: React.FC = () => {
         break;
       case 'open_settings':
         setAppSettingsOpen(true);
+        break;
+      case 'check_for_updates':
+        setAppSettingsTab('update');
+        setAppSettingsOpen(true);
+        void useUpdateStore.getState().checkForUpdates({ source: 'manual' });
         break;
       case 'open_shortcuts':
         setShortcutsHelpOpen(true);
