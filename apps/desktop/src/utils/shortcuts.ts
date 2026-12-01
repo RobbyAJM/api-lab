@@ -318,6 +318,7 @@ export type PaletteActionId =
   | 'open_endpoint_search'
   | 'open_environment'
   | 'open_settings'
+  | 'check_for_updates'
   | 'open_shortcuts'
   | 'open_theme_picker'
   | 'open_members'
@@ -421,6 +422,13 @@ export const COMMAND_PALETTE_ACTIONS: PaletteCommandAction[] = [
     description: 'Open desktop app settings dialog',
     category: 'Settings',
     keyLabel: 'Ctrl + ,',
+  },
+  {
+    id: 'cmd_check_for_updates',
+    actionId: 'check_for_updates',
+    title: 'Check for Updates',
+    description: 'Open Software Update settings and check GitHub Releases',
+    category: 'Settings',
   },
   {
     id: 'cmd_open_shortcuts',

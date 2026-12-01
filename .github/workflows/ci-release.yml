@@ -205,18 +205,39 @@ jobs:
         with:
           key: ${{ matrix.target }}
 
+      - name: Verify updater signing configuration
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: |
+          if [[ -z "${TAURI_SIGNING_PRIVATE_KEY}" ]]; then
+            echo "::error::Missing TAURI_SIGNING_PRIVATE_KEY secret required for signed Tauri updater releases."
+            exit 1
+          fi
+          PUBKEY=$(node -e "const c = require('./apps/desktop/src-tauri/tauri.conf.json'); console.log((c.plugins?.updater?.pubkey || '').trim());")
+          if [[ -z "${PUBKEY}" ]]; then
+            echo "::error::Missing plugins.updater.pubkey in apps/desktop/src-tauri/tauri.conf.json."
+            exit 1
+          fi
+
       - name: Build desktop bundles
         working-directory: apps/desktop
         shell: bash
         env:
           RELEASE_VERSION: ${{ needs.prepare-release.outputs.tag }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           VERSION="${RELEASE_VERSION#v}"
+          if [[ -z "${TAURI_SIGNING_PRIVATE_KEY_PASSWORD}" ]]; then
+            unset TAURI_SIGNING_PRIVATE_KEY_PASSWORD
+          fi
           pnpm tauri build \
+            --ci \
             --target "${{ matrix.target }}" \
             --bundles "${{ matrix.bundles }}" \
             --features desktop \
-            --config "{\"version\":\"${VERSION}\",\"build\":{\"beforeBuildCommand\":\"\"}}"
+            --config "{\"version\":\"${VERSION}\",\"bundle\":{\"createUpdaterArtifacts\":true},\"build\":{\"beforeBuildCommand\":\"\"}}"
 
       - name: Create macOS DMG
         if: runner.os == 'macOS'
@@ -243,38 +264,62 @@ jobs:
         working-directory: apps/desktop
         shell: bash
         run: |
+          BUNDLE_DIR="../../target/${{ matrix.target }}/release/bundle"
           mkdir -p release
-          find ../../target -type f \
-            \( -name '*.AppImage' -o -name '*.deb' -o -name '*.rpm' \) -exec cp {} release/ \;
-          APPIMAGE=$(find ../../target -type f -name '*.AppImage' -print -quit)
+          while IFS= read -r -d '' file; do
+            base="$(basename "${file}")"
+            normalized="${base//API Lab/API.Lab}"
+            cp "${file}" "release/${normalized}"
+          done < <(find "${BUNDLE_DIR}" -type f \( \
+            -name '*.AppImage' -o -name '*.AppImage.sig' \
+            -o -name '*.deb' -o -name '*.deb.sig' \
+            -o -name '*.rpm' -o -name '*.rpm.sig' \
+          \) -print0)
+          APPIMAGE=$(find release -maxdepth 1 -type f -name '*.AppImage' -print -quit)
           test -n "${APPIMAGE}"
-          tar -czf "release/API.Lab_linux-x86_64.app.tar.gz" \
-            -C "$(dirname "${APPIMAGE}")" "$(basename "${APPIMAGE}")"
-          test "$(find release -type f | wc -l)" -eq 4
+          test -f "${APPIMAGE}.sig"
+          test -n "$(find release -maxdepth 1 -type f -name '*.deb' -print -quit)"
+          test -n "$(find release -maxdepth 1 -type f -name '*.rpm' -print -quit)"
 
       - name: Collect Windows bundles
         if: runner.os == 'Windows'
         working-directory: apps/desktop
         shell: pwsh
         run: |
+          $bundleDir = "..\..\target\${{ matrix.target }}\release\bundle"
           New-Item -ItemType Directory -Force release | Out-Null
-          $bundles = Get-ChildItem -Path ..\..\target -Recurse -File |
-            Where-Object { $_.Extension -in '.msi', '.exe' }
-          if (-not $bundles) { throw 'No Windows bundles found' }
+          $bundles = Get-ChildItem -Path $bundleDir -Recurse -File |
+            Where-Object { $_.Name -match '\.(msi|exe)(\.sig)?$' }
+          if (-not $bundles) { throw "No Windows bundles found in $bundleDir" }
           foreach ($bundle in $bundles) {
-            Copy-Item $bundle.FullName "release/$($bundle.Name.Replace('API Lab', 'API.Lab'))"
+            $normalized = $bundle.Name.Replace('API Lab', 'API.Lab')
+            Copy-Item $bundle.FullName "release/$normalized"
+          }
+          $nsis = Get-ChildItem -Path release -File -Filter '*-setup.exe'
+          $msi = Get-ChildItem -Path release -File -Filter '*.msi'
+          if (-not $nsis -or -not (Test-Path "$($nsis[0].FullName).sig")) {
+            throw 'Missing signed Windows NSIS updater artifact (-setup.exe and .sig)'
+          }
+          if (-not $msi -or -not (Test-Path "$($msi[0].FullName).sig")) {
+            throw 'Missing signed Windows MSI updater artifact (.msi and .sig)'
           }
 
       - name: Collect macOS bundles
         if: runner.os == 'macOS'
         working-directory: apps/desktop
         shell: bash
+        env:
+          RELEASE_VERSION: ${{ needs.prepare-release.outputs.tag }}
         run: |
+          VERSION="${RELEASE_VERSION#v}"
+          BUNDLE_DIR="../../target/${{ matrix.target }}/release/bundle"
           mkdir -p release
-          find ../../target -type f -iname '*.dmg' -exec cp {} release/ \;
-          APP="../../target/${{ matrix.target }}/release/bundle/macos/API Lab.app"
-          test -d "${APP}"
-          tar -czf "release/API.Lab_universal.app.tar.gz" -C "$(dirname "${APP}")" "$(basename "${APP}")"
+          find "${BUNDLE_DIR}/dmg" -type f -iname '*.dmg' -exec cp {} release/ \;
+          TARBALL=$(find "${BUNDLE_DIR}/macos" -maxdepth 1 -type f -name '*.app.tar.gz' -print -quit)
+          test -n "${TARBALL}"
+          test -f "${TARBALL}.sig"
+          cp "${TARBALL}" "release/API.Lab_${VERSION}_universal.app.tar.gz"
+          cp "${TARBALL}.sig" "release/API.Lab_${VERSION}_universal.app.tar.gz.sig"
           test -n "$(find release -type f -print -quit)"
 
       - name: Upload release artifacts
@@ -295,12 +340,45 @@ jobs:
     permissions:
       contents: write
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node
+        uses: actions/setup-node@v5
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
       - name: Download release artifacts
         uses: actions/download-artifact@v4
         with:
           pattern: api-lab-*
           path: release-assets
           merge-multiple: true
+
+      - name: Generate release notes for updater manifest
+        env:
+          RELEASE_TAG: ${{ needs.prepare-release.outputs.tag }}
+        run: |
+          PREV_TAG=$(git tag --sort=-v:refname | grep -Fxv "${RELEASE_TAG}" | sed -n '1p' || true)
+          if [[ -n "${PREV_TAG}" ]]; then
+            git log "${PREV_TAG}..HEAD" --no-merges --pretty=format:"- %s" > release-notes.txt || true
+          fi
+          if [[ ! -s release-notes.txt ]]; then
+            echo "API Lab ${RELEASE_TAG}" > release-notes.txt
+          fi
+
+      - name: Generate updater latest.json manifest
+        env:
+          RELEASE_TAG: ${{ needs.prepare-release.outputs.tag }}
+        run: |
+          node scripts/generate-updater-manifest.mjs \
+            --dir release-assets \
+            --tag "${RELEASE_TAG}" \
+            --repo "${{ github.repository }}" \
+            --notes-file release-notes.txt \
+            --output release-assets/latest.json
 
       - name: Publish release
         uses: softprops/action-gh-release@v2

@@ -5,10 +5,12 @@ import {
   Palette,
   Server,
   Keyboard,
+  Download,
   Check,
   RefreshCw,
 } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
+import { useUpdateStore } from '../../store/useUpdateStore';
 import { apiRequest } from '../../api/client';
 import {
   parseAvatar,
@@ -17,6 +19,7 @@ import {
   type AvatarOptions,
 } from '../../utils/dicebear';
 import { DiceBearPlayground } from './DiceBearPlayground';
+import { UpdateSettingsTab } from './UpdateSettingsTab';
 import { THEMES } from '../../utils/theme';
 import { getServerUrl, setServerUrl, testServerConnection } from '../../utils/serverConfig';
 import { getAllShortcuts } from '../../utils/shortcuts';
@@ -65,6 +68,14 @@ export const AppSettingsModal: React.FC = () => {
 
   // Shortcuts Tab State
   const [shortcutSearch, setShortcutSearch] = useState('');
+
+  const hasAvailableUpdate = useUpdateStore(
+    (s) =>
+      s.status === 'available' ||
+      s.status === 'downloading' ||
+      s.status === 'installing' ||
+      s.status === 'ready'
+  );
 
   useEffect(() => {
     if (appSettingsOpen && user) {
@@ -219,6 +230,27 @@ export const AppSettingsModal: React.FC = () => {
             <Keyboard size={14} />
             <span>Shortcuts</span>
           </button>
+
+          <button
+            type="button"
+            onClick={() => setAppSettingsTab('update')}
+            className={`w-full flex items-center justify-between gap-2.5 px-3 py-2 rounded text-xs font-medium transition ${
+              appSettingsTab === 'update'
+                ? 'bg-zinc-800 text-zinc-100'
+                : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-900'
+            }`}
+          >
+            <span className="flex items-center gap-2.5">
+              <Download size={14} />
+              <span>Update</span>
+            </span>
+            {hasAvailableUpdate && (
+              <span
+                className="w-1.5 h-1.5 rounded-full bg-primary flex-shrink-0"
+                title="Update available"
+              />
+            )}
+          </button>
         </div>
 
         {/* Right Main Content */}
@@ -230,6 +262,7 @@ export const AppSettingsModal: React.FC = () => {
               {appSettingsTab === 'appearance' && 'Appearance & Themes'}
               {appSettingsTab === 'general' && 'Server Connection'}
               {appSettingsTab === 'shortcuts' && 'Keyboard Shortcuts'}
+              {appSettingsTab === 'update' && 'Software Update'}
             </h2>
             <button
               type="button"
@@ -514,6 +547,8 @@ export const AppSettingsModal: React.FC = () => {
                 </div>
               </div>
             )}
+
+            {appSettingsTab === 'update' && <UpdateSettingsTab />}
           </div>
         </div>
       </div>

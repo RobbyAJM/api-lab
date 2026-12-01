@@ -4,6 +4,7 @@ import { useShallow } from 'zustand/react/shallow';
 import { useAppStore } from './store/useAppStore';
 import { apiRequest } from './api/client';
 import { useWorkspaceSync } from './hooks/useWorkspaceSync';
+import { useAutoUpdateScheduler } from './hooks/useAutoUpdateScheduler';
 import { Sidebar } from './components/sidebar/Sidebar';
 import { LeftActivityRail } from './components/sidebar/LeftActivityRail';
 import { EndpointTabBar } from './components/request/EndpointTabBar';
@@ -164,8 +165,9 @@ export const App: React.FC = () => {
     window.addEventListener('mouseup', onMouseUp);
   };
 
-  // Real-time synchronization hook
+  // Real-time synchronization & scheduled update check hooks
   useWorkspaceSync();
+  useAutoUpdateScheduler();
 
   // Initial backend health check on application boot
   useEffect(() => {
