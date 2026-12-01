@@ -374,13 +374,26 @@ export type WorkflowNodeType =
   | 'grpc_stream'
   | 'fix_session'
   | 'fix_send'
+  | 'evaluate'
+  | 'display'
   | 'assert'
   | 'condition'
   | 'transform'
-  | 'file_asset';
+  | 'file_asset'
+  | 'note';
 
 export type WorkflowRunMode = 'test' | 'live';
 export type WorkflowRunStatus = 'passed' | 'failed' | 'stopped' | 'error';
+export type WorkflowScriptOverrideMode = 'inherit' | 'override' | 'append' | 'disable';
+export type WorkflowKeyValueOverrideMode = 'merge' | 'replace';
+export type WorkflowTriggerType = 'manual' | 'test' | 'live';
+export type WorkflowDisplayFormat = 'auto' | 'tests' | 'json' | 'text' | 'table';
+
+export interface WorkflowEvaluateInputBinding {
+  id: string;
+  name: string;
+  path?: string;
+}
 
 export type WorkflowAssertionOperator =
   | 'equals'
@@ -446,25 +459,47 @@ export interface WorkflowNodeData {
   endpoint_id?: string;
   /** Cached display snapshot for broken-reference awareness */
   endpoint_name?: string;
+  endpoint_collection_name?: string;
   endpoint_protocol?: Protocol;
   endpoint_method?: string;
   endpoint_target?: string;
 
   /** Start node */
+  trigger_type?: WorkflowTriggerType;
   variables?: WorkflowVariableItem[];
   stop_on_failure?: boolean;
   timeout_ms?: number;
 
-  /** HTTP / gRPC / FIX overrides */
+  /** HTTP / gRPC / FIX input overrides */
+  override_method?: string;
   override_url?: string;
+  override_path_variables?: [string, string, boolean?][];
   override_headers?: [string, string, boolean?][];
+  override_headers_mode?: WorkflowKeyValueOverrideMode;
   override_query_params?: [string, string, boolean?][];
+  override_query_params_mode?: WorkflowKeyValueOverrideMode;
   override_body_type?: 'inherit' | 'none' | 'json' | 'text' | 'form' | 'multipart' | 'binary';
   override_body?: string;
+  override_body_enabled?: boolean;
+  override_auth?: HttpAuth;
+  override_timeout_ms?: number;
   multipart_bindings?: WorkflowMultipartFileBinding[];
   binary_file_id?: string;
+  override_server_address?: string;
+  override_use_tls?: boolean | null;
   override_metadata?: [string, string, boolean?][];
+  override_metadata_mode?: WorkflowKeyValueOverrideMode;
   override_payload?: string;
+  override_fix_host?: string;
+  override_fix_port?: string;
+  override_sender_comp_id?: string;
+  override_target_comp_id?: string;
+
+  /** Pre-request / Post-response script overrides */
+  pre_script_mode?: WorkflowScriptOverrideMode;
+  override_pre_script?: string;
+  post_script_mode?: WorkflowScriptOverrideMode;
+  override_post_script?: string;
 
   /** Stream / FIX listener settings */
   on_logon_messages?: string[];
@@ -477,6 +512,18 @@ export interface WorkflowNodeData {
   /** FIX Send action node */
   target_fix_node_id?: string;
   fix_message_template?: string;
+
+  /** Evaluate node */
+  evaluate_language?: 'js' | 'ts';
+  evaluate_inputs?: WorkflowEvaluateInputBinding[];
+  evaluate_script?: string;
+
+  /** Display node */
+  display_format?: WorkflowDisplayFormat;
+  display_wrap?: boolean;
+
+  /** Note / Text annotation node */
+  note_text?: string;
 
   /** Condition / Assert node */
   condition_mode?: 'all' | 'any';
@@ -500,6 +547,8 @@ export interface WorkflowNode {
   id: string;
   type: WorkflowNodeType;
   position: { x: number; y: number };
+  width?: number;
+  height?: number;
   data: WorkflowNodeData;
 }
 

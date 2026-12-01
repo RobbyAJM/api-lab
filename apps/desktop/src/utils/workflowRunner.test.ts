@@ -452,4 +452,963 @@ describe('workflowRunner', () => {
     assert.equal(res.status, 'failed');
     assert.ok(res.steps.some((s) => s.nodeId === 'n_stream' && s.error?.includes('Timed out')));
   });
+
+  it('executes Start -> Standalone HTTP -> Evaluate (TS) -> Display pipeline and emits Passed 1/1', async () => {
+    const events: WorkflowRuntimeEvent[] = [];
+    const httpCalls: HttpExecutionRequest[] = [];
+
+    const adapter: WorkflowExecutorAdapter = {
+      resolveEndpoint: async () => null,
+      fetchWorkflowFile: async () => {
+        throw new Error('unused');
+      },
+      executeHttp: async (req) => {
+        httpCalls.push(req);
+        return {
+          status_code: 200,
+          status_text: 'OK',
+          response_time_ms: 19,
+          response_size_bytes: 42,
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ ok: true, user: { id: 99, role: 'admin' } }),
+        };
+      },
+      executeGrpcUnary: async () => {
+        throw new Error('unused');
+      },
+      startGrpcStream: async () => {
+        throw new Error('unused');
+      },
+      cancelGrpcStream: async () => true,
+      connectFixSession: async () => {},
+      sendFixMessage: async () => {},
+      disconnectFixSession: async () => true,
+    };
+
+    const definition: WorkflowDefinition = {
+      schema_version: 1,
+      nodes: [
+        {
+          id: 'n_start',
+          type: 'start',
+          position: { x: 0, y: 0 },
+          data: {
+            label: 'Start',
+            variables: [{ id: 'v1', key: 'ENV_TAG', value: 'canary', enabled: true }],
+          },
+        },
+        {
+          id: 'n_http',
+          type: 'http_request',
+          position: { x: 300, y: 0 },
+          data: {
+            label: 'Send POST Request to Echo',
+            override_method: 'POST',
+            override_url: 'https://httpbin.org/post',
+            override_headers: [['X-Tag', '{{ENV_TAG}}', true]],
+            override_body_type: 'json',
+            override_body: '{"ping":true}',
+            override_body_enabled: true,
+          },
+        },
+        {
+          id: 'n_eval',
+          type: 'evaluate',
+          position: { x: 650, y: 0 },
+          data: {
+            label: 'Evaluate',
+            evaluate_language: 'ts',
+            evaluate_inputs: [{ id: 'in1', name: 'request', path: '' }],
+            evaluate_script: `
+              const status: number = request.http.status;
+              pm.test("Status code is 200", function () {
+                pm.expect(status).to.equal(200);
+              });
+              return request.http.body.user.role;
+            `,
+          },
+        },
+        {
+          id: 'n_disp_tests',
+          type: 'display',
+          position: { x: 1000, y: 0 },
+          data: { label: 'Display Tests', display_format: 'auto' },
+        },
+        {
+          id: 'n_disp_result',
+          type: 'display',
+          position: { x: 1000, y: 200 },
+          data: { label: 'Display Result', display_format: 'text' },
+        },
+        {
+          id: 'n_note',
+          type: 'note',
+          position: { x: 100, y: 300 },
+          data: { label: 'Sticky', note_text: 'Ignored by runner' },
+        },
+      ],
+      edges: [
+        { id: 'e1', source: 'n_start', target: 'n_http', sourceHandle: 'next', targetHandle: 'in' },
+        { id: 'e2', source: 'n_http', target: 'n_eval', sourceHandle: 'success', targetHandle: 'in' },
+        { id: 'e3', source: 'n_eval', target: 'n_disp_tests', sourceHandle: 'tests', targetHandle: 'in' },
+        { id: 'e4', source: 'n_eval', target: 'n_disp_result', sourceHandle: 'result', targetHandle: 'in' },
+      ],
+    };
+
+    const result = await executeWorkflow(definition, {
+      mode: 'test',
+      envVariables: {},
+      adapter,
+      signal: new AbortController().signal,
+      onEvent: (ev) => events.push(ev),
+    });
+
+    assert.equal(result.status, 'passed');
+    assert.equal(result.passedAssertions, 1);
+    assert.equal(result.failedAssertions, 0);
+    assert.equal(httpCalls.length, 1);
+    assert.equal(httpCalls[0].headers['X-Tag'], 'canary');
+    assert.equal(result.steps.some((s) => s.nodeId === 'n_note'), false);
+
+    const dispTestsEvt = events.find(
+      (e) => e.type === 'node_status' && e.nodeId === 'n_disp_tests'
+    );
+    assert.ok(dispTestsEvt && dispTestsEvt.type === 'node_status');
+    assert.equal(dispTestsEvt.detail, 'Passed 1/1');
+    assert.equal(dispTestsEvt.output?.tests?.[0].passed, true);
+    assert.equal(dispTestsEvt.output?.tests?.[0].name, 'Status code is 200');
+
+    const dispResEvt = events.find(
+      (e) => e.type === 'node_status' && e.nodeId === 'n_disp_result'
+    );
+    assert.ok(dispResEvt && dispResEvt.type === 'node_status');
+    assert.equal(dispResEvt.output?.result, 'admin');
+  });
+
+  it('executes HTTP & gRPC pre/post script overrides (inherit, override, append, disable) and propagates mutated headers & variables', async () => {
+    const seenHeaders: Record<string, string>[] = [];
+    const seenGrpcMeta: Record<string, string>[] = [];
+
+    const endpoints: Record<string, Endpoint> = {
+      ep_http: makeEndpoint('ep_http', 'http', {
+        method: 'GET',
+        url: 'https://api.example.com/items',
+        pre_request_script: 'pm.request.headers["X-Source"] = "endpoint-pre";',
+        post_response_script:
+          'pm.variables.set("from_endpoint_post", "yes"); pm.test("Endpoint Post", () => pm.expect(pm.response.code).to.equal(200));',
+      }),
+      ep_grpc: makeEndpoint('ep_grpc', 'grpc', {
+        server_address: 'localhost:50051',
+        service: 'svc.Demo',
+        method: 'Ping',
+        stream_type: 'unary',
+        payload: { msg: 'hi' },
+        pre_request_script: 'pm.request.metadata["x-base-pre"] = "orig";',
+        post_response_script: 'pm.test("Should be disabled", () => pm.expect(1).to.equal(2));',
+      }),
+    };
+
+    const adapter: WorkflowExecutorAdapter = {
+      resolveEndpoint: async (id) => (endpoints[id] ? { endpoint: endpoints[id] } : null),
+      fetchWorkflowFile: async () => {
+        throw new Error('unused');
+      },
+      executeHttp: async (req) => {
+        seenHeaders.push({ ...req.headers });
+        return {
+          status_code: 200,
+          status_text: 'OK',
+          response_time_ms: 10,
+          response_size_bytes: 16,
+          headers: {},
+          body: '{"ok":true}',
+        };
+      },
+      executeGrpcUnary: async (req) => {
+        seenGrpcMeta.push({ ...req.metadata });
+        return {
+          status_code: 0,
+          status_message: 'OK',
+          response_time_ms: 8,
+          response_size_bytes: 12,
+          metadata: {},
+          body: { pong: true },
+        };
+      },
+      startGrpcStream: async () => {
+        throw new Error('unused');
+      },
+      cancelGrpcStream: async () => true,
+      connectFixSession: async () => {},
+      sendFixMessage: async () => {},
+      disconnectFixSession: async () => true,
+    };
+
+    const definition: WorkflowDefinition = {
+      schema_version: 1,
+      nodes: [
+        { id: 's', type: 'start', position: { x: 0, y: 0 }, data: { label: 'Start' } },
+        {
+          id: 'h_override',
+          type: 'http_request',
+          position: { x: 200, y: 0 },
+          data: {
+            label: 'HTTP Override Scripts',
+            endpoint_id: 'ep_http',
+            pre_script_mode: 'override',
+            override_pre_script:
+              'pm.request.headers["X-Source"] = "node-override"; pm.variables.set("sig", "abc123");',
+            post_script_mode: 'append',
+            override_post_script:
+              'pm.variables.set("from_node_post", "appended"); pm.test("Node Appended Test", () => pm.expect(pm.response.json().ok).to.equal(true));',
+          },
+        },
+        {
+          id: 'g_disable_post',
+          type: 'grpc_unary',
+          position: { x: 450, y: 0 },
+          data: {
+            label: 'gRPC Override Pre & Disable Post',
+            endpoint_id: 'ep_grpc',
+            pre_script_mode: 'override',
+            override_pre_script:
+              'pm.request.metadata["x-sig"] = pm.variables.get("sig");',
+            post_script_mode: 'disable',
+          },
+        },
+      ],
+      edges: [
+        { id: 'e1', source: 's', target: 'h_override', sourceHandle: 'next', targetHandle: 'in' },
+        { id: 'e2', source: 'h_override', target: 'g_disable_post', sourceHandle: 'success', targetHandle: 'in' },
+      ],
+    };
+
+    const res = await executeWorkflow(definition, {
+      mode: 'test',
+      envVariables: {},
+      adapter,
+      signal: new AbortController().signal,
+    });
+
+    assert.equal(res.status, 'passed');
+    // HTTP pre-script overrode X-Source
+    assert.equal(seenHeaders[0]['X-Source'], 'node-override');
+    // HTTP post-script appended -> both endpoint post and node post ran!
+    assert.equal(res.variables['from_endpoint_post'], 'yes');
+    assert.equal(res.variables['from_node_post'], 'appended');
+    assert.equal(res.passedAssertions, 2);
+    // gRPC pre-script received variable written by HTTP pre-script, and disabled failing endpoint post-script!
+    assert.equal(seenGrpcMeta[0]['x-sig'], 'abc123');
+    assert.equal(seenGrpcMeta[0]['x-base-pre'], undefined);
+  });
+
+  it('routes to failure branch when an overridden pre-request script throws', async () => {
+    let executedHttp = false;
+    const events: WorkflowRuntimeEvent[] = [];
+
+    const adapter: WorkflowExecutorAdapter = {
+      resolveEndpoint: async () => null,
+      fetchWorkflowFile: async () => {
+        throw new Error('unused');
+      },
+      executeHttp: async () => {
+        executedHttp = true;
+        return {
+          status_code: 200,
+          status_text: 'OK',
+          response_time_ms: 1,
+          response_size_bytes: 2,
+          headers: {},
+          body: '{}',
+        };
+      },
+      executeGrpcUnary: async () => {
+        throw new Error('unused');
+      },
+      startGrpcStream: async () => {
+        throw new Error('unused');
+      },
+      cancelGrpcStream: async () => true,
+      connectFixSession: async () => {},
+      sendFixMessage: async () => {},
+      disconnectFixSession: async () => true,
+    };
+
+    const definition: WorkflowDefinition = {
+      schema_version: 1,
+      nodes: [
+        { id: 's', type: 'start', position: { x: 0, y: 0 }, data: { label: 'Start' } },
+        {
+          id: 'h_bad_pre',
+          type: 'http_request',
+          position: { x: 240, y: 0 },
+          data: {
+            label: 'Bad Pre',
+            override_url: 'https://httpbin.org/get',
+            pre_script_mode: 'override',
+            override_pre_script: 'throw new Error("missing signing key");',
+          },
+        },
+        {
+          id: 'disp_err',
+          type: 'display',
+          position: { x: 560, y: 120 },
+          data: { label: 'Display Error', display_format: 'text' },
+        },
+      ],
+      edges: [
+        { id: 'e1', source: 's', target: 'h_bad_pre', sourceHandle: 'next', targetHandle: 'in' },
+        { id: 'e2', source: 'h_bad_pre', target: 'disp_err', sourceHandle: 'failure', targetHandle: 'in' },
+      ],
+    };
+
+    const res = await executeWorkflow(definition, {
+      mode: 'test',
+      envVariables: {},
+      adapter,
+      signal: new AbortController().signal,
+      onEvent: (ev) => events.push(ev),
+    });
+
+    assert.equal(executedHttp, false);
+    assert.equal(res.status, 'error');
+    const dispErrEvt = events.find(
+      (e) => e.type === 'node_status' && e.nodeId === 'disp_err'
+    );
+    assert.ok(dispErrEvt && dispErrEvt.type === 'node_status');
+    assert.match(dispErrEvt.output?.error || '', /missing signing key/);
+  });
+
+  it('emits detailed step traces and error logs for HTTP assertion failures, Evaluate failures, and unbound gRPC/FIX stream nodes', async () => {
+    const events: WorkflowRuntimeEvent[] = [];
+
+    const adapter: WorkflowExecutorAdapter = {
+      resolveEndpoint: async () => null,
+      fetchWorkflowFile: async () => {
+        throw new Error('unused');
+      },
+      executeHttp: async () => ({
+        status_code: 500,
+        status_text: 'Internal Server Error',
+        response_time_ms: 33,
+        response_size_bytes: 34,
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ message: 'boom' }),
+      }),
+      executeGrpcUnary: async () => {
+        throw new Error('unused');
+      },
+      startGrpcStream: async () => {
+        throw new Error('unused');
+      },
+      cancelGrpcStream: async () => true,
+      connectFixSession: async () => {},
+      sendFixMessage: async () => {},
+      disconnectFixSession: async () => true,
+    };
+
+    const definition: WorkflowDefinition = {
+      schema_version: 1,
+      settings: { stop_on_failure: false },
+      nodes: [
+        { id: 's', type: 'start', position: { x: 0, y: 0 }, data: { label: 'Start' } },
+        {
+          id: 'h_500',
+          type: 'http_request',
+          position: { x: 240, y: 0 },
+          data: {
+            label: 'Failing HTTP',
+            override_url: 'https://api.example.com/fail',
+            rules: [
+              { id: 'a1', name: 'Expect 200', target: 'status_code', operator: 'equals', expected: '200' },
+            ],
+          },
+        },
+        {
+          id: 'eval_fail',
+          type: 'evaluate',
+          position: { x: 520, y: 0 },
+          data: {
+            label: 'Evaluate Check',
+            evaluate_language: 'js',
+            evaluate_script: `
+              pm.test("Status is 200", function () {
+                pm.expect(request.http.status).to.equal(200);
+              });
+            `,
+          },
+        },
+        {
+          id: 'unbound_stream',
+          type: 'grpc_stream',
+          position: { x: 0, y: 200 },
+          data: { label: 'Unbound Stream' },
+        },
+        {
+          id: 'unbound_fix',
+          type: 'fix_session',
+          position: { x: 0, y: 360 },
+          data: { label: 'Unbound FIX' },
+        },
+      ],
+      edges: [
+        { id: 'e1', source: 's', target: 'h_500', sourceHandle: 'next', targetHandle: 'in' },
+        { id: 'e2', source: 'h_500', target: 'eval_fail', sourceHandle: 'success', targetHandle: 'in' },
+      ],
+    };
+
+    const res = await executeWorkflow(definition, {
+      mode: 'test',
+      envVariables: {},
+      adapter,
+      signal: new AbortController().signal,
+      onEvent: (ev) => events.push(ev),
+    });
+
+    assert.equal(res.status, 'error');
+
+    const httpStep = res.steps.find((s) => s.nodeId === 'h_500');
+    assert.ok(httpStep);
+    assert.equal(httpStep.status, 'failed');
+    assert.equal(httpStep.output?.status_code, 500);
+    assert.deepEqual(httpStep.output?.body, { message: 'boom' });
+    assert.match(httpStep.error || '', /Expect 200/);
+
+    const evalStep = res.steps.find((s) => s.nodeId === 'eval_fail');
+    assert.ok(evalStep);
+    assert.equal(evalStep.status, 'failed');
+    assert.match(evalStep.error || '', /Status is 200/);
+
+    const streamStep = res.steps.find((s) => s.nodeId === 'unbound_stream');
+    assert.ok(streamStep);
+    assert.equal(streamStep.status, 'failed');
+    assert.match(streamStep.error || '', /No gRPC stream endpoint bound/);
+
+    const fixStep = res.steps.find((s) => s.nodeId === 'unbound_fix');
+    assert.ok(fixStep);
+    assert.equal(fixStep.status, 'failed');
+    assert.match(fixStep.error || '', /No FIX endpoint bound/);
+
+    const errorLogs = events.filter((e) => e.type === 'log' && e.level === 'error');
+    assert.ok(errorLogs.some((e) => e.type === 'log' && e.nodeId === 'h_500'));
+    assert.ok(errorLogs.some((e) => e.type === 'log' && e.nodeId === 'eval_fail'));
+    assert.ok(errorLogs.some((e) => e.type === 'log' && e.nodeId === 'unbound_stream'));
+    assert.ok(errorLogs.some((e) => e.type === 'log' && e.nodeId === 'unbound_fix'));
+  });
+
+  it('passes nodes without assertions including post-response scripts with zero-assertion pm.test closures, and only fails when actual assertions fail', async () => {
+    const endpoints: Record<string, Endpoint> = {
+      ep_login_zero_assert: makeEndpoint('ep_login_zero_assert', 'http', {
+        method: 'POST',
+        url: 'https://api.example.com/login',
+        // Common Postman-style script that uses pm.test to extract a variable with zero pm.expect calls
+        post_response_script: `
+          pm.test("Save token", () => {
+            const d = pm.response.json();
+            pm.environment.set("SAVED_TOKEN", d.token);
+          });
+        `,
+      }),
+      ep_plain_http: makeEndpoint('ep_plain_http', 'http', {
+        method: 'GET',
+        url: 'https://api.example.com/profile',
+      }),
+    };
+
+    const adapter: WorkflowExecutorAdapter = {
+      resolveEndpoint: async (id) => (endpoints[id] ? { endpoint: endpoints[id] } : null),
+      fetchWorkflowFile: async () => {
+        throw new Error('unused');
+      },
+      executeHttp: async (req) => ({
+        status_code: 200,
+        status_text: 'OK',
+        response_time_ms: 14,
+        response_size_bytes: 28,
+        headers: { 'content-type': 'application/json' },
+        body: req.url.endsWith('/login')
+          ? JSON.stringify({ token: 'tok_999' })
+          : JSON.stringify({ ok: true }),
+      }),
+      executeGrpcUnary: async () => {
+        throw new Error('unused');
+      },
+      startGrpcStream: async () => {
+        throw new Error('unused');
+      },
+      cancelGrpcStream: async () => true,
+      connectFixSession: async () => {},
+      sendFixMessage: async () => {},
+      disconnectFixSession: async () => true,
+    };
+
+    const definition: WorkflowDefinition = {
+      schema_version: 1,
+      nodes: [
+        { id: 's', type: 'start', position: { x: 0, y: 0 }, data: { label: 'Start' } },
+        {
+          id: 'h_login',
+          type: 'http_request',
+          position: { x: 240, y: 0 },
+          data: {
+            label: 'Login',
+            endpoint_id: 'ep_login_zero_assert',
+            rules: [],
+          },
+        },
+        {
+          id: 'h_profile',
+          type: 'http_request',
+          position: { x: 520, y: 0 },
+          data: {
+            label: 'Profile (No Assertions)',
+            endpoint_id: 'ep_plain_http',
+            assertion_script: 'pm.test("No-op hook", () => {});',
+            rules: [],
+          },
+        },
+        {
+          id: 'ev_no_assert',
+          type: 'evaluate',
+          position: { x: 800, y: 0 },
+          data: {
+            label: 'Evaluate Without Assertions',
+            evaluate_language: 'js',
+            evaluate_script: `
+              pm.test("Inspect only", () => {
+                console.log(request.http.status);
+              });
+              return request.http.body;
+            `,
+          },
+        },
+      ],
+      edges: [
+        { id: 'e1', source: 's', target: 'h_login', sourceHandle: 'next', targetHandle: 'in' },
+        { id: 'e2', source: 'h_login', target: 'h_profile', sourceHandle: 'success', targetHandle: 'in' },
+        { id: 'e3', source: 'h_profile', target: 'ev_no_assert', sourceHandle: 'success', targetHandle: 'in' },
+      ],
+    };
+
+    const res = await executeWorkflow(definition, {
+      mode: 'test',
+      envVariables: {},
+      adapter,
+      signal: new AbortController().signal,
+    });
+
+    assert.equal(res.status, 'passed');
+    assert.equal(res.failedAssertions, 0);
+    assert.equal(res.variables['SAVED_TOKEN'], 'tok_999');
+    assert.equal(res.steps.every((s) => s.status === 'passed'), true);
+  });
+
+  it('executes inherited pre-request script BEFORE interpolating existing env vars (e.g. IDEMPOTENCY_KEY), separates ENV vs LOCAL scopes, and captures full request snapshots', async () => {
+    const httpCalls: HttpExecutionRequest[] = [];
+    const grpcCalls: GrpcExecutionRequest[] = [];
+    const events: WorkflowRuntimeEvent[] = [];
+
+    const endpoints: Record<string, Endpoint> = {
+      ep_create_order: makeEndpoint('ep_create_order', 'http', {
+        method: 'POST',
+        url: 'https://api.example.com/orders?ref={{IDEMPOTENCY_KEY}}',
+        query_params: [['idem', '{{IDEMPOTENCY_KEY}}', '', true]],
+        headers: {
+          'Content-Type': 'application/json',
+          'Idempotency-Key': '{{IDEMPOTENCY_KEY}}',
+          'X-Trace': '{{LOCAL_TRACE}}',
+        },
+        auth: { auth_type: 'bearer', token: '{{AUTH_TOKEN}}' },
+        body_type: 'json',
+        body: '{"idempotency_key":"{{IDEMPOTENCY_KEY}}","trace":"{{LOCAL_TRACE}}"}',
+        pre_request_script: `
+          pm.environment.set("IDEMPOTENCY_KEY", "idem-fresh-42");
+          pm.variables.set("LOCAL_TRACE", "trace-run-local");
+        `,
+        post_response_script: `
+          const d = pm.response.json();
+          pm.environment.set("LAST_ORDER_ID", d.order_id);
+          pm.variables.set("EPHEMERAL_FLAG", "yes");
+        `,
+      }),
+      ep_confirm_grpc: makeEndpoint('ep_confirm_grpc', 'grpc', {
+        server_address: 'grpc.example.com:443',
+        service: 'orders.OrderService',
+        method: 'Confirm',
+        stream_type: 'unary',
+        metadata: { 'x-idempotency-key': '{{GRPC_IDEM}}' },
+        payload: { orderId: '{{extracted_order}}', idemKey: '{{GRPC_IDEM}}' },
+        pre_request_script: `
+          pm.environment.set("GRPC_IDEM", "grpc-fresh-99");
+        `,
+      }),
+    };
+
+    const adapter: WorkflowExecutorAdapter = {
+      resolveEndpoint: async (id) => (endpoints[id] ? { endpoint: endpoints[id] } : null),
+      fetchWorkflowFile: async () => {
+        throw new Error('unused');
+      },
+      executeHttp: async (req) => {
+        httpCalls.push(req);
+        return {
+          status_code: 201,
+          status_text: 'Created',
+          response_time_ms: 21,
+          response_size_bytes: 40,
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ order_id: 'ord_777', ok: true }),
+        };
+      },
+      executeGrpcUnary: async (req) => {
+        grpcCalls.push(req);
+        return {
+          status_code: 0,
+          status_message: 'OK',
+          response_time_ms: 15,
+          response_size_bytes: 20,
+          metadata: {},
+          body: { confirmed: true },
+        };
+      },
+      startGrpcStream: async () => {
+        throw new Error('unused');
+      },
+      cancelGrpcStream: async () => true,
+      connectFixSession: async () => {},
+      sendFixMessage: async () => {},
+      disconnectFixSession: async () => true,
+    };
+
+    const definition: WorkflowDefinition = {
+      schema_version: 1,
+      nodes: [
+        { id: 's', type: 'start', position: { x: 0, y: 0 }, data: { label: 'Start' } },
+        {
+          id: 'n_http',
+          type: 'http_request',
+          position: { x: 240, y: 0 },
+          data: {
+            label: 'Create Order',
+            endpoint_id: 'ep_create_order',
+            extractors: [{ id: 'ex1', variable: 'extracted_order', source: 'body.json.order_id' }],
+          },
+        },
+        {
+          id: 'n_grpc',
+          type: 'grpc_unary',
+          position: { x: 520, y: 0 },
+          data: {
+            label: 'Confirm Order',
+            endpoint_id: 'ep_confirm_grpc',
+          },
+        },
+      ],
+      edges: [
+        { id: 'e1', source: 's', target: 'n_http', sourceHandle: 'next', targetHandle: 'in' },
+        { id: 'e2', source: 'n_http', target: 'n_grpc', sourceHandle: 'success', targetHandle: 'in' },
+      ],
+    };
+
+    const res = await executeWorkflow(definition, {
+      mode: 'test',
+      envVariables: {
+        // Stale pre-existing env values that MUST be superseded by inherited pre_request_script!
+        IDEMPOTENCY_KEY: 'idem-stale-00',
+        GRPC_IDEM: 'grpc-stale-00',
+        AUTH_TOKEN: 'secret-jwt',
+      },
+      adapter,
+      signal: new AbortController().signal,
+      onEvent: (ev) => events.push(ev),
+    });
+
+    assert.equal(res.status, 'passed');
+
+    // 1. Wire HTTP request received the NEW pre-script values everywhere (NOT stale env values)
+    assert.equal(httpCalls.length, 1);
+    assert.equal(httpCalls[0].url, 'https://api.example.com/orders?ref=idem-fresh-42');
+    assert.deepEqual(httpCalls[0].query_params, [['idem', 'idem-fresh-42']]);
+    assert.equal(httpCalls[0].headers['Idempotency-Key'], 'idem-fresh-42');
+    assert.equal(httpCalls[0].headers['X-Trace'], 'trace-run-local');
+    assert.equal(
+      httpCalls[0].body,
+      '{"idempotency_key":"idem-fresh-42","trace":"trace-run-local"}'
+    );
+
+    // 2. Wire gRPC request received the NEW pre-script value in metadata AND payload
+    assert.equal(grpcCalls.length, 1);
+    assert.equal(grpcCalls[0].metadata['x-idempotency-key'], 'grpc-fresh-99');
+    assert.deepEqual(grpcCalls[0].payload, { orderId: 'ord_777', idemKey: 'grpc-fresh-99' });
+
+    // 3. Request snapshots captured on WorkflowStepTrace (including effective Authorization header)
+    const httpStep = res.steps.find((s) => s.nodeId === 'n_http');
+    assert.ok(httpStep?.request);
+    assert.equal(httpStep.request.protocol, 'http');
+    assert.equal(httpStep.request.method, 'POST');
+    assert.equal(httpStep.request.url, 'https://api.example.com/orders?ref=idem-fresh-42');
+    assert.equal(httpStep.request.headers?.['Idempotency-Key'], 'idem-fresh-42');
+    assert.equal(httpStep.request.headers?.['Authorization'], 'Bearer secret-jwt');
+    assert.equal(
+      httpStep.request.body,
+      '{"idempotency_key":"idem-fresh-42","trace":"trace-run-local"}'
+    );
+
+    const grpcStep = res.steps.find((s) => s.nodeId === 'n_grpc');
+    assert.ok(grpcStep?.request);
+    assert.equal(grpcStep.request.protocol, 'grpc');
+    assert.equal(grpcStep.request.server_address, 'grpc.example.com:443');
+    assert.equal(grpcStep.request.use_tls, true);
+    assert.equal(grpcStep.request.metadata?.['x-idempotency-key'], 'grpc-fresh-99');
+    assert.deepEqual(grpcStep.request.payload, { orderId: 'ord_777', idemKey: 'grpc-fresh-99' });
+
+    // 4. ENV vs LOCAL separation: only pm.environment.set keys appear in environmentUpdates
+    assert.deepEqual(res.environmentUpdates, {
+      IDEMPOTENCY_KEY: 'idem-fresh-42',
+      LAST_ORDER_ID: 'ord_777',
+      GRPC_IDEM: 'grpc-fresh-99',
+    });
+    assert.equal(res.variableEntries['IDEMPOTENCY_KEY']?.scope, 'environment');
+    assert.equal(res.variableEntries['IDEMPOTENCY_KEY']?.source, 'Pre-script · Create Order');
+    assert.equal(res.variableEntries['LAST_ORDER_ID']?.scope, 'environment');
+    assert.equal(res.variableEntries['LAST_ORDER_ID']?.source, 'Post-script · Create Order');
+    assert.equal(res.variableEntries['LOCAL_TRACE']?.scope, 'local');
+    assert.equal(res.variableEntries['EPHEMERAL_FLAG']?.scope, 'local');
+    assert.equal(res.variableEntries['extracted_order']?.scope, 'local');
+    assert.equal(res.variableEntries['extracted_order']?.source, 'Extract · Create Order');
+
+    // 5. Console log events surface [Env] and [Local] notifications
+    const logMessages = events
+      .filter((e) => e.type === 'log')
+      .map((e) => (e.type === 'log' ? e.message : ''));
+    assert.ok(logMessages.some((m) => m.includes('[Env]') && m.includes('IDEMPOTENCY_KEY')));
+    assert.ok(logMessages.some((m) => m.includes('[Local]') && m.includes('LOCAL_TRACE')));
+  });
+
+  it('summarizes multipart file blobs in step.request snapshots and preserves step.request when executeHttp throws', async () => {
+    const endpoints: Record<string, Endpoint> = {
+      ep_upload: makeEndpoint('ep_upload', 'http', {
+        method: 'POST',
+        url: 'https://api.example.com/upload',
+        body_type: 'multipart',
+        body: '[]',
+      }),
+    };
+
+    const adapter: WorkflowExecutorAdapter = {
+      resolveEndpoint: async (id) => (endpoints[id] ? { endpoint: endpoints[id] } : null),
+      fetchWorkflowFile: async (fileId) => ({
+        id: fileId,
+        name: 'ktp.png',
+        content_type: 'image/png',
+        base64: Buffer.from('binary-image-bytes-here').toString('base64'),
+      }),
+      executeHttp: async () => {
+        throw new Error('ECONNREFUSED');
+      },
+      executeGrpcUnary: async () => {
+        throw new Error('unused');
+      },
+      startGrpcStream: async () => {
+        throw new Error('unused');
+      },
+      cancelGrpcStream: async () => true,
+      connectFixSession: async () => {},
+      sendFixMessage: async () => {},
+      disconnectFixSession: async () => true,
+    };
+
+    const definition: WorkflowDefinition = {
+      schema_version: 1,
+      nodes: [
+        { id: 's', type: 'start', position: { x: 0, y: 0 }, data: { label: 'Start' } },
+        {
+          id: 'n_up',
+          type: 'http_request',
+          position: { x: 240, y: 0 },
+          data: {
+            label: 'Upload File',
+            endpoint_id: 'ep_upload',
+            multipart_bindings: [{ field_name: 'file', workflow_file_id: 'f1', enabled: true }],
+          },
+        },
+      ],
+      edges: [{ id: 'e1', source: 's', target: 'n_up', sourceHandle: 'next', targetHandle: 'in' }],
+    };
+
+    const res = await executeWorkflow(definition, {
+      mode: 'test',
+      envVariables: {},
+      adapter,
+      signal: new AbortController().signal,
+    });
+
+    assert.equal(res.status, 'error');
+    const step = res.steps.find((s) => s.nodeId === 'n_up');
+    assert.ok(step?.request);
+    assert.equal(step.request.url, 'https://api.example.com/upload');
+    const summarized = JSON.parse(step.request.body || '[]');
+    assert.match(summarized[0].data, /^\[file: ktp\.png, /);
+  });
+
+  it('applies inherited pre-request script updates to gRPC Stream metadata/payload and captures gRPC Stream & FIX Send request snapshots', async () => {
+    const streamCalls: GrpcExecutionRequest[] = [];
+    const sentFix: string[] = [];
+
+    const endpoints: Record<string, Endpoint> = {
+      ep_stream: makeEndpoint('ep_stream', 'grpc', {
+        server_address: 'stream.example.com:443',
+        service: 'feed.QuoteService',
+        method: 'Subscribe',
+        stream_type: 'server_stream',
+        metadata: { 'x-stream-key': '{{STREAM_KEY}}' },
+        payload: { token: '{{STREAM_KEY}}' },
+        pre_request_script: `pm.environment.set("STREAM_KEY", "stream-fresh-77");`,
+      }),
+      ep_fix: makeEndpoint('ep_fix', 'fix', {
+        host: '127.0.0.1',
+        port: '9876',
+        begin_string: 'FIX.4.4',
+        sender_comp_id: 'CLIENT',
+        target_comp_id: 'BROKER',
+      }),
+    };
+
+    let finishStream: (() => void) | null = null;
+    let finishFix: (() => void) | null = null;
+
+    const adapter: WorkflowExecutorAdapter = {
+      resolveEndpoint: async (id) => (endpoints[id] ? { endpoint: endpoints[id] } : null),
+      fetchWorkflowFile: async () => {
+        throw new Error('unused');
+      },
+      executeHttp: async () => {
+        throw new Error('unused');
+      },
+      executeGrpcUnary: async () => {
+        throw new Error('unused');
+      },
+      startGrpcStream: async (req, _vars, _streamId, onMessage) => {
+        streamCalls.push(req);
+        await new Promise<void>((resolve) => {
+          finishStream = resolve;
+          setTimeout(() => onMessage({ sym: 'XAUUSD', bid: 3650 }), 5);
+        });
+        return {
+          status_code: 0,
+          status_message: 'OK',
+          response_time_ms: 15,
+          response_size_bytes: 24,
+          metadata: {},
+          body: [],
+        };
+      },
+      cancelGrpcStream: async () => {
+        finishStream?.();
+        return true;
+      },
+      connectFixSession: async (_req, _vars, _sid, onEvent) => {
+        await new Promise<void>((resolve) => {
+          finishFix = resolve;
+          setTimeout(() => {
+            onEvent({
+              kind: 'state',
+              timestamp: new Date().toISOString(),
+              status: 'logged_on',
+            } as FixSessionEvent);
+          }, 5);
+          setTimeout(() => {
+            onEvent({
+              kind: 'message',
+              timestamp: new Date().toISOString(),
+              message: {
+                direction: 'in',
+                raw: '35=8|55=XAUUSD',
+                fields: [
+                  ['35', '8'],
+                  ['55', 'XAUUSD'],
+                ],
+                message_type: '8',
+                is_admin: false,
+                timestamp: new Date().toISOString(),
+              },
+            });
+          }, 25);
+        });
+      },
+      sendFixMessage: async (_sid, msg) => {
+        sentFix.push(msg);
+      },
+      disconnectFixSession: async () => {
+        finishFix?.();
+        return true;
+      },
+    };
+
+    const definition: WorkflowDefinition = {
+      schema_version: 1,
+      nodes: [
+        {
+          id: 'n_stream',
+          type: 'grpc_stream',
+          position: { x: 0, y: 0 },
+          data: {
+            label: 'Quote Stream',
+            endpoint_id: 'ep_stream',
+            test_expect_count: 1,
+            test_timeout_ms: 2000,
+          },
+        },
+        {
+          id: 'n_fix_sess',
+          type: 'fix_session',
+          position: { x: 0, y: 200 },
+          data: {
+            label: 'FIX Session',
+            endpoint_id: 'ep_fix',
+            test_expect_count: 1,
+            test_timeout_ms: 2000,
+          },
+        },
+        {
+          id: 'n_fix_send',
+          type: 'fix_send',
+          position: { x: 300, y: 200 },
+          data: {
+            label: 'Send FIX Order',
+            target_fix_node_id: 'n_fix_sess',
+            fix_message_template: '35=D|55=XAUUSD|11={{STREAM_KEY}}',
+          },
+        },
+      ],
+      edges: [
+        { id: 'e1', source: 'n_fix_sess', target: 'n_fix_send', sourceHandle: 'on_logon', targetHandle: 'in' },
+      ],
+    };
+
+    const res = await executeWorkflow(definition, {
+      mode: 'test',
+      envVariables: { STREAM_KEY: 'stream-stale-00' },
+      adapter,
+      signal: new AbortController().signal,
+    });
+
+    assert.equal(res.status, 'passed');
+    assert.equal(streamCalls.length, 1);
+    assert.equal(streamCalls[0].metadata['x-stream-key'], 'stream-fresh-77');
+    assert.deepEqual(streamCalls[0].payload, { token: 'stream-fresh-77' });
+    assert.equal(res.environmentUpdates['STREAM_KEY'], 'stream-fresh-77');
+
+    const streamStep = res.steps.find((s) => s.nodeId === 'n_stream');
+    assert.ok(streamStep?.request);
+    assert.equal(streamStep.request.protocol, 'grpc');
+    assert.equal(streamStep.request.metadata?.['x-stream-key'], 'stream-fresh-77');
+    assert.deepEqual(streamStep.request.payload, { token: 'stream-fresh-77' });
+
+    const fixSendStep = res.steps.find((s) => s.nodeId === 'n_fix_send');
+    assert.ok(fixSendStep?.request);
+    assert.equal(fixSendStep.request.protocol, 'fix');
+    assert.equal(fixSendStep.request.fix_message, sentFix[0]);
+    assert.ok(fixSendStep.request.fix_message?.startsWith('35=D|55=XAUUSD|11='));
+  });
 });

@@ -258,6 +258,10 @@ export const GrpcRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
         ['endpoints', endpoint.collection_id],
         (prev) => prev?.map((ep) => (ep.id === res.id ? res : ep)) || [res]
       );
+      const wsId = useAppStore.getState().activeWorkspaceId;
+      if (wsId) {
+        queryClient.invalidateQueries({ queryKey: ['workspace_endpoints', wsId] });
+      }
       setStatusMessage('Renamed successfully');
       setTimeout(() => setStatusMessage(null), 2000);
     } catch (err: any) {
@@ -662,6 +666,10 @@ export const GrpcRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
         ['endpoints', endpoint.collection_id],
         (prev) => prev?.map((ep) => (ep.id === res.id ? res : ep)) || [res]
       );
+      const wsId = useAppStore.getState().activeWorkspaceId;
+      if (wsId) {
+        queryClient.invalidateQueries({ queryKey: ['workspace_endpoints', wsId] });
+      }
       if (!options?.silent) {
         setStatusMessage('Saved successfully');
         setTimeout(() => setStatusMessage(null), 2000);
@@ -698,6 +706,10 @@ export const GrpcRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
         ['endpoints', endpoint.collection_id],
         (prev) => prev?.map((ep) => (ep.id === res.id ? res : ep)) || [res]
       );
+      const wsId = useAppStore.getState().activeWorkspaceId;
+      if (wsId) {
+        queryClient.invalidateQueries({ queryKey: ['workspace_endpoints', wsId] });
+      }
       setConflictModalData(null);
       setStatusMessage('Saved successfully (overwritten)');
       setTimeout(() => setStatusMessage(null), 2000);

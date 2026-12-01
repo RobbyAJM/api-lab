@@ -3,13 +3,17 @@ import assert from 'node:assert/strict';
 import type { Endpoint, WorkflowDefinition } from '@api-lab/api-types';
 import {
   WORKFLOW_MAX_FILE_BYTES,
+  clampNodeSize,
   createDefaultWorkflowDefinition,
   createNodeForEndpoint,
   createUtilityNode,
+  duplicateWorkflowNode,
   findMissingEndpointNodeIds,
   formatFileSize,
+  getNodePortLayout,
   getWorkflowProtocols,
   isWorkflowDirty,
+  isWorkflowEmpty,
   validateWorkflowConnection,
   validateWorkflowFile,
 } from './workflowSchema.ts';
@@ -122,5 +126,87 @@ describe('workflowSchema', () => {
 
     const missing = findMissingEndpointNodeIds(modified, [makeEndpoint({ id: 'existing-ep' })]);
     assert.equal(missing.has('n-missing'), true);
+
+    // Standalone HTTP node with override_url is NOT flagged as missing
+    modified.nodes.push({
+      id: 'n-standalone',
+      type: 'http_request',
+      position: { x: 400, y: 100 },
+      data: { label: 'Echo', override_url: 'https://httpbin.org/post' },
+    });
+    const missing2 = findMissingEndpointNodeIds(modified, [makeEndpoint({ id: 'existing-ep' })]);
+    assert.equal(missing2.has('n-standalone'), false);
+  });
+
+  it('supports evaluate, display, and note port layouts, connection rules, resizing bounds, duplication, and empty detection', () => {
+    const def = createDefaultWorkflowDefinition();
+    assert.equal(isWorkflowEmpty(def), true);
+
+    const evalNode = createUtilityNode('evaluate', { x: 400, y: 120 }, () => 'n-eval');
+    const displayNode = createUtilityNode('display', { x: 800, y: 120 }, () => 'n-disp');
+    const noteNode = createUtilityNode('note', { x: 100, y: 400 }, () => 'n-note');
+    def.nodes.push(evalNode, displayNode, noteNode);
+    assert.equal(isWorkflowEmpty(def), false);
+
+    assert.deepEqual(
+      getNodePortLayout('evaluate').outputs.map((p) => p.id),
+      ['result', 'tests', 'evals']
+    );
+    assert.deepEqual(getNodePortLayout('display').outputs, []);
+    assert.deepEqual(getNodePortLayout('note').inputs, []);
+
+    // Valid: evaluate.tests -> display.in
+    assert.equal(
+      validateWorkflowConnection(def.nodes, def.edges, {
+        source: 'n-eval',
+        target: 'n-disp',
+        sourceHandle: 'tests',
+        targetHandle: 'in',
+      }).valid,
+      true
+    );
+    // Blocked: display cannot have outgoing edges; note cannot connect
+    assert.equal(
+      validateWorkflowConnection(def.nodes, def.edges, { source: 'n-disp', target: 'n-eval' }).valid,
+      false
+    );
+    assert.equal(
+      validateWorkflowConnection(def.nodes, def.edges, { source: 'n-note', target: 'n-eval' }).valid,
+      false
+    );
+
+    // Manual size clamping
+    assert.deepEqual(clampNodeSize('evaluate', 50, 50), { width: 280, height: 248 });
+    assert.deepEqual(clampNodeSize('evaluate', 9999, 9999), { width: 880, height: 780 });
+
+    // Resizing marks workflow dirty
+    const beforeResize = structuredClone(def);
+    def.nodes[1].width = 480;
+    def.nodes[1].height = 380;
+    assert.equal(isWorkflowDirty(beforeResize, def), true);
+
+    // Duplication deep-clones overrides, scripts, size, and refreshes nested IDs without overlap
+    const sourceHttp = createUtilityNode('http_request', { x: 200, y: 200 }, () => 'n-src');
+    sourceHttp.width = 420;
+    sourceHttp.height = 280;
+    sourceHttp.data.override_headers = [['X-Test', '1', true]];
+    sourceHttp.data.pre_script_mode = 'override';
+    sourceHttp.data.override_pre_script = 'console.log(1);';
+    sourceHttp.data.rules = [{ id: 'rule_orig', target: 'status_code', operator: 'equals', expected: '200' }];
+
+    let seq = 0;
+    const dup = duplicateWorkflowNode(sourceHttp, [sourceHttp], (p) => `${p}_dup_${++seq}`);
+    assert.notEqual(dup.id, sourceHttp.id);
+    assert.equal(dup.width, 420);
+    assert.equal(dup.height, 280);
+    assert.equal(dup.data.label, 'HTTP Request (Copy)');
+    assert.equal(dup.data.pre_script_mode, 'override');
+    assert.equal(dup.data.override_pre_script, 'console.log(1);');
+    assert.notEqual(dup.data.rules![0].id, 'rule_orig');
+    assert.notDeepEqual(dup.position, sourceHttp.position);
+
+    // Mutating duplicate does not mutate original
+    dup.data.override_headers![0][1] = 'mutated';
+    assert.equal(sourceHttp.data.override_headers![0][1], '1');
   });
 });

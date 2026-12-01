@@ -5,6 +5,7 @@ import { useAppStore } from './store/useAppStore';
 import { apiRequest } from './api/client';
 import { useWorkspaceSync } from './hooks/useWorkspaceSync';
 import { Sidebar } from './components/sidebar/Sidebar';
+import { LeftActivityRail } from './components/sidebar/LeftActivityRail';
 import { EndpointTabBar } from './components/request/EndpointTabBar';
 import { HttpRequestEditor } from './components/request/HttpRequestEditor';
 import { GrpcRequestEditor } from './components/request/GrpcRequestEditor';
@@ -450,7 +451,10 @@ export const App: React.FC = () => {
       <TopBar />
 
       <div className="flex flex-1 min-h-0 overflow-hidden">
-        {/* Left Sidebar */}
+        {/* Far-Left Vertical Navigation Rail */}
+        <LeftActivityRail />
+
+        {/* Left Sidebar (Collections OR Workflows) */}
         <Sidebar />
 
         {/* Right Main Area: Tab Bar + Vertical Split (Request Top, Response Bottom) */}

@@ -928,4 +928,77 @@ mod tests {
         });
         assert!(extract_referenced_endpoint_ids(&invalid_def).is_err());
     }
+
+    #[test]
+    fn test_workflow_definition_supports_redesigned_nodes_sizes_overrides_and_standalone_http() {
+        let ep1 = Uuid::new_v4();
+        let def = serde_json::json!({
+            "schema_version": 1,
+            "nodes": [
+                {
+                    "id": "n_start",
+                    "type": "start",
+                    "position": { "x": 60, "y": 180 },
+                    "width": 256,
+                    "height": 120,
+                    "data": { "label": "Start", "trigger_type": "manual", "variables": [] }
+                },
+                {
+                    "id": "n_standalone",
+                    "type": "http_request",
+                    "position": { "x": 380, "y": 180 },
+                    "width": 320,
+                    "height": 240,
+                    "data": {
+                        "label": "Standalone Echo",
+                        "override_method": "POST",
+                        "override_url": "https://httpbin.org/post",
+                        "pre_script_mode": "override",
+                        "override_pre_script": "console.log('pre');",
+                        "post_script_mode": "disable"
+                    }
+                },
+                {
+                    "id": "n_bound",
+                    "type": "http_request",
+                    "position": { "x": 380, "y": 460 },
+                    "data": { "label": "Bound HTTP", "endpoint_id": ep1.to_string() }
+                },
+                {
+                    "id": "n_eval",
+                    "type": "evaluate",
+                    "position": { "x": 750, "y": 180 },
+                    "width": 440,
+                    "height": 340,
+                    "data": { "label": "Evaluate", "evaluate_language": "ts", "evaluate_script": "pm.test('ok', () => {});" }
+                },
+                {
+                    "id": "n_disp",
+                    "type": "display",
+                    "position": { "x": 1240, "y": 180 },
+                    "width": 340,
+                    "height": 230,
+                    "data": { "label": "Display", "display_format": "auto" }
+                },
+                {
+                    "id": "n_note",
+                    "type": "note",
+                    "position": { "x": 60, "y": 420 },
+                    "width": 260,
+                    "height": 140,
+                    "data": { "label": "Note", "note_text": "Docs" }
+                }
+            ],
+            "edges": [
+                { "id": "e1", "source": "n_start", "target": "n_standalone", "sourceHandle": "next", "targetHandle": "in" },
+                { "id": "e2", "source": "n_standalone", "target": "n_eval", "sourceHandle": "success", "targetHandle": "in" },
+                { "id": "e3", "source": "n_eval", "target": "n_disp", "sourceHandle": "tests", "targetHandle": "in" }
+            ]
+        });
+
+        let endpoints = extract_referenced_endpoint_ids(&def).unwrap();
+        assert_eq!(endpoints, vec![ep1]);
+        let files = extract_referenced_file_ids(&def).unwrap();
+        assert!(files.is_empty());
+    }
 }

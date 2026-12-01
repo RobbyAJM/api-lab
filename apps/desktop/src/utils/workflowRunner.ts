@@ -26,9 +26,15 @@ import {
   buildWorkflowFixConnectRequest,
   buildWorkflowGrpcRequest,
   buildWorkflowHttpRequest,
+  finalizeWorkflowGrpcRequest,
+  finalizeWorkflowHttpRequest,
+  resolveEffectivePostScript,
+  resolveEffectivePreScript,
   type EndpointResolutionContext,
   type ResolvedWorkflowFilePayload,
 } from './workflowRequestBuilders.ts';
+import { runAfterHook, runBeforeHook } from './hookRunner.ts';
+import { executeEvaluateScript } from './workflowEvaluate.ts';
 
 export type WorkflowNodeRuntimeStatus =
   | 'idle'
@@ -38,6 +44,41 @@ export type WorkflowNodeRuntimeStatus =
   | 'failed'
   | 'skipped'
   | 'stopped';
+
+export type WorkflowVariableScope = 'environment' | 'local';
+
+export interface WorkflowRuntimeVariableEntry {
+  key: string;
+  value: string;
+  scope: WorkflowVariableScope;
+  source?: string;
+  syncedToEnvironment?: boolean;
+}
+
+export interface WorkflowStepRequestSnapshot {
+  protocol: 'http' | 'grpc' | 'fix';
+  // HTTP
+  method?: string;
+  url?: string;
+  query_params?: [string, string][];
+  headers?: Record<string, string>;
+  body?: string;
+  body_type?: string;
+  auth_type?: string;
+  // gRPC
+  server_address?: string;
+  service?: string;
+  grpc_method?: string;
+  use_tls?: boolean;
+  metadata?: Record<string, string>;
+  payload?: any;
+  // FIX
+  fix_host?: string;
+  fix_port?: string;
+  sender_comp_id?: string;
+  target_comp_id?: string;
+  fix_message?: string;
+}
 
 export interface WorkflowStepTrace {
   id: string;
@@ -49,6 +90,7 @@ export interface WorkflowStepTrace {
   finishedAt: string;
   durationMs: number;
   triggerIndex?: number;
+  request?: WorkflowStepRequestSnapshot;
   output?: WorkflowNodeOutput;
   assertions: WorkflowAssertionResult[];
   logs: string[];
@@ -85,6 +127,8 @@ export type WorkflowRuntimeEvent =
   | {
       type: 'variables_updated';
       variables: Record<string, string>;
+      variableEntries?: Record<string, WorkflowRuntimeVariableEntry>;
+      environmentUpdates?: Record<string, string>;
     }
   | {
       type: 'log';
@@ -154,12 +198,126 @@ export interface WorkflowRunResult {
   failedAssertions: number;
   steps: WorkflowStepTrace[];
   variables: Record<string, string>;
+  variableEntries: Record<string, WorkflowRuntimeVariableEntry>;
+  environmentUpdates: Record<string, string>;
   startedAt: string;
   finishedAt: string;
 }
 
 function createTraceId(): string {
   return `step_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+}
+
+function hasHeaderCaseInsensitive(headers: Record<string, string>, key: string): boolean {
+  const lower = key.toLowerCase();
+  return Object.keys(headers).some((k) => k.toLowerCase() === lower);
+}
+
+function summarizeBase64Size(base64: string): string {
+  const approxBytes = Math.max(0, Math.floor((base64.length * 3) / 4));
+  if (approxBytes < 1024) return `${approxBytes} B`;
+  return `${(approxBytes / 1024).toFixed(1)} KB`;
+}
+
+export function buildHttpRequestSnapshot(req: HttpExecutionRequest): WorkflowStepRequestSnapshot {
+  const headers: Record<string, string> = { ...(req.headers || {}) };
+  const auth = req.auth;
+  if (auth && auth.auth_type && auth.auth_type !== 'none' && auth.auth_type !== 'inherit') {
+    if (auth.auth_type === 'bearer' && auth.token && !hasHeaderCaseInsensitive(headers, 'authorization')) {
+      headers['Authorization'] = `Bearer ${auth.token}`;
+    } else if (auth.auth_type === 'basic' && !hasHeaderCaseInsensitive(headers, 'authorization')) {
+      headers['Authorization'] = `Basic ${auth.username || ''}:••••••`;
+    } else if (
+      auth.auth_type === 'custom' &&
+      auth.header_name &&
+      auth.header_value !== undefined &&
+      !hasHeaderCaseInsensitive(headers, auth.header_name)
+    ) {
+      headers[auth.header_name] = auth.header_value;
+    }
+  }
+
+  let body = req.body;
+  if (typeof body === 'string') {
+    if (req.body_type === 'multipart') {
+      try {
+        const parsed = JSON.parse(body);
+        if (Array.isArray(parsed)) {
+          body = JSON.stringify(
+            parsed.map((part) =>
+              part && typeof part === 'object' && typeof part.data === 'string'
+                ? {
+                    ...part,
+                    data: `[file: ${part.filename || 'blob'}, ${summarizeBase64Size(part.data)}]`,
+                  }
+                : part
+            ),
+            null,
+            2
+          );
+        }
+      } catch {
+        // leave as-is
+      }
+    } else if (req.body_type === 'binary') {
+      try {
+        const parsed = JSON.parse(body);
+        if (parsed && typeof parsed === 'object' && typeof parsed.data === 'string') {
+          body = JSON.stringify(
+            {
+              ...parsed,
+              data: `[binary: ${parsed.filename || 'blob'}, ${summarizeBase64Size(parsed.data)}]`,
+            },
+            null,
+            2
+          );
+        }
+      } catch {
+        if (body.length > 256) {
+          body = `[binary payload, ${summarizeBase64Size(body)}]`;
+        }
+      }
+    }
+  }
+
+  return {
+    protocol: 'http',
+    method: (req.method || 'GET').toUpperCase(),
+    url: req.url,
+    query_params: (req.query_params || []).map(([k, v]) => [k, v]),
+    headers,
+    body,
+    body_type: req.body_type,
+    auth_type: auth?.auth_type,
+  };
+}
+
+export function buildGrpcRequestSnapshot(req: GrpcExecutionRequest): WorkflowStepRequestSnapshot {
+  const metadata: Record<string, string> = { ...(req.metadata || {}) };
+  if (
+    req.auth?.auth_type === 'bearer' &&
+    req.auth.token &&
+    !hasHeaderCaseInsensitive(metadata, 'authorization')
+  ) {
+    metadata['authorization'] = `Bearer ${req.auth.token}`;
+  }
+  return {
+    protocol: 'grpc',
+    server_address: req.server_address,
+    service: req.service,
+    grpc_method: req.method,
+    use_tls: req.use_tls,
+    metadata,
+    payload: req.payload,
+  };
+}
+
+function formatFailedAssertionsSummary(assertions: WorkflowAssertionResult[]): string {
+  const failed = assertions.filter((a) => !a.passed);
+  if (failed.length === 0) return '';
+  return failed
+    .map((a) => (a.error ? `${a.name}: ${a.error}` : `${a.name} failed`))
+    .join('; ');
 }
 
 function abortableDelay(ms: number, signal: AbortSignal): Promise<void> {
@@ -263,16 +421,30 @@ export async function executeWorkflow(
 
   // Initialize shared runtime variables from definition + start nodes
   const sharedVariables: Record<string, string> = {};
+  const sharedVariableEntries: Record<string, WorkflowRuntimeVariableEntry> = {};
+  const sharedEnvironmentUpdates: Record<string, string> = {};
+
   for (const item of definition.variables || []) {
     if (item.enabled !== false && item.key?.trim()) {
-      sharedVariables[item.key.trim()] = item.value ?? '';
+      const k = item.key.trim();
+      const v = item.value ?? '';
+      sharedVariables[k] = v;
+      sharedVariableEntries[k] = { key: k, value: v, scope: 'local', source: 'Workflow' };
     }
   }
   for (const node of nodes) {
     if (node.type === 'start') {
       for (const item of node.data.variables || []) {
         if (item.enabled !== false && item.key?.trim()) {
-          sharedVariables[item.key.trim()] = item.value ?? '';
+          const k = item.key.trim();
+          const v = item.value ?? '';
+          sharedVariables[k] = v;
+          sharedVariableEntries[k] = {
+            key: k,
+            value: v,
+            scope: 'local',
+            source: node.data.label || 'Start',
+          };
         }
       }
     }
@@ -288,6 +460,63 @@ export async function executeWorkflow(
       nodeId,
       message,
     });
+  };
+
+  const recordVariableUpdates = (params: {
+    targetLocalVars: Record<string, string>;
+    envUpdates?: Record<string, string>;
+    localUpdates?: Record<string, string>;
+    source: string;
+    nodeId?: string;
+  }) => {
+    const { targetLocalVars, envUpdates, localUpdates, source, nodeId } = params;
+    let changed = false;
+
+    if (localUpdates) {
+      for (const [k, rawVal] of Object.entries(localUpdates)) {
+        if (envUpdates && Object.prototype.hasOwnProperty.call(envUpdates, k)) continue;
+        const val = String(rawVal);
+        targetLocalVars[k] = val;
+        sharedVariables[k] = val;
+        sharedVariableEntries[k] = {
+          key: k,
+          value: val,
+          scope: 'local',
+          source,
+        };
+        changed = true;
+        const preview = val.length > 80 ? `${val.slice(0, 80)}…` : val;
+        emitLog('info', `[Local] ${source}: ${k} = ${preview}`, nodeId);
+      }
+    }
+
+    if (envUpdates) {
+      for (const [k, rawVal] of Object.entries(envUpdates)) {
+        const val = String(rawVal);
+        targetLocalVars[k] = val;
+        sharedVariables[k] = val;
+        sharedEnvironmentUpdates[k] = val;
+        sharedVariableEntries[k] = {
+          key: k,
+          value: val,
+          scope: 'environment',
+          source,
+          syncedToEnvironment: false,
+        };
+        changed = true;
+        const preview = val.length > 80 ? `${val.slice(0, 80)}…` : val;
+        emitLog('info', `[Env] ${source}: ${k} = ${preview}`, nodeId);
+      }
+    }
+
+    if (changed) {
+      emit({
+        type: 'variables_updated',
+        variables: { ...sharedVariables },
+        variableEntries: { ...sharedVariableEntries },
+        environmentUpdates: { ...sharedEnvironmentUpdates },
+      });
+    }
   };
 
   const pulseEdge = (edgeId: string, tone: 'active' | 'pass' | 'fail' | 'trigger') => {
@@ -314,7 +543,12 @@ export async function executeWorkflow(
   options.signal.addEventListener('abort', onAbort, { once: true });
 
   emit({ type: 'run_started', runId, mode: options.mode, startedAt });
-  emit({ type: 'variables_updated', variables: { ...sharedVariables } });
+  emit({
+    type: 'variables_updated',
+    variables: { ...sharedVariables },
+    variableEntries: { ...sharedVariableEntries },
+    environmentUpdates: {},
+  });
 
   async function ensureFilesLoaded(fileIds: string[]): Promise<Record<string, ResolvedWorkflowFilePayload>> {
     const out: Record<string, ResolvedWorkflowFilePayload> = {};
@@ -367,7 +601,7 @@ export async function executeWorkflow(
     }
   ): Promise<void> {
     if (options.signal.aborted) return;
-    if (node.type === 'file_asset') return;
+    if (node.type === 'file_asset' || node.type === 'note') return;
 
     const stepStartMs = Date.now();
     const stepStartedAt = new Date(stepStartMs).toISOString();
@@ -389,13 +623,17 @@ export async function executeWorkflow(
 
     if (node.type === 'http_request') {
       emit({ type: 'node_status', nodeId: node.id, status: 'running', detail: 'Sending HTTP...' });
+      const stepLogs: string[] = [];
+      let requestSnapshot: WorkflowStepRequestSnapshot | undefined;
       try {
-        if (!node.data.endpoint_id) {
-          throw new Error(`HTTP node "${node.data.label}" has no bound endpoint.`);
-        }
-        const resolved = await options.adapter.resolveEndpoint(node.data.endpoint_id);
-        if (!resolved) {
-          throw new Error(`Referenced HTTP endpoint "${node.data.endpoint_id}" was not found in this workspace.`);
+        let resolved: EndpointResolutionContext | null = null;
+        if (node.data.endpoint_id?.trim()) {
+          resolved = await options.adapter.resolveEndpoint(node.data.endpoint_id);
+          if (!resolved) {
+            throw new Error(`Referenced HTTP endpoint "${node.data.endpoint_id}" was not found in this workspace.`);
+          }
+        } else if (!node.data.override_url?.trim()) {
+          throw new Error(`HTTP node "${node.data.label}" has no bound endpoint or override URL.`);
         }
 
         const connectedFileIds = getConnectedFileAssetIds(node.id, nodesById, edges);
@@ -408,14 +646,48 @@ export async function executeWorkflow(
         }
         const filePayloads = await ensureFilesLoaded(Array.from(neededFileIds));
 
-        const httpReq = buildWorkflowHttpRequest(
+        // Stage 1: Assemble raw request with {{...}} templates intact so pre-request script
+        // variable mutations (e.g. random IDEMPOTENCY_KEY) apply before interpolation.
+        let httpReq = buildWorkflowHttpRequest(
           node,
           resolved,
           exprCtx,
           filePayloads,
-          connectedFileIds
+          connectedFileIds,
+          { interpolate: false }
         );
-        const resp = await options.adapter.executeHttp(httpReq, buildMergedVariableMap(exprCtx));
+
+        // Stage 2: Execute effective pre-request script (inherit / override / append / disable)
+        const preScript = resolveEffectivePreScript(node, resolved?.endpoint.config);
+        if (preScript.trim()) {
+          const baseVars = buildMergedVariableMap(exprCtx);
+          const preRes = await runBeforeHook(preScript, httpReq, baseVars);
+          stepLogs.push(...preRes.logs);
+          for (const line of preRes.logs) emitLog('info', `[Pre] ${line}`, node.id);
+
+          recordVariableUpdates({
+            targetLocalVars: localCtx.variables,
+            envUpdates: preRes.environmentUpdates,
+            localUpdates: preRes.localUpdates,
+            source: `Pre-script · ${node.data.label}`,
+            nodeId: node.id,
+          });
+          if (preRes.error) {
+            throw new Error(preRes.error);
+          }
+          httpReq = preRes.request;
+        }
+
+        // Stage 3: Interpolate URL, headers, query params, body, and auth using POST-pre-script variables
+        const postPreExprCtx: WorkflowExpressionContext = {
+          ...exprCtx,
+          variables: localCtx.variables,
+        };
+        httpReq = finalizeWorkflowHttpRequest(httpReq, postPreExprCtx);
+        requestSnapshot = buildHttpRequestSnapshot(httpReq);
+
+        const mergedAfterPre = buildMergedVariableMap(postPreExprCtx);
+        const resp = await options.adapter.executeHttp(httpReq, mergedAfterPre);
 
         let parsedBody: any = resp.body;
         try {
@@ -439,12 +711,69 @@ export async function executeWorkflow(
         localCtx.nodes[node.id] = output;
         sharedNodeOutputs[node.id] = output;
 
+        // Post-response script (inherit / override / append / disable)
+        const postAssertionResults: WorkflowAssertionResult[] = [];
+        let postScriptFailed = false;
+        const postScript = resolveEffectivePostScript(node, resolved?.endpoint.config);
+        if (postScript.trim()) {
+          const prePostVars = buildMergedVariableMap({
+            ...exprCtx,
+            variables: localCtx.variables,
+          });
+          const postRes = await runAfterHook(postScript, httpReq, resp, prePostVars);
+          stepLogs.push(...postRes.logs);
+          for (const line of postRes.logs) emitLog('info', `[Post] ${line}`, node.id);
+
+          recordVariableUpdates({
+            targetLocalVars: localCtx.variables,
+            envUpdates: postRes.environmentUpdates,
+            localUpdates: postRes.localUpdates,
+            source: `Post-script · ${node.data.label}`,
+            nodeId: node.id,
+          });
+          if (postRes.error) {
+            postScriptFailed = true;
+            postAssertionResults.push({
+              id: `post_err_${Date.now()}`,
+              name: 'Post-response Script',
+              target: 'post_script',
+              operator: 'script',
+              passed: false,
+              error: postRes.error,
+            });
+          }
+          postRes.tests.forEach((t, idx) => {
+            if (t.status === 'warn') {
+              const warnMsg = `[Post] "${t.name}" had no assertions (${t.warning || 'skipped'})`;
+              stepLogs.push(warnMsg);
+              emitLog('warn', `[${node.data.label}] ${warnMsg}`, node.id);
+              return;
+            }
+            if (!t.passed) postScriptFailed = true;
+            postAssertionResults.push({
+              id: `post_test_${idx}`,
+              name: t.name,
+              target: 'pm.test',
+              operator: 'script',
+              passed: t.passed,
+              error: t.error,
+            });
+          });
+        }
+
         // Extract variables
-        const extracted = extractVariablesFromOutput(node.data.extractors, output, exprCtx);
+        const extracted = extractVariablesFromOutput(node.data.extractors, output, {
+          ...exprCtx,
+          variables: localCtx.variables,
+          nodes: localCtx.nodes,
+        });
         if (Object.keys(extracted).length > 0) {
-          Object.assign(localCtx.variables, extracted);
-          Object.assign(sharedVariables, extracted);
-          emit({ type: 'variables_updated', variables: { ...sharedVariables } });
+          recordVariableUpdates({
+            targetLocalVars: localCtx.variables,
+            localUpdates: extracted,
+            source: `Extract · ${node.data.label}`,
+            nodeId: node.id,
+          });
         }
 
         // Inline assertions
@@ -454,21 +783,44 @@ export async function executeWorkflow(
           nodes: localCtx.nodes,
         }, { script: node.data.assertion_script });
 
-        Object.assign(localCtx.variables, evalRes.updatedVariables);
-        Object.assign(sharedVariables, evalRes.updatedVariables);
-        if (Object.keys(evalRes.updatedVariables).length > 0) {
-          emit({ type: 'variables_updated', variables: { ...sharedVariables } });
+        recordVariableUpdates({
+          targetLocalVars: localCtx.variables,
+          envUpdates: evalRes.environmentUpdates,
+          localUpdates: evalRes.localUpdates,
+          source: `Assert · ${node.data.label}`,
+          nodeId: node.id,
+        });
+
+        const combinedAssertions = [...postAssertionResults, ...evalRes.results];
+        if (combinedAssertions.length > 0) {
+          output.tests = combinedAssertions.map((a) => ({
+            id: a.id,
+            name: a.name,
+            passed: a.passed,
+            error: a.error,
+            actual: a.actual,
+          }));
         }
 
-        const stepPassedCount = evalRes.results.filter((r) => r.passed).length;
-        const stepFailedCount = evalRes.results.length - stepPassedCount;
+        const stepPassedCount = combinedAssertions.filter((r) => r.passed).length;
+        const stepFailedCount = combinedAssertions.length - stepPassedCount;
         passedAssertions += stepPassedCount;
         failedAssertions += stepFailedCount;
 
         const hasNetworkErr = Boolean(resp.error);
-        const stepOk = !hasNetworkErr && evalRes.passed;
+        const stepOk = !hasNetworkErr && !postScriptFailed && evalRes.passed;
         const status: WorkflowNodeRuntimeStatus = stepOk ? 'passed' : 'failed';
         if (!stepOk) hadFailure = true;
+
+        const stepError = stepOk
+          ? undefined
+          : resp.error ||
+            formatFailedAssertionsSummary(combinedAssertions) ||
+            'One or more assertions or scripts failed';
+
+        if (!stepOk && stepError) {
+          emitLog('error', `[${node.data.label}] ${stepError}`, node.id);
+        }
 
         emit({
           type: 'node_status',
@@ -478,7 +830,7 @@ export async function executeWorkflow(
             ? resp.error
             : `${resp.status_code} ${resp.status_text} · ${resp.response_time_ms}ms`,
           output,
-          assertions: evalRes.results,
+          assertions: combinedAssertions,
         });
 
         const step: WorkflowStepTrace = {
@@ -491,10 +843,11 @@ export async function executeWorkflow(
           finishedAt: new Date().toISOString(),
           durationMs: Date.now() - stepStartMs,
           triggerIndex: localCtx.triggerIndex,
+          request: requestSnapshot,
           output,
-          assertions: evalRes.results,
-          logs: evalRes.logs,
-          error: resp.error || (stepOk ? undefined : 'One or more assertions failed'),
+          assertions: combinedAssertions,
+          logs: [...stepLogs, ...evalRes.logs],
+          error: stepError,
         };
         steps.push(step);
         emit({ type: 'step_completed', step });
@@ -515,8 +868,9 @@ export async function executeWorkflow(
         hadError = true;
         hadFailure = true;
         const msg = err?.message || String(err);
-        emitLog('error', msg, node.id);
-        emit({ type: 'node_status', nodeId: node.id, status: 'failed', detail: msg });
+        const errOutput: WorkflowNodeOutput = { nodeId: node.id, protocol: 'http', error: msg };
+        emitLog('error', `[${node.data.label}] ${msg}`, node.id);
+        emit({ type: 'node_status', nodeId: node.id, status: 'failed', detail: msg, output: errOutput });
         const step: WorkflowStepTrace = {
           id: createTraceId(),
           nodeId: node.id,
@@ -527,15 +881,17 @@ export async function executeWorkflow(
           finishedAt: new Date().toISOString(),
           durationMs: Date.now() - stepStartMs,
           triggerIndex: localCtx.triggerIndex,
+          request: requestSnapshot,
+          output: errOutput,
           assertions: [],
-          logs: [],
+          logs: stepLogs,
           error: msg,
         };
         steps.push(step);
         emit({ type: 'step_completed', step });
         const failEdges = getOutgoingEdges(edges, node.id, ['failure']);
         if (failEdges.length > 0) {
-          await runDownstreamEdges(failEdges, 'fail', { nodeId: node.id, protocol: 'http', error: msg }, localCtx);
+          await runDownstreamEdges(failEdges, 'fail', errOutput, localCtx);
         }
       }
       return;
@@ -543,6 +899,8 @@ export async function executeWorkflow(
 
     if (node.type === 'grpc_unary') {
       emit({ type: 'node_status', nodeId: node.id, status: 'running', detail: 'Invoking gRPC...' });
+      const stepLogs: string[] = [];
+      let requestSnapshot: WorkflowStepRequestSnapshot | undefined;
       try {
         if (!node.data.endpoint_id) {
           throw new Error(`gRPC node "${node.data.label}" has no bound endpoint.`);
@@ -551,8 +909,43 @@ export async function executeWorkflow(
         if (!resolved) {
           throw new Error(`Referenced gRPC endpoint "${node.data.endpoint_id}" was not found in this workspace.`);
         }
-        const grpcReq = buildWorkflowGrpcRequest(node, resolved, exprCtx);
-        const resp = await options.adapter.executeGrpcUnary(grpcReq, buildMergedVariableMap(exprCtx));
+
+        // Stage 1: Assemble raw gRPC request preserving {{...}} placeholders for pre-request hook
+        let grpcReq = buildWorkflowGrpcRequest(node, resolved, exprCtx, { interpolate: false });
+
+        // Stage 2: Execute effective pre-request script
+        const preScript = resolveEffectivePreScript(node, resolved.endpoint.config);
+        if (preScript.trim()) {
+          const baseVars = buildMergedVariableMap(exprCtx);
+          const preRes = await runBeforeHook(preScript, grpcReq, baseVars);
+          stepLogs.push(...preRes.logs);
+          for (const line of preRes.logs) emitLog('info', `[Pre] ${line}`, node.id);
+
+          recordVariableUpdates({
+            targetLocalVars: localCtx.variables,
+            envUpdates: preRes.environmentUpdates,
+            localUpdates: preRes.localUpdates,
+            source: `Pre-script · ${node.data.label}`,
+            nodeId: node.id,
+          });
+          if (preRes.error) {
+            throw new Error(preRes.error);
+          }
+          grpcReq = preRes.request;
+        }
+
+        // Stage 3: Interpolate gRPC target, metadata, payload, and auth with post-pre-script variables
+        const postPreExprCtx: WorkflowExpressionContext = {
+          ...exprCtx,
+          variables: localCtx.variables,
+        };
+        grpcReq = finalizeWorkflowGrpcRequest(grpcReq, postPreExprCtx);
+        requestSnapshot = buildGrpcRequestSnapshot(grpcReq);
+
+        const resp = await options.adapter.executeGrpcUnary(
+          grpcReq,
+          buildMergedVariableMap(postPreExprCtx)
+        );
 
         const output: WorkflowNodeOutput = {
           nodeId: node.id,
@@ -569,11 +962,67 @@ export async function executeWorkflow(
         localCtx.nodes[node.id] = output;
         sharedNodeOutputs[node.id] = output;
 
-        const extracted = extractVariablesFromOutput(node.data.extractors, output, exprCtx);
+        const postAssertionResults: WorkflowAssertionResult[] = [];
+        let postScriptFailed = false;
+        const postScript = resolveEffectivePostScript(node, resolved.endpoint.config);
+        if (postScript.trim()) {
+          const prePostVars = buildMergedVariableMap({
+            ...exprCtx,
+            variables: localCtx.variables,
+          });
+          const postRes = await runAfterHook(postScript, grpcReq, resp, prePostVars);
+          stepLogs.push(...postRes.logs);
+          for (const line of postRes.logs) emitLog('info', `[Post] ${line}`, node.id);
+
+          recordVariableUpdates({
+            targetLocalVars: localCtx.variables,
+            envUpdates: postRes.environmentUpdates,
+            localUpdates: postRes.localUpdates,
+            source: `Post-script · ${node.data.label}`,
+            nodeId: node.id,
+          });
+          if (postRes.error) {
+            postScriptFailed = true;
+            postAssertionResults.push({
+              id: `post_err_${Date.now()}`,
+              name: 'Post-response Script',
+              target: 'post_script',
+              operator: 'script',
+              passed: false,
+              error: postRes.error,
+            });
+          }
+          postRes.tests.forEach((t, idx) => {
+            if (t.status === 'warn') {
+              const warnMsg = `[Post] "${t.name}" had no assertions (${t.warning || 'skipped'})`;
+              stepLogs.push(warnMsg);
+              emitLog('warn', `[${node.data.label}] ${warnMsg}`, node.id);
+              return;
+            }
+            if (!t.passed) postScriptFailed = true;
+            postAssertionResults.push({
+              id: `post_test_${idx}`,
+              name: t.name,
+              target: 'pm.test',
+              operator: 'script',
+              passed: t.passed,
+              error: t.error,
+            });
+          });
+        }
+
+        const extracted = extractVariablesFromOutput(node.data.extractors, output, {
+          ...exprCtx,
+          variables: localCtx.variables,
+          nodes: localCtx.nodes,
+        });
         if (Object.keys(extracted).length > 0) {
-          Object.assign(localCtx.variables, extracted);
-          Object.assign(sharedVariables, extracted);
-          emit({ type: 'variables_updated', variables: { ...sharedVariables } });
+          recordVariableUpdates({
+            targetLocalVars: localCtx.variables,
+            localUpdates: extracted,
+            source: `Extract · ${node.data.label}`,
+            nodeId: node.id,
+          });
         }
 
         const evalRes = await evaluateAssertions(node.data.rules, output, {
@@ -582,21 +1031,47 @@ export async function executeWorkflow(
           nodes: localCtx.nodes,
         }, { script: node.data.assertion_script });
 
-        Object.assign(localCtx.variables, evalRes.updatedVariables);
-        Object.assign(sharedVariables, evalRes.updatedVariables);
-        if (Object.keys(evalRes.updatedVariables).length > 0) {
-          emit({ type: 'variables_updated', variables: { ...sharedVariables } });
+        recordVariableUpdates({
+          targetLocalVars: localCtx.variables,
+          envUpdates: evalRes.environmentUpdates,
+          localUpdates: evalRes.localUpdates,
+          source: `Assert · ${node.data.label}`,
+          nodeId: node.id,
+        });
+
+        const combinedAssertions = [...postAssertionResults, ...evalRes.results];
+        if (combinedAssertions.length > 0) {
+          output.tests = combinedAssertions.map((a) => ({
+            id: a.id,
+            name: a.name,
+            passed: a.passed,
+            error: a.error,
+            actual: a.actual,
+          }));
         }
 
-        const stepPassedCount = evalRes.results.filter((r) => r.passed).length;
-        const stepFailedCount = evalRes.results.length - stepPassedCount;
+        const stepPassedCount = combinedAssertions.filter((r) => r.passed).length;
+        const stepFailedCount = combinedAssertions.length - stepPassedCount;
         passedAssertions += stepPassedCount;
         failedAssertions += stepFailedCount;
 
         const hasGrpcErr = Boolean(resp.error) || resp.status_code !== 0;
-        const stepOk = !hasGrpcErr && evalRes.passed;
+        const stepOk = !hasGrpcErr && !postScriptFailed && evalRes.passed;
         const status: WorkflowNodeRuntimeStatus = stepOk ? 'passed' : 'failed';
         if (!stepOk) hadFailure = true;
+
+        const stepError = stepOk
+          ? undefined
+          : resp.error ||
+            (resp.status_code !== 0
+              ? `gRPC ${resp.status_code} ${resp.status_message || ''}`.trim()
+              : '') ||
+            formatFailedAssertionsSummary(combinedAssertions) ||
+            'gRPC step failed or assertion failed';
+
+        if (!stepOk && stepError) {
+          emitLog('error', `[${node.data.label}] ${stepError}`, node.id);
+        }
 
         emit({
           type: 'node_status',
@@ -606,7 +1081,7 @@ export async function executeWorkflow(
             ? resp.error
             : `gRPC ${resp.status_code} ${resp.status_message} · ${resp.response_time_ms}ms`,
           output,
-          assertions: evalRes.results,
+          assertions: combinedAssertions,
         });
 
         const step: WorkflowStepTrace = {
@@ -619,10 +1094,11 @@ export async function executeWorkflow(
           finishedAt: new Date().toISOString(),
           durationMs: Date.now() - stepStartMs,
           triggerIndex: localCtx.triggerIndex,
+          request: requestSnapshot,
           output,
-          assertions: evalRes.results,
-          logs: evalRes.logs,
-          error: resp.error || (stepOk ? undefined : 'gRPC step failed or assertion failed'),
+          assertions: combinedAssertions,
+          logs: [...stepLogs, ...evalRes.logs],
+          error: stepError,
         };
         steps.push(step);
         emit({ type: 'step_completed', step });
@@ -643,8 +1119,9 @@ export async function executeWorkflow(
         hadError = true;
         hadFailure = true;
         const msg = err?.message || String(err);
-        emitLog('error', msg, node.id);
-        emit({ type: 'node_status', nodeId: node.id, status: 'failed', detail: msg });
+        const errOutput: WorkflowNodeOutput = { nodeId: node.id, protocol: 'grpc', error: msg };
+        emitLog('error', `[${node.data.label}] ${msg}`, node.id);
+        emit({ type: 'node_status', nodeId: node.id, status: 'failed', detail: msg, output: errOutput });
         const step: WorkflowStepTrace = {
           id: createTraceId(),
           nodeId: node.id,
@@ -655,18 +1132,25 @@ export async function executeWorkflow(
           finishedAt: new Date().toISOString(),
           durationMs: Date.now() - stepStartMs,
           triggerIndex: localCtx.triggerIndex,
+          request: requestSnapshot,
+          output: errOutput,
           assertions: [],
-          logs: [],
+          logs: stepLogs,
           error: msg,
         };
         steps.push(step);
         emit({ type: 'step_completed', step });
+        const failEdges = getOutgoingEdges(edges, node.id, ['failure']);
+        if (failEdges.length > 0) {
+          await runDownstreamEdges(failEdges, 'fail', errOutput, localCtx);
+        }
       }
       return;
     }
 
     if (node.type === 'fix_send') {
       emit({ type: 'node_status', nodeId: node.id, status: 'running', detail: 'Sending FIX...' });
+      let requestSnapshot: WorkflowStepRequestSnapshot | undefined;
       try {
         const targetNodeId = node.data.target_fix_node_id;
         const sessionId = targetNodeId
@@ -677,6 +1161,10 @@ export async function executeWorkflow(
         }
         const rawTemplate = node.data.fix_message_template || '';
         const resolvedMsg = interpolateWorkflowTemplate(rawTemplate, exprCtx);
+        requestSnapshot = {
+          protocol: 'fix',
+          fix_message: resolvedMsg,
+        };
         await options.adapter.sendFixMessage(sessionId, resolvedMsg, buildMergedVariableMap(exprCtx));
 
         const output: WorkflowNodeOutput = {
@@ -699,6 +1187,7 @@ export async function executeWorkflow(
           finishedAt: new Date().toISOString(),
           durationMs: Date.now() - stepStartMs,
           triggerIndex: localCtx.triggerIndex,
+          request: requestSnapshot,
           output,
           assertions: [],
           logs: [`Sent FIX: ${resolvedMsg}`],
@@ -712,8 +1201,9 @@ export async function executeWorkflow(
         hadError = true;
         hadFailure = true;
         const msg = err?.message || String(err);
-        emitLog('error', msg, node.id);
-        emit({ type: 'node_status', nodeId: node.id, status: 'failed', detail: msg });
+        const errOutput: WorkflowNodeOutput = { nodeId: node.id, protocol: 'fix', error: msg };
+        emitLog('error', `[${node.data.label}] ${msg}`, node.id);
+        emit({ type: 'node_status', nodeId: node.id, status: 'failed', detail: msg, output: errOutput });
         const step: WorkflowStepTrace = {
           id: createTraceId(),
           nodeId: node.id,
@@ -724,6 +1214,8 @@ export async function executeWorkflow(
           finishedAt: new Date().toISOString(),
           durationMs: Date.now() - stepStartMs,
           triggerIndex: localCtx.triggerIndex,
+          request: requestSnapshot,
+          output: errOutput,
           assertions: [],
           logs: [],
           error: msg,
@@ -741,11 +1233,13 @@ export async function executeWorkflow(
         script: node.data.assertion_script,
       });
 
-      Object.assign(localCtx.variables, evalRes.updatedVariables);
-      Object.assign(sharedVariables, evalRes.updatedVariables);
-      if (Object.keys(evalRes.updatedVariables).length > 0) {
-        emit({ type: 'variables_updated', variables: { ...sharedVariables } });
-      }
+      recordVariableUpdates({
+        targetLocalVars: localCtx.variables,
+        envUpdates: evalRes.environmentUpdates,
+        localUpdates: evalRes.localUpdates,
+        source: `${node.type === 'condition' ? 'Condition' : 'Assert'} · ${node.data.label}`,
+        nodeId: node.id,
+      });
 
       if (node.type === 'assert') {
         const passCount = evalRes.results.filter((r) => r.passed).length;
@@ -757,6 +1251,14 @@ export async function executeWorkflow(
 
       const status: WorkflowNodeRuntimeStatus =
         node.type === 'condition' ? 'passed' : evalRes.passed ? 'passed' : 'failed';
+
+      const assertError =
+        node.type === 'assert' && !evalRes.passed
+          ? formatFailedAssertionsSummary(evalRes.results) || 'Assertion gate failed'
+          : undefined;
+      if (assertError) {
+        emitLog('error', `[${node.data.label}] ${assertError}`, node.id);
+      }
 
       emit({
         type: 'node_status',
@@ -786,7 +1288,7 @@ export async function executeWorkflow(
         output: prevOutput,
         assertions: evalRes.results,
         logs: evalRes.logs,
-        error: node.type === 'assert' && !evalRes.passed ? 'Assertion gate failed' : undefined,
+        error: assertError,
       };
       steps.push(step);
       emit({ type: 'step_completed', step });
@@ -824,17 +1326,26 @@ export async function executeWorkflow(
             script: node.data.script,
           });
           logs.push(...evalRes.logs);
-          Object.assign(localCtx.variables, evalRes.updatedVariables);
-          Object.assign(sharedVariables, evalRes.updatedVariables);
-          emit({ type: 'variables_updated', variables: { ...sharedVariables } });
+          recordVariableUpdates({
+            targetLocalVars: localCtx.variables,
+            envUpdates: evalRes.environmentUpdates,
+            localUpdates: evalRes.localUpdates,
+            source: `Transform · ${node.data.label}`,
+            nodeId: node.id,
+          });
           if (evalRes.results.some((r) => !r.passed)) {
             throw new Error(evalRes.results.find((r) => !r.passed)?.error || 'Transform script failed');
           }
         } else if (prevOutput) {
           const extracted = extractVariablesFromOutput(node.data.extractors, prevOutput, exprCtx);
-          Object.assign(localCtx.variables, extracted);
-          Object.assign(sharedVariables, extracted);
-          emit({ type: 'variables_updated', variables: { ...sharedVariables } });
+          if (Object.keys(extracted).length > 0) {
+            recordVariableUpdates({
+              targetLocalVars: localCtx.variables,
+              localUpdates: extracted,
+              source: `Transform · ${node.data.label}`,
+              nodeId: node.id,
+            });
+          }
           logs.push(`Extracted ${Object.keys(extracted).length} variable(s)`);
         }
 
@@ -863,7 +1374,11 @@ export async function executeWorkflow(
         hadError = true;
         hadFailure = true;
         const msg = err?.message || String(err);
-        emit({ type: 'node_status', nodeId: node.id, status: 'failed', detail: msg });
+        const errOutput: WorkflowNodeOutput = prevOutput
+          ? { ...prevOutput, error: msg }
+          : { nodeId: node.id, protocol: 'utility', error: msg };
+        emitLog('error', `[${node.data.label}] ${msg}`, node.id);
+        emit({ type: 'node_status', nodeId: node.id, status: 'failed', detail: msg, output: errOutput });
         const step: WorkflowStepTrace = {
           id: createTraceId(),
           nodeId: node.id,
@@ -874,6 +1389,7 @@ export async function executeWorkflow(
           finishedAt: new Date().toISOString(),
           durationMs: Date.now() - stepStartMs,
           triggerIndex: localCtx.triggerIndex,
+          output: errOutput,
           assertions: [],
           logs: [],
           error: msg,
@@ -881,6 +1397,209 @@ export async function executeWorkflow(
         steps.push(step);
         emit({ type: 'step_completed', step });
       }
+      return;
+    }
+
+    if (node.type === 'evaluate') {
+      emit({ type: 'node_status', nodeId: node.id, status: 'running', detail: 'Evaluating...' });
+      const evalOut = await executeEvaluateScript({
+        script: node.data.evaluate_script || node.data.script || '',
+        language: node.data.evaluate_language || 'ts',
+        inputs: node.data.evaluate_inputs,
+        prevOutput,
+        ctx: exprCtx,
+      });
+
+      for (const line of evalOut.logs) emitLog('info', `[Evaluate] ${line}`, node.id);
+      recordVariableUpdates({
+        targetLocalVars: localCtx.variables,
+        envUpdates: evalOut.environmentUpdates,
+        localUpdates: evalOut.localUpdates,
+        source: `Evaluate · ${node.data.label}`,
+        nodeId: node.id,
+      });
+
+      const passCount = evalOut.tests.filter((t) => t.passed).length;
+      const failCount = evalOut.tests.length - passCount;
+      passedAssertions += passCount;
+      failedAssertions += failCount;
+      if (!evalOut.passed) hadFailure = true;
+
+      const status: WorkflowNodeRuntimeStatus = evalOut.passed ? 'passed' : 'failed';
+      const detail = evalOut.error
+        ? evalOut.error
+        : evalOut.tests.length > 0
+        ? `Passed ${passCount}/${evalOut.tests.length}`
+        : 'Evaluated';
+
+      const evalSummary = {
+        passed: evalOut.passed,
+        total: evalOut.tests.length,
+        passedCount: passCount,
+        failedCount: failCount,
+        result: evalOut.returnValue,
+      };
+
+      const testsPayload: WorkflowNodeOutput = {
+        nodeId: node.id,
+        protocol: 'utility',
+        source_port: 'tests',
+        status_text: evalOut.tests.length > 0 ? `Passed ${passCount}/${evalOut.tests.length}` : '0 tests',
+        tests: evalOut.tests.map((t) => ({
+          id: t.id,
+          name: t.name,
+          passed: t.passed,
+          error: t.error,
+          actual: t.actual,
+        })),
+        body: evalOut.tests,
+        body_text: JSON.stringify(evalOut.tests, null, 2),
+        error: evalOut.error,
+      };
+
+      const resultPayload: WorkflowNodeOutput = {
+        nodeId: node.id,
+        protocol: 'utility',
+        source_port: 'result',
+        status_text: status.toUpperCase(),
+        result: evalOut.returnValue,
+        body: evalOut.returnValue,
+        body_text:
+          typeof evalOut.returnValue === 'string'
+            ? evalOut.returnValue
+            : JSON.stringify(evalOut.returnValue ?? null, null, 2),
+        error: evalOut.error,
+      };
+
+      const evalsPayload: WorkflowNodeOutput = {
+        nodeId: node.id,
+        protocol: 'utility',
+        source_port: 'evals',
+        status_text: detail,
+        result: evalOut.returnValue,
+        tests: testsPayload.tests,
+        body: evalSummary,
+        body_text: JSON.stringify(evalSummary, null, 2),
+        error: evalOut.error,
+      };
+
+      localCtx.nodes[node.id] = evalsPayload;
+      sharedNodeOutputs[node.id] = evalsPayload;
+
+      const stepError = evalOut.passed
+        ? undefined
+        : evalOut.error ||
+          formatFailedAssertionsSummary(evalOut.tests) ||
+          `${failCount} test(s) failed`;
+
+      if (!evalOut.passed && stepError) {
+        emitLog('error', `[${node.data.label}] ${stepError}`, node.id);
+      }
+
+      emit({
+        type: 'node_status',
+        nodeId: node.id,
+        status,
+        detail,
+        output: evalsPayload,
+        assertions: evalOut.tests,
+      });
+
+      const step: WorkflowStepTrace = {
+        id: createTraceId(),
+        nodeId: node.id,
+        nodeLabel: node.data.label,
+        nodeType: node.type,
+        status,
+        startedAt: stepStartedAt,
+        finishedAt: new Date().toISOString(),
+        durationMs: Date.now() - stepStartMs,
+        triggerIndex: localCtx.triggerIndex,
+        output: evalsPayload,
+        assertions: evalOut.tests,
+        logs: evalOut.logs,
+        error: stepError,
+      };
+      steps.push(step);
+      emit({ type: 'step_completed', step });
+
+      const tone = evalOut.passed ? 'pass' : 'fail';
+      const resultEdges = getOutgoingEdges(edges, node.id, ['result']);
+      const testsEdges = getOutgoingEdges(edges, node.id, ['tests']);
+      const evalsEdges = getOutgoingEdges(edges, node.id, ['evals', null, undefined]);
+
+      await Promise.all([
+        runDownstreamEdges(resultEdges, tone, resultPayload, localCtx),
+        runDownstreamEdges(testsEdges, tone, testsPayload, localCtx),
+        runDownstreamEdges(evalsEdges, tone, evalsPayload, localCtx),
+      ]);
+      return;
+    }
+
+    if (node.type === 'display') {
+      const displayOutput: WorkflowNodeOutput = prevOutput || {
+        nodeId: node.id,
+        protocol: 'utility',
+        body: null,
+        body_text: '',
+      };
+      const testsList = displayOutput.tests || [];
+      const passCount = testsList.filter((t) => t.passed).length;
+      const failCount = testsList.length - passCount;
+      const status: WorkflowNodeRuntimeStatus =
+        displayOutput.error || failCount > 0 ? 'failed' : 'passed';
+      const detail =
+        testsList.length > 0
+          ? `Passed ${passCount}/${testsList.length}`
+          : displayOutput.status_code !== undefined
+          ? `${displayOutput.status_code} ${displayOutput.status_text || displayOutput.status_message || ''}`.trim()
+          : displayOutput.status_text || 'Displayed';
+
+      const displayAssertions: WorkflowAssertionResult[] = testsList.map((t) => ({
+        id: t.id,
+        name: t.name,
+        target: 'display',
+        operator: 'script',
+        passed: t.passed,
+        error: t.error,
+        actual: t.actual,
+      }));
+
+      localCtx.nodes[node.id] = displayOutput;
+      sharedNodeOutputs[node.id] = displayOutput;
+
+      emit({
+        type: 'node_status',
+        nodeId: node.id,
+        status,
+        detail,
+        output: displayOutput,
+        assertions: displayAssertions,
+        lastPreview: formatLivePreview(displayOutput),
+      });
+
+      const displayError =
+        status === 'failed'
+          ? displayOutput.error || (failCount > 0 ? `${failCount} test(s) failed` : 'Display error')
+          : undefined;
+
+      const step: WorkflowStepTrace = {
+        id: createTraceId(),
+        nodeId: node.id,
+        nodeLabel: node.data.label,
+        nodeType: node.type,
+        status,
+        startedAt: stepStartedAt,
+        finishedAt: new Date().toISOString(),
+        durationMs: Date.now() - stepStartMs,
+        triggerIndex: localCtx.triggerIndex,
+        output: displayOutput,
+        assertions: [],
+        logs: [],
+        error: displayError,
+      };
+      steps.push(step);
+      emit({ type: 'step_completed', step });
       return;
     }
 
@@ -910,11 +1629,43 @@ export async function executeWorkflow(
     const streamId = `wf:${runId}:${node.id}`;
     const stepStartedAt = new Date().toISOString();
     const stepStartMs = Date.now();
+    let requestSnapshot: WorkflowStepRequestSnapshot | undefined;
+
+    const emitGrpcStreamFailureStep = (msg: string, messageCount?: number) => {
+      const errOutput: WorkflowNodeOutput = { nodeId: node.id, protocol: 'grpc', error: msg };
+      emitLog('error', `[${node.data.label}] ${msg}`, node.id);
+      emit({
+        type: 'node_status',
+        nodeId: node.id,
+        status: 'failed',
+        detail: msg,
+        output: errOutput,
+        messageCount,
+      });
+      const step: WorkflowStepTrace = {
+        id: createTraceId(),
+        nodeId: node.id,
+        nodeLabel: node.data.label,
+        nodeType: node.type,
+        status: 'failed',
+        startedAt: stepStartedAt,
+        finishedAt: new Date().toISOString(),
+        durationMs: Date.now() - stepStartMs,
+        request: requestSnapshot,
+        output: errOutput,
+        assertions: [],
+        logs: [],
+        error: msg,
+      };
+      steps.push(step);
+      emit({ type: 'step_completed', step });
+      return errOutput;
+    };
 
     if (!node.data.endpoint_id) {
       hadError = true;
       hadFailure = true;
-      emit({ type: 'node_status', nodeId: node.id, status: 'failed', detail: 'No gRPC stream endpoint bound' });
+      emitGrpcStreamFailureStep('No gRPC stream endpoint bound');
       return;
     }
 
@@ -922,11 +1673,39 @@ export async function executeWorkflow(
     if (!resolved) {
       hadError = true;
       hadFailure = true;
-      emit({ type: 'node_status', nodeId: node.id, status: 'failed', detail: 'Referenced endpoint not found' });
+      emitGrpcStreamFailureStep('Referenced endpoint not found');
       return;
     }
 
-    const grpcReq = buildWorkflowGrpcRequest(node, resolved, exprCtx);
+    // Stage 1: Assemble raw gRPC request preserving {{...}} placeholders for pre-request hook
+    let grpcReq = buildWorkflowGrpcRequest(node, resolved, exprCtx, { interpolate: false });
+    const preScript = resolveEffectivePreScript(node, resolved.endpoint.config);
+    if (preScript.trim()) {
+      const baseVars = buildMergedVariableMap(exprCtx);
+      const preRes = await runBeforeHook(preScript, grpcReq, baseVars);
+      for (const line of preRes.logs) emitLog('info', `[Pre] ${line}`, node.id);
+      recordVariableUpdates({
+        targetLocalVars: localCtx.variables,
+        envUpdates: preRes.environmentUpdates,
+        localUpdates: preRes.localUpdates,
+        source: `Pre-script · ${node.data.label}`,
+        nodeId: node.id,
+      });
+      if (preRes.error) {
+        hadError = true;
+        hadFailure = true;
+        emitGrpcStreamFailureStep(preRes.error);
+        return;
+      }
+      grpcReq = preRes.request;
+    }
+
+    const postPreExprCtx: WorkflowExpressionContext = {
+      ...exprCtx,
+      variables: localCtx.variables,
+    };
+    grpcReq = finalizeWorkflowGrpcRequest(grpcReq, postPreExprCtx);
+    requestSnapshot = buildGrpcRequestSnapshot(grpcReq);
     activeGrpcStreamIds.add(streamId);
     emit({ type: 'node_status', nodeId: node.id, status: 'listening', detail: 'Connecting stream...', messageCount: 0 });
 
@@ -984,14 +1763,24 @@ export async function executeWorkflow(
           };
 
           const extracted = extractVariablesFromOutput(node.data.extractors, msgOutput, triggerCtx);
-          Object.assign(isolatedVars, extracted);
-          Object.assign(sharedVariables, extracted);
           if (Object.keys(extracted).length > 0) {
-            emit({ type: 'variables_updated', variables: { ...sharedVariables } });
+            recordVariableUpdates({
+              targetLocalVars: isolatedVars,
+              localUpdates: extracted,
+              source: `Extract · ${node.data.label}`,
+              nodeId: node.id,
+            });
           }
 
           const assertRes = await evaluateAssertions(node.data.rules, msgOutput, triggerCtx, {
             script: node.data.assertion_script,
+          });
+          recordVariableUpdates({
+            targetLocalVars: isolatedVars,
+            envUpdates: assertRes.environmentUpdates,
+            localUpdates: assertRes.localUpdates,
+            source: `Assert · ${node.data.label}`,
+            nodeId: node.id,
           });
           const passCnt = assertRes.results.filter((r) => r.passed).length;
           const failCnt = assertRes.results.length - passCnt;
@@ -1011,6 +1800,13 @@ export async function executeWorkflow(
             lastPreview: preview,
           });
 
+          const stepError = assertRes.passed
+            ? undefined
+            : formatFailedAssertionsSummary(assertRes.results) || 'gRPC stream assertion failed';
+          if (!assertRes.passed && stepError) {
+            emitLog('error', `[${node.data.label}] ${stepError}`, node.id);
+          }
+
           const step: WorkflowStepTrace = {
             id: createTraceId(),
             nodeId: node.id,
@@ -1021,9 +1817,11 @@ export async function executeWorkflow(
             finishedAt: new Date().toISOString(),
             durationMs: 0,
             triggerIndex: currentTriggerIndex,
+            request: requestSnapshot,
             output: msgOutput,
             assertions: assertRes.results,
             logs: assertRes.logs,
+            error: stepError,
           };
           steps.push(step);
           emit({ type: 'step_completed', step });
@@ -1065,7 +1863,7 @@ export async function executeWorkflow(
     try {
       const streamResp = await options.adapter.startGrpcStream(
         grpcReq,
-        buildMergedVariableMap(exprCtx),
+        buildMergedVariableMap(postPreExprCtx),
         streamId,
         (rawMsg) => {
           totalReceived++;
@@ -1121,44 +1919,35 @@ export async function executeWorkflow(
       if (timedOut) {
         hadFailure = true;
         const msg = `Timed out after ${testTimeoutMs}ms waiting for ${expectCount} matching gRPC stream message(s) (received ${matchedCount})`;
-        emitLog('error', msg, node.id);
-        emit({ type: 'node_status', nodeId: node.id, status: 'failed', detail: msg, messageCount: totalReceived });
-        const step: WorkflowStepTrace = {
-          id: createTraceId(),
-          nodeId: node.id,
-          nodeLabel: node.data.label,
-          nodeType: node.type,
-          status: 'failed',
-          startedAt: stepStartedAt,
-          finishedAt: new Date().toISOString(),
-          durationMs: Date.now() - stepStartMs,
-          assertions: [],
-          logs: [],
-          error: msg,
-        };
-        steps.push(step);
-        emit({ type: 'step_completed', step });
+        const errOutput = emitGrpcStreamFailureStep(msg, totalReceived);
         const errEdges = getOutgoingEdges(edges, node.id, ['on_error']);
-        await runDownstreamEdges(errEdges, 'fail', { nodeId: node.id, protocol: 'grpc', error: msg }, localCtx);
+        await runDownstreamEdges(errEdges, 'fail', errOutput, localCtx);
       } else if (streamResp.error && !options.signal.aborted && matchedCount < expectCount) {
         hadFailure = true;
-        emit({ type: 'node_status', nodeId: node.id, status: 'failed', detail: streamResp.error, messageCount: totalReceived });
+        const errOutput = emitGrpcStreamFailureStep(streamResp.error, totalReceived);
         const errEdges = getOutgoingEdges(edges, node.id, ['on_error']);
-        await runDownstreamEdges(errEdges, 'fail', { nodeId: node.id, protocol: 'grpc', error: streamResp.error }, localCtx);
+        await runDownstreamEdges(errEdges, 'fail', errOutput, localCtx);
       } else {
         const finalStatus: WorkflowNodeRuntimeStatus = options.signal.aborted
           ? 'stopped'
           : matchedCount >= expectCount || options.mode === 'live'
           ? 'passed'
           : 'failed';
-        if (finalStatus === 'failed') hadFailure = true;
-        emit({
-          type: 'node_status',
-          nodeId: node.id,
-          status: finalStatus,
-          detail: `Stream closed (${totalReceived} msgs)`,
-          messageCount: totalReceived,
-        });
+        if (finalStatus === 'failed') {
+          hadFailure = true;
+          emitGrpcStreamFailureStep(
+            `Stream closed before receiving ${expectCount} matching message(s) (received ${matchedCount})`,
+            totalReceived
+          );
+        } else {
+          emit({
+            type: 'node_status',
+            nodeId: node.id,
+            status: finalStatus,
+            detail: `Stream closed (${totalReceived} msgs)`,
+            messageCount: totalReceived,
+          });
+        }
         const endEdges = getOutgoingEdges(edges, node.id, ['on_end']);
         await runDownstreamEdges(endEdges, 'active', sharedNodeOutputs[node.id], localCtx);
       }
@@ -1169,8 +1958,7 @@ export async function executeWorkflow(
       hadError = true;
       hadFailure = true;
       const msg = err?.message || String(err);
-      emitLog('error', msg, node.id);
-      emit({ type: 'node_status', nodeId: node.id, status: 'failed', detail: msg });
+      emitGrpcStreamFailureStep(msg);
     }
   }
 
@@ -1189,11 +1977,43 @@ export async function executeWorkflow(
     const sessionId = `wf:${runId}:${node.id}`;
     const stepStartedAt = new Date().toISOString();
     const stepStartMs = Date.now();
+    let requestSnapshot: WorkflowStepRequestSnapshot | undefined;
+
+    const emitFixFailureStep = (msg: string, messageCount?: number) => {
+      const errOutput: WorkflowNodeOutput = { nodeId: node.id, protocol: 'fix', error: msg };
+      emitLog('error', `[${node.data.label}] ${msg}`, node.id);
+      emit({
+        type: 'node_status',
+        nodeId: node.id,
+        status: 'failed',
+        detail: msg,
+        output: errOutput,
+        messageCount,
+      });
+      const step: WorkflowStepTrace = {
+        id: createTraceId(),
+        nodeId: node.id,
+        nodeLabel: node.data.label,
+        nodeType: node.type,
+        status: 'failed',
+        startedAt: stepStartedAt,
+        finishedAt: new Date().toISOString(),
+        durationMs: Date.now() - stepStartMs,
+        request: requestSnapshot,
+        output: errOutput,
+        assertions: [],
+        logs: [],
+        error: msg,
+      };
+      steps.push(step);
+      emit({ type: 'step_completed', step });
+      return errOutput;
+    };
 
     if (!node.data.endpoint_id) {
       hadError = true;
       hadFailure = true;
-      emit({ type: 'node_status', nodeId: node.id, status: 'failed', detail: 'No FIX endpoint bound' });
+      emitFixFailureStep('No FIX endpoint bound');
       return;
     }
 
@@ -1201,11 +2021,18 @@ export async function executeWorkflow(
     if (!resolved) {
       hadError = true;
       hadFailure = true;
-      emit({ type: 'node_status', nodeId: node.id, status: 'failed', detail: 'Referenced FIX endpoint not found' });
+      emitFixFailureStep('Referenced FIX endpoint not found');
       return;
     }
 
-    const connectReq = buildWorkflowFixConnectRequest(resolved, exprCtx);
+    const connectReq = buildWorkflowFixConnectRequest(resolved, exprCtx, node);
+    requestSnapshot = {
+      protocol: 'fix',
+      fix_host: connectReq.host,
+      fix_port: connectReq.port,
+      sender_comp_id: connectReq.sender_comp_id,
+      target_comp_id: connectReq.target_comp_id,
+    };
     activeFixSessions.set(node.id, sessionId);
     emit({ type: 'node_status', nodeId: node.id, status: 'listening', detail: 'Connecting FIX...', messageCount: 0 });
 
@@ -1265,14 +2092,24 @@ export async function executeWorkflow(
           };
 
           const extracted = extractVariablesFromOutput(node.data.extractors, msgOutput, triggerCtx);
-          Object.assign(isolatedVars, extracted);
-          Object.assign(sharedVariables, extracted);
           if (Object.keys(extracted).length > 0) {
-            emit({ type: 'variables_updated', variables: { ...sharedVariables } });
+            recordVariableUpdates({
+              targetLocalVars: isolatedVars,
+              localUpdates: extracted,
+              source: `Extract · ${node.data.label}`,
+              nodeId: node.id,
+            });
           }
 
           const assertRes = await evaluateAssertions(node.data.rules, msgOutput, triggerCtx, {
             script: node.data.assertion_script,
+          });
+          recordVariableUpdates({
+            targetLocalVars: isolatedVars,
+            envUpdates: assertRes.environmentUpdates,
+            localUpdates: assertRes.localUpdates,
+            source: `Assert · ${node.data.label}`,
+            nodeId: node.id,
           });
           const passCnt = assertRes.results.filter((r) => r.passed).length;
           const failCnt = assertRes.results.length - passCnt;
@@ -1292,6 +2129,13 @@ export async function executeWorkflow(
             lastPreview: preview,
           });
 
+          const stepError = assertRes.passed
+            ? undefined
+            : formatFailedAssertionsSummary(assertRes.results) || 'FIX message assertion failed';
+          if (!assertRes.passed && stepError) {
+            emitLog('error', `[${node.data.label}] ${stepError}`, node.id);
+          }
+
           const step: WorkflowStepTrace = {
             id: createTraceId(),
             nodeId: node.id,
@@ -1302,9 +2146,11 @@ export async function executeWorkflow(
             finishedAt: new Date().toISOString(),
             durationMs: 0,
             triggerIndex: currentTriggerIndex,
+            request: requestSnapshot,
             output: msgOutput,
             assertions: assertRes.results,
             logs: assertRes.logs,
+            error: stepError,
           };
           steps.push(step);
           emit({ type: 'step_completed', step });
@@ -1448,39 +2294,30 @@ export async function executeWorkflow(
       if (timedOut) {
         hadFailure = true;
         const msg = `Timed out after ${testTimeoutMs}ms waiting for ${expectCount} matching FIX message(s) (received ${matchedCount})`;
-        emitLog('error', msg, node.id);
-        emit({ type: 'node_status', nodeId: node.id, status: 'failed', detail: msg, messageCount: totalReceived });
-        const step: WorkflowStepTrace = {
-          id: createTraceId(),
-          nodeId: node.id,
-          nodeLabel: node.data.label,
-          nodeType: node.type,
-          status: 'failed',
-          startedAt: stepStartedAt,
-          finishedAt: new Date().toISOString(),
-          durationMs: Date.now() - stepStartMs,
-          assertions: [],
-          logs: [],
-          error: msg,
-        };
-        steps.push(step);
-        emit({ type: 'step_completed', step });
+        const errOutput = emitFixFailureStep(msg, totalReceived);
         const errEdges = getOutgoingEdges(edges, node.id, ['on_error']);
-        await runDownstreamEdges(errEdges, 'fail', { nodeId: node.id, protocol: 'fix', error: msg }, localCtx);
+        await runDownstreamEdges(errEdges, 'fail', errOutput, localCtx);
       } else {
         const finalStatus: WorkflowNodeRuntimeStatus = options.signal.aborted
           ? 'stopped'
           : matchedCount >= expectCount || options.mode === 'live'
           ? 'passed'
           : 'failed';
-        if (finalStatus === 'failed') hadFailure = true;
-        emit({
-          type: 'node_status',
-          nodeId: node.id,
-          status: finalStatus,
-          detail: `Disconnected (${totalReceived} msgs)`,
-          messageCount: totalReceived,
-        });
+        if (finalStatus === 'failed') {
+          hadFailure = true;
+          emitFixFailureStep(
+            `FIX session disconnected before receiving ${expectCount} matching message(s) (received ${matchedCount})`,
+            totalReceived
+          );
+        } else {
+          emit({
+            type: 'node_status',
+            nodeId: node.id,
+            status: finalStatus,
+            detail: `Disconnected (${totalReceived} msgs)`,
+            messageCount: totalReceived,
+          });
+        }
       }
     } catch (err: any) {
       if (timeoutHandle) clearTimeout(timeoutHandle);
@@ -1489,10 +2326,9 @@ export async function executeWorkflow(
       hadError = true;
       hadFailure = true;
       const msg = err?.message || String(err);
-      emitLog('error', msg, node.id);
-      emit({ type: 'node_status', nodeId: node.id, status: 'failed', detail: msg });
+      const errOutput = emitFixFailureStep(msg);
       const errEdges = getOutgoingEdges(edges, node.id, ['on_error']);
-      await runDownstreamEdges(errEdges, 'fail', { nodeId: node.id, protocol: 'fix', error: msg }, localCtx);
+      await runDownstreamEdges(errEdges, 'fail', errOutput, localCtx);
     }
   }
 
@@ -1508,6 +2344,7 @@ export async function executeWorkflow(
   const entryNodes = nodes.filter(
     (n) =>
       n.type !== 'file_asset' &&
+      n.type !== 'note' &&
       (n.type === 'start' || (incomingNonFileCount.get(n.id) || 0) === 0)
   );
 
@@ -1555,6 +2392,8 @@ export async function executeWorkflow(
     failedAssertions,
     steps,
     variables: { ...sharedVariables },
+    variableEntries: { ...sharedVariableEntries },
+    environmentUpdates: { ...sharedEnvironmentUpdates },
     startedAt,
     finishedAt,
   };

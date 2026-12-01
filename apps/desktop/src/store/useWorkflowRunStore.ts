@@ -10,6 +10,7 @@ import {
   type WorkflowNodeRuntimeStatus,
   type WorkflowRunResult,
   type WorkflowRuntimeEvent,
+  type WorkflowRuntimeVariableEntry,
   type WorkflowStepTrace,
 } from '../utils/workflowRunner';
 import type { WorkflowNodeOutput } from '../utils/workflowExpressions';
@@ -53,6 +54,8 @@ export interface WorkflowRuntimeSnapshot {
   steps: WorkflowStepTrace[];
   logs: WorkflowLogEntry[];
   variables: Record<string, string>;
+  variableEntries: Record<string, WorkflowRuntimeVariableEntry>;
+  environmentUpdates: Record<string, string>;
 }
 
 const MAX_STEPS_IN_MEMORY = 250;
@@ -75,6 +78,8 @@ export function createEmptyWorkflowRuntime(): WorkflowRuntimeSnapshot {
     steps: [],
     logs: [],
     variables: {},
+    variableEntries: {},
+    environmentUpdates: {},
   };
 }
 
@@ -99,6 +104,18 @@ interface WorkflowRunStore {
   stopRun: (workflowId: string) => void;
   stopAllRuns: () => void;
   clearRun: (workflowId: string) => void;
+  appendLog: (
+    workflowId: string,
+    level: 'info' | 'warn' | 'error',
+    message: string,
+    nodeId?: string
+  ) => void;
+  markEnvironmentVarsSynced: (
+    workflowId: string,
+    keys: string[],
+    syncedKeys: string[],
+    envName?: string | null
+  ) => void;
   isWorkflowRunning: (workflowId: string) => boolean;
 }
 
@@ -151,6 +168,72 @@ export const useWorkflowRunStore = create<WorkflowRunStore>((set, get) => ({
       const next = { ...state.runs };
       delete next[workflowId];
       return { runs: next };
+    });
+  },
+
+  appendLog: (workflowId, level, message, nodeId) => {
+    set((state) => {
+      const curr = state.runs[workflowId];
+      if (!curr) return state;
+      const entry: WorkflowLogEntry = {
+        id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        timestamp: new Date().toISOString(),
+        level,
+        nodeId,
+        message,
+      };
+      return {
+        runs: {
+          ...state.runs,
+          [workflowId]: {
+            ...curr,
+            logs: [entry, ...curr.logs].slice(0, MAX_LOGS_IN_MEMORY),
+          },
+        },
+      };
+    });
+  },
+
+  markEnvironmentVarsSynced: (workflowId, keys, syncedKeys, envName) => {
+    set((state) => {
+      const curr = state.runs[workflowId];
+      if (!curr) return state;
+
+      const nextEntries = { ...curr.variableEntries };
+      for (const k of keys) {
+        const existing = nextEntries[k];
+        if (existing) {
+          nextEntries[k] = {
+            ...existing,
+            scope: 'environment',
+            syncedToEnvironment: true,
+          };
+        }
+      }
+
+      const envLabel = envName ? `"${envName}"` : 'active environment';
+      const msg =
+        syncedKeys.length > 0
+          ? `[Env] Synced ${syncedKeys.length} variable(s) to ${envLabel}: ${syncedKeys.join(', ')}`
+          : `[Env] Confirmed ${keys.length} variable(s) up to date in ${envLabel}: ${keys.join(', ')}`;
+
+      const entry: WorkflowLogEntry = {
+        id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        timestamp: new Date().toISOString(),
+        level: 'info',
+        message: msg,
+      };
+
+      return {
+        runs: {
+          ...state.runs,
+          [workflowId]: {
+            ...curr,
+            variableEntries: nextEntries,
+            logs: [entry, ...curr.logs].slice(0, MAX_LOGS_IN_MEMORY),
+          },
+        },
+      };
     });
   },
 
@@ -264,6 +347,8 @@ export const useWorkflowRunStore = create<WorkflowRunStore>((set, get) => ({
                 [workflowId]: {
                   ...curr,
                   variables: event.variables,
+                  variableEntries: event.variableEntries ?? curr.variableEntries,
+                  environmentUpdates: event.environmentUpdates ?? curr.environmentUpdates,
                 },
               },
             };

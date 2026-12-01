@@ -4,9 +4,11 @@ import type { WorkflowDefinition, WorkflowEdge, WorkflowNode } from '@api-lab/ap
 import {
   applyWorkflowEdgeChanges,
   applyWorkflowNodeChanges,
+  applyWorkflowNodeResize,
   areStringSetsEqual,
   createWorkflowDraftSyncController,
   detectNodeDragStateChange,
+  filterProtectedNodeRemovals,
   getPrimarySelectedNodeId,
   hasSelectionChanges,
   hasWorkflowEdgeDataChanges,
@@ -449,5 +451,75 @@ describe('workflowCanvasSync', () => {
     assert.deepEqual(emptyPartial.edges, []);
     assert.deepEqual(emptyPartial.variables, []);
     assert.equal(emptyPartial.settings?.animate_edges, true);
+  });
+
+  it('handles manual corner resize cleanly without breaking untouched references or looping on passive measurements', () => {
+    // Passive ResizeObserver dimensions (resizing undefined/false) never trigger data changes
+    assert.equal(
+      hasWorkflowNodeDataChanges([{ type: 'dimensions', id: 'n2', dimensions: { width: 320, height: 220 } }]),
+      false
+    );
+    // Explicit user resize (resizing: true) DOES trigger data changes & pauses draft sync
+    assert.equal(
+      hasWorkflowNodeDataChanges([
+        { type: 'dimensions', id: 'n2', dimensions: { width: 420, height: 310 }, resizing: true },
+      ]),
+      true
+    );
+    assert.equal(
+      detectNodeDragStateChange([{ type: 'dimensions', id: 'n2', resizing: true }]),
+      'dragging'
+    );
+    assert.equal(
+      detectNodeDragStateChange([{ type: 'dimensions', id: 'n2', resizing: false }]),
+      'idle'
+    );
+
+    const resized = applyWorkflowNodeResize(baseNodes, 'n2', { width: 460, height: 320 });
+    assert.equal(resized.changed, true);
+    assert.equal(resized.nodes[0], baseNodes[0]); // untouched ref preserved
+    assert.equal(resized.nodes[2], baseNodes[2]); // untouched ref preserved
+    assert.equal(resized.nodes[1].width, 460);
+    assert.equal(resized.nodes[1].height, 320);
+
+    // Projection forwards explicit width/height and preserves untouched node references
+    const cache = new Map<string, ProjectedNodeCacheEntry>();
+    const measured = new Map<string, NodeMeasuredSize>();
+    const p1 = projectWorkflowNodesToReactFlow({
+      nodes: baseNodes,
+      selectedNodeIds: new Set(),
+      measuredMap: measured,
+      nodeStates: {},
+      missingEndpointNodeIds: new Set(),
+      cache,
+    });
+    const p2 = projectWorkflowNodesToReactFlow({
+      nodes: resized.nodes,
+      selectedNodeIds: new Set(),
+      measuredMap: measured,
+      nodeStates: {},
+      missingEndpointNodeIds: new Set(),
+      cache,
+      prevArray: p1,
+    });
+    assert.equal(p2[0], p1[0]);
+    assert.equal(p2[2], p1[2]);
+    assert.equal(p2[1].width, 460);
+    assert.equal(p2[1].height, 320);
+
+    // Double-click reset clears width & height cleanly
+    const resetRes = applyWorkflowNodeResize(resized.nodes, 'n2', null);
+    assert.equal(resetRes.changed, true);
+    assert.equal(resetRes.nodes[1].width, undefined);
+    assert.equal(resetRes.nodes[1].height, undefined);
+
+    // Protecting sole start node from keyboard Delete/Backspace removal
+    const startOnly: WorkflowNode[] = [baseNodes[0]];
+    const blocked = filterProtectedNodeRemovals(startOnly, [{ type: 'remove', id: 'n1' }]);
+    assert.equal(blocked.length, 0);
+
+    // Deleting non-start nodes or deleting start when other executable nodes survive is allowed
+    const allowed = filterProtectedNodeRemovals(baseNodes, [{ type: 'remove', id: 'n1' }]);
+    assert.equal(allowed.length, 1);
   });
 });

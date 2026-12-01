@@ -5,7 +5,10 @@ import type {
   WorkflowNodeData,
   WorkflowNodeType,
 } from '@api-lab/api-types';
-import { normalizeWorkflowDefinitionForDirtyCheck } from './workflowSchema.ts';
+import {
+  clampNodeSize,
+  normalizeWorkflowDefinitionForDirtyCheck,
+} from './workflowSchema.ts';
 
 export interface NodeMeasuredSize {
   width?: number;
@@ -17,6 +20,7 @@ export interface NodeChangeLike {
   id?: string;
   position?: { x: number; y: number };
   dimensions?: { width: number; height: number };
+  resizing?: boolean;
   selected?: boolean;
   dragging?: boolean;
 }
@@ -52,6 +56,8 @@ export interface ProjectedCanvasNode {
   id: string;
   type: string;
   position: { x: number; y: number };
+  width?: number;
+  height?: number;
   selected: boolean;
   measured?: NodeMeasuredSize;
   data: ProjectedCanvasNodeData;
@@ -159,11 +165,17 @@ export function recordNodeDimensionChanges(
 }
 
 /**
- * Returns true if the React Flow node change batch can affect persisted node positions or membership.
+ * Returns true if the React Flow node change batch can affect persisted node positions,
+ * explicit user resizing, or membership. Passive ResizeObserver `dimensions` events
+ * (where `resizing` is undefined/false) return false to prevent React #185 loops.
  */
 export function hasWorkflowNodeDataChanges(changes: Iterable<NodeChangeLike>): boolean {
   for (const change of changes) {
-    if (change.type === 'position' || change.type === 'remove') {
+    if (
+      change.type === 'position' ||
+      change.type === 'remove' ||
+      (change.type === 'dimensions' && change.resizing === true)
+    ) {
       return true;
     }
   }
@@ -197,22 +209,27 @@ export function hasSelectionChanges(
 }
 
 /**
- * Detects whether a node change batch indicates an active drag (`'dragging'`),
- * a completed drag (`'idle'`), or neither (`null`).
+ * Detects whether a node change batch indicates an active drag/resize (`'dragging'`),
+ * a completed drag/resize (`'idle'`), or neither (`null`).
  */
 export function detectNodeDragStateChange(
   changes: Iterable<NodeChangeLike>
 ): 'dragging' | 'idle' | null {
-  let sawDragEnd = false;
+  let sawEnd = false;
   for (const change of changes) {
     if (change.type === 'position' && typeof change.dragging === 'boolean') {
       if (change.dragging) {
         return 'dragging';
       }
-      sawDragEnd = true;
+      sawEnd = true;
+    } else if (change.type === 'dimensions' && typeof change.resizing === 'boolean') {
+      if (change.resizing) {
+        return 'dragging';
+      }
+      sawEnd = true;
     }
   }
-  return sawDragEnd ? 'idle' : null;
+  return sawEnd ? 'idle' : null;
 }
 
 /**
@@ -318,9 +335,69 @@ export function areStringSetsEqual(a: ReadonlySet<string>, b: ReadonlySet<string
 }
 
 /**
+ * Filters out `remove` changes that would delete the sole remaining `start` node
+ * when it is the only entry point on the canvas (protecting keyboard Delete/Backspace).
+ */
+export function filterProtectedNodeRemovals<T extends NodeChangeLike>(
+  nodes: WorkflowNode[],
+  changes: T[]
+): T[] {
+  const removeIds = new Set(
+    changes.filter((c) => c.type === 'remove' && c.id).map((c) => c.id!)
+  );
+  if (removeIds.size === 0) return changes;
+
+  const survivingExecutable = nodes.filter(
+    (n) => !removeIds.has(n.id) && n.type !== 'note'
+  );
+  if (survivingExecutable.length > 0) return changes;
+
+  const protectedStart = nodes.find((n) => n.type === 'start' && removeIds.has(n.id));
+  if (!protectedStart) return changes;
+
+  return changes.filter((c) => !(c.type === 'remove' && c.id === protectedStart.id));
+}
+
+/**
+ * Applies a manual node resize (or reset when `size` is null) to a WorkflowNode array,
+ * preserving exact object references for all untouched nodes.
+ */
+export function applyWorkflowNodeResize(
+  prevNodes: WorkflowNode[],
+  nodeId: string,
+  size: { width: number; height: number } | null
+): { changed: boolean; nodes: WorkflowNode[] } {
+  let didMutate = false;
+  const nextNodes = prevNodes.map((node) => {
+    if (node.id !== nodeId) return node;
+    if (size === null) {
+      if (node.width === undefined && node.height === undefined) return node;
+      didMutate = true;
+      const copy: WorkflowNode = { ...node };
+      delete copy.width;
+      delete copy.height;
+      return copy;
+    }
+    const clamped = clampNodeSize(node.type, size.width, size.height);
+    if (node.width === clamped.width && node.height === clamped.height) {
+      return node;
+    }
+    didMutate = true;
+    return {
+      ...node,
+      width: clamped.width,
+      height: clamped.height,
+    };
+  });
+
+  return didMutate ? { changed: true, nodes: nextNodes } : { changed: false, nodes: prevNodes };
+}
+
+/**
  * Applies React Flow node changes to our persisted WorkflowDefinition nodes & edges.
- * Ignores non-structural `dimensions` changes (optionally recording them in `measuredMap`)
- * and no-op `position` updates, preserving exact object references for all untouched nodes.
+ * Ignores passive non-structural `dimensions` changes (optionally recording them in `measuredMap`)
+ * and no-op `position` updates, while persisting explicit user-resizing changes (`resizing: true`),
+ * preserving exact object references for all untouched nodes.
  */
 export function applyWorkflowNodeChanges(
   prevNodes: WorkflowNode[],
@@ -329,17 +406,23 @@ export function applyWorkflowNodeChanges(
   measuredMap?: Map<string, NodeMeasuredSize>
 ): WorkflowNodeChangeResult {
   const positionUpdates = new Map<string, { x: number; y: number }>();
+  const resizeUpdates = new Map<string, { width: number; height: number }>();
   const removedIds = new Set<string>();
   let hasSelectionChange = false;
   let lastSelectedId: string | null | undefined = undefined;
 
   for (const change of changes) {
-    if (change.type === 'dimensions' && change.id && change.dimensions && measuredMap) {
+    if (change.type === 'dimensions' && change.id && change.dimensions) {
       const { width, height } = change.dimensions;
       if (Number.isFinite(width) && Number.isFinite(height) && width > 0 && height > 0) {
-        const prev = measuredMap.get(change.id);
-        if (!prev || prev.width !== width || prev.height !== height) {
-          measuredMap.set(change.id, { width, height });
+        if (measuredMap) {
+          const prev = measuredMap.get(change.id);
+          if (!prev || prev.width !== width || prev.height !== height) {
+            measuredMap.set(change.id, { width, height });
+          }
+        }
+        if (change.resizing === true) {
+          resizeUpdates.set(change.id, { width, height });
         }
       }
     } else if (change.type === 'position' && change.id && change.position) {
@@ -360,7 +443,7 @@ export function applyWorkflowNodeChanges(
     }
   }
 
-  if (positionUpdates.size === 0 && removedIds.size === 0) {
+  if (positionUpdates.size === 0 && resizeUpdates.size === 0 && removedIds.size === 0) {
     return {
       changed: false,
       nodes: prevNodes,
@@ -379,14 +462,22 @@ export function applyWorkflowNodeChanges(
       continue;
     }
     const nextPos = positionUpdates.get(node.id);
-    if (
-      nextPos &&
-      (nextPos.x !== node.position.x || nextPos.y !== node.position.y)
-    ) {
+    const rawSize = resizeUpdates.get(node.id);
+    const nextSize = rawSize ? clampNodeSize(node.type, rawSize.width, rawSize.height) : undefined;
+
+    const posChanged =
+      Boolean(nextPos) &&
+      (nextPos!.x !== node.position.x || nextPos!.y !== node.position.y);
+    const sizeChanged =
+      Boolean(nextSize) &&
+      (nextSize!.width !== node.width || nextSize!.height !== node.height);
+
+    if (posChanged || sizeChanged) {
       didMutate = true;
       nextNodes.push({
         ...node,
-        position: { x: nextPos.x, y: nextPos.y },
+        ...(posChanged ? { position: { x: nextPos!.x, y: nextPos!.y } } : {}),
+        ...(sizeChanged ? { width: nextSize!.width, height: nextSize!.height } : {}),
       });
     } else {
       nextNodes.push(node);
@@ -452,8 +543,8 @@ export function applyWorkflowEdgeChanges(
  * object references for every unchanged node.
  *
  * `@xyflow/react` v13's `adoptUserNodes` uses reference equality (`userNode === prevUserNode`)
- * to skip untouched nodes in `pubSub.publishNodes`. Preserving references ensures dragging
- * 1 node only notifies that single node instead of re-publishing the entire canvas.
+ * to skip untouched nodes in `pubSub.publishNodes`. Preserving references ensures dragging or
+ * resizing 1 node only notifies that single node instead of re-publishing the entire canvas.
  */
 export function projectWorkflowNodesToReactFlow(params: {
   nodes: WorkflowNode[];
@@ -507,6 +598,8 @@ export function projectWorkflowNodesToReactFlow(params: {
         id: node.id,
         type: 'workflowNode',
         position: node.position,
+        ...(node.width !== undefined ? { width: node.width } : {}),
+        ...(node.height !== undefined ? { height: node.height } : {}),
         selected,
         ...(measured ? { measured } : {}),
         data: {
@@ -661,10 +754,10 @@ export interface WorkflowDraftSyncController {
 
 /**
  * Coordinates syncing local workflow edits into the global `useAppStore.workflowDrafts` store:
- * - Defers store writes while a node drag is actively in progress (eliminating 60-1000Hz
+ * - Defers store writes while a node drag or resize is actively in progress (eliminating 60-1000Hz
  *   cross-tree Zustand `SyncLane` feedback loops during drag/release).
  * - Uses normalized structural digests so identical re-renders never re-fire store updates.
- * - Flushes immediately on drag stop, discrete edits, safety idle fallback, or unmount.
+ * - Flushes immediately on drag/resize stop, discrete edits, safety idle fallback, or unmount.
  */
 export function createWorkflowDraftSyncController(
   options: WorkflowDraftSyncControllerOptions

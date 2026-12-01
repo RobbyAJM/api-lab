@@ -6,6 +6,7 @@ import type {
   WorkflowNode,
   WorkflowNodeData,
   WorkflowNodeType,
+  WorkspaceEndpointSummary,
 } from '@api-lab/api-types';
 
 export const WORKFLOW_MAX_FILE_BYTES = 512 * 1024;
@@ -22,6 +23,131 @@ export interface WorkflowNodePortLayout {
   outputs: WorkflowPortSpec[];
 }
 
+export interface WorkflowNodeSizeBounds {
+  defaultWidth: number;
+  defaultHeight?: number;
+  minWidth: number;
+  minHeight: number;
+  maxWidth: number;
+  maxHeight: number;
+}
+
+export const WORKFLOW_NODE_SIZE_BOUNDS: Record<WorkflowNodeType, WorkflowNodeSizeBounds> = {
+  start: {
+    defaultWidth: 256,
+    minWidth: 228,
+    minHeight: 108,
+    maxWidth: 520,
+    maxHeight: 460,
+  },
+  http_request: {
+    defaultWidth: 304,
+    minWidth: 264,
+    minHeight: 196,
+    maxWidth: 680,
+    maxHeight: 620,
+  },
+  grpc_unary: {
+    defaultWidth: 304,
+    minWidth: 264,
+    minHeight: 196,
+    maxWidth: 680,
+    maxHeight: 620,
+  },
+  grpc_stream: {
+    defaultWidth: 304,
+    minWidth: 264,
+    minHeight: 204,
+    maxWidth: 680,
+    maxHeight: 620,
+  },
+  fix_session: {
+    defaultWidth: 304,
+    minWidth: 264,
+    minHeight: 204,
+    maxWidth: 680,
+    maxHeight: 620,
+  },
+  fix_send: {
+    defaultWidth: 288,
+    minWidth: 252,
+    minHeight: 170,
+    maxWidth: 640,
+    maxHeight: 540,
+  },
+  evaluate: {
+    defaultWidth: 336,
+    defaultHeight: 332,
+    minWidth: 280,
+    minHeight: 248,
+    maxWidth: 880,
+    maxHeight: 780,
+  },
+  display: {
+    defaultWidth: 320,
+    defaultHeight: 224,
+    minWidth: 256,
+    minHeight: 176,
+    maxWidth: 880,
+    maxHeight: 780,
+  },
+  assert: {
+    defaultWidth: 284,
+    minWidth: 248,
+    minHeight: 164,
+    maxWidth: 640,
+    maxHeight: 540,
+  },
+  condition: {
+    defaultWidth: 284,
+    minWidth: 248,
+    minHeight: 164,
+    maxWidth: 640,
+    maxHeight: 540,
+  },
+  transform: {
+    defaultWidth: 284,
+    minWidth: 248,
+    minHeight: 164,
+    maxWidth: 640,
+    maxHeight: 540,
+  },
+  file_asset: {
+    defaultWidth: 260,
+    minWidth: 224,
+    minHeight: 120,
+    maxWidth: 520,
+    maxHeight: 360,
+  },
+  note: {
+    defaultWidth: 260,
+    defaultHeight: 140,
+    minWidth: 180,
+    minHeight: 96,
+    maxWidth: 760,
+    maxHeight: 640,
+  },
+};
+
+export function getNodeSizeBounds(type: WorkflowNodeType): WorkflowNodeSizeBounds {
+  return WORKFLOW_NODE_SIZE_BOUNDS[type] || WORKFLOW_NODE_SIZE_BOUNDS.http_request;
+}
+
+export function clampNodeSize(
+  type: WorkflowNodeType,
+  width: number,
+  height: number
+): { width: number; height: number } {
+  const bounds = getNodeSizeBounds(type);
+  const clampedW = Number.isFinite(width)
+    ? Math.round(Math.max(bounds.minWidth, Math.min(bounds.maxWidth, width)))
+    : bounds.defaultWidth;
+  const clampedH = Number.isFinite(height)
+    ? Math.round(Math.max(bounds.minHeight, Math.min(bounds.maxHeight, height)))
+    : bounds.defaultHeight ?? bounds.minHeight;
+  return { width: clampedW, height: clampedH };
+}
+
 export function getNodePortLayout(type: WorkflowNodeType): WorkflowNodePortLayout {
   switch (type) {
     case 'start':
@@ -32,21 +158,21 @@ export function getNodePortLayout(type: WorkflowNodeType): WorkflowNodePortLayou
     case 'http_request':
       return {
         inputs: [
-          { id: 'in', label: 'In' },
+          { id: 'in', label: 'Send' },
           { id: 'file', label: 'File', tone: 'asset' },
         ],
         outputs: [
-          { id: 'success', label: 'OK', tone: 'success' },
-          { id: 'failure', label: 'Err', tone: 'danger' },
+          { id: 'success', label: 'Success', tone: 'success' },
+          { id: 'failure', label: 'Fail', tone: 'danger' },
         ],
       };
     case 'grpc_unary':
     case 'fix_send':
       return {
-        inputs: [{ id: 'in', label: 'In' }],
+        inputs: [{ id: 'in', label: 'Send' }],
         outputs: [
-          { id: 'success', label: 'OK', tone: 'success' },
-          { id: 'failure', label: 'Err', tone: 'danger' },
+          { id: 'success', label: 'Success', tone: 'success' },
+          { id: 'failure', label: 'Fail', tone: 'danger' },
         ],
       };
     case 'grpc_stream':
@@ -66,6 +192,20 @@ export function getNodePortLayout(type: WorkflowNodeType): WorkflowNodePortLayou
           { id: 'on_logon', label: 'Logon', tone: 'success' },
           { id: 'on_error', label: 'Err', tone: 'danger' },
         ],
+      };
+    case 'evaluate':
+      return {
+        inputs: [{ id: 'in', label: 'request' }],
+        outputs: [
+          { id: 'result', label: 'Result', tone: 'default' },
+          { id: 'tests', label: 'Tests', tone: 'success' },
+          { id: 'evals', label: 'Evals', tone: 'info' },
+        ],
+      };
+    case 'display':
+      return {
+        inputs: [{ id: 'in', label: 'Input' }],
+        outputs: [],
       };
     case 'assert':
       return {
@@ -93,6 +233,11 @@ export function getNodePortLayout(type: WorkflowNodeType): WorkflowNodePortLayou
         inputs: [],
         outputs: [{ id: 'file', label: 'File', tone: 'asset' }],
       };
+    case 'note':
+      return {
+        inputs: [],
+        outputs: [],
+      };
     default:
       return {
         inputs: [{ id: 'in', label: 'In' }],
@@ -115,6 +260,7 @@ export function createDefaultWorkflowDefinition(): WorkflowDefinition {
         position: { x: 80, y: 180 },
         data: {
           label: 'Start',
+          trigger_type: 'manual',
           variables: [],
           stop_on_failure: true,
         },
@@ -128,6 +274,19 @@ export function createDefaultWorkflowDefinition(): WorkflowDefinition {
       default_timeout_ms: 30000,
     },
   };
+}
+
+/**
+ * Returns true when a workflow only contains its initial Start node (no added blocks or edges),
+ * signalling the canvas to show the interactive quick-start fan-out.
+ */
+export function isWorkflowEmpty(definition: WorkflowDefinition | undefined | null): boolean {
+  if (!definition) return true;
+  const nodes = definition.nodes || [];
+  const edges = definition.edges || [];
+  if (edges.length > 0) return false;
+  if (nodes.length === 0) return true;
+  return nodes.length === 1 && nodes[0].type === 'start';
 }
 
 export function inferNodeTypeForEndpoint(endpoint: Endpoint): WorkflowNodeType {
@@ -155,16 +314,19 @@ export function formatEndpointSummaryTarget(endpoint: Endpoint): string {
 }
 
 export function createNodeForEndpoint(
-  endpoint: Endpoint,
+  endpoint: Endpoint | WorkspaceEndpointSummary,
   position: { x: number; y: number },
   idFactory: () => string = () => createWorkflowId('node')
 ): WorkflowNode {
   const type = inferNodeTypeForEndpoint(endpoint);
   const cfg = endpoint.config || {};
+  const collectionName =
+    'collection_name' in endpoint ? endpoint.collection_name : undefined;
   const data: WorkflowNodeData = {
     label: endpoint.name,
     endpoint_id: endpoint.id,
     endpoint_name: endpoint.name,
+    ...(collectionName ? { endpoint_collection_name: collectionName } : {}),
     endpoint_protocol: endpoint.protocol,
     endpoint_method:
       endpoint.protocol === 'http'
@@ -202,30 +364,71 @@ export function createNodeForEndpoint(
   };
 }
 
+export type UtilityWorkflowNodeType = Extract<
+  WorkflowNodeType,
+  | 'start'
+  | 'http_request'
+  | 'evaluate'
+  | 'display'
+  | 'assert'
+  | 'condition'
+  | 'transform'
+  | 'fix_send'
+  | 'file_asset'
+  | 'note'
+>;
+
 export function createUtilityNode(
-  type: Extract<
-    WorkflowNodeType,
-    'start' | 'assert' | 'condition' | 'transform' | 'fix_send' | 'file_asset'
-  >,
+  type: UtilityWorkflowNodeType,
   position: { x: number; y: number },
   idFactory: () => string = () => createWorkflowId('node')
 ): WorkflowNode {
-  const labelMap: Record<typeof type, string> = {
+  const labelMap: Record<UtilityWorkflowNodeType, string> = {
     start: 'Start',
+    http_request: 'HTTP Request',
+    evaluate: 'Evaluate',
+    display: 'Display',
     assert: 'Assert',
     condition: 'Condition',
     transform: 'Transform',
     fix_send: 'FIX Send',
     file_asset: 'File Asset',
+    note: 'Note',
   };
 
   const data: WorkflowNodeData = {
     label: labelMap[type],
   };
 
+  let width: number | undefined;
+  let height: number | undefined;
+
   if (type === 'start') {
+    data.trigger_type = 'manual';
     data.variables = [];
     data.stop_on_failure = true;
+  } else if (type === 'http_request') {
+    data.endpoint_protocol = 'http';
+    data.endpoint_method = 'GET';
+    data.override_method = 'GET';
+    data.override_url = 'https://httpbin.org/get';
+    data.endpoint_target = 'GET https://httpbin.org/get';
+    data.extractors = [];
+    data.rules = [];
+  } else if (type === 'evaluate') {
+    data.evaluate_language = 'ts';
+    data.evaluate_inputs = [
+      { id: createWorkflowId('in'), name: 'request', path: '' },
+    ];
+    data.evaluate_script =
+      'pm.test("Status code is 200", function () {\n  pm.expect(request.http.status).to.equal(200);\n});';
+    width = WORKFLOW_NODE_SIZE_BOUNDS.evaluate.defaultWidth;
+    height = WORKFLOW_NODE_SIZE_BOUNDS.evaluate.defaultHeight;
+  } else if (type === 'display') {
+    data.display_format = 'auto';
+    data.display_wrap = true;
+    width = WORKFLOW_NODE_SIZE_BOUNDS.display.defaultWidth;
+    height = WORKFLOW_NODE_SIZE_BOUNDS.display.defaultHeight;
   } else if (type === 'assert') {
     data.rules = [
       {
@@ -256,13 +459,76 @@ export function createUtilityNode(
     data.delay_ms = 500;
   } else if (type === 'fix_send') {
     data.fix_message_template = '35=D|11=ORD-{{order_id}}|55=XAUUSD|54=1|38=1|40=2';
+  } else if (type === 'note') {
+    data.note_text = 'Add notes about this workflow section...';
+    width = WORKFLOW_NODE_SIZE_BOUNDS.note.defaultWidth;
+    height = WORKFLOW_NODE_SIZE_BOUNDS.note.defaultHeight;
   }
 
   return {
     id: idFactory(),
     type,
     position,
+    ...(width !== undefined ? { width } : {}),
+    ...(height !== undefined ? { height } : {}),
     data,
+  };
+}
+
+/**
+ * Deep-clones a workflow node with fresh IDs for the node and all nested list items
+ * (rules, match_rules, extractors, variables, evaluate_inputs), preserving overrides,
+ * scripts, and custom manual dimensions while avoiding exact coordinate overlap.
+ */
+export function duplicateWorkflowNode(
+  source: WorkflowNode,
+  existingNodes: WorkflowNode[] = [],
+  idFactory: (prefix: string) => string = createWorkflowId
+): WorkflowNode {
+  const clonedData = JSON.parse(JSON.stringify(source.data || {})) as WorkflowNodeData;
+
+  if (Array.isArray(clonedData.rules)) {
+    clonedData.rules = clonedData.rules.map((r) => ({ ...r, id: idFactory('rule') }));
+  }
+  if (Array.isArray(clonedData.match_rules)) {
+    clonedData.match_rules = clonedData.match_rules.map((r) => ({ ...r, id: idFactory('rule') }));
+  }
+  if (Array.isArray(clonedData.extractors)) {
+    clonedData.extractors = clonedData.extractors.map((e) => ({ ...e, id: idFactory('ext') }));
+  }
+  if (Array.isArray(clonedData.variables)) {
+    clonedData.variables = clonedData.variables.map((v) => ({ ...v, id: idFactory('var') }));
+  }
+  if (Array.isArray(clonedData.evaluate_inputs)) {
+    clonedData.evaluate_inputs = clonedData.evaluate_inputs.map((inp) => ({
+      ...inp,
+      id: idFactory('in'),
+    }));
+  }
+
+  const baseLabel = (clonedData.label || 'Untitled').replace(/\s+\(Copy(?:\s+\d+)?\)$/, '');
+  clonedData.label = `${baseLabel} (Copy)`;
+
+  // Step offset until no existing node sits at the exact same coordinates
+  let posX = Math.round((source.position?.x ?? 0) + 36);
+  let posY = Math.round((source.position?.y ?? 0) + 36);
+  const occupied = new Set(
+    existingNodes.map((n) => `${Math.round(n.position.x)},${Math.round(n.position.y)}`)
+  );
+  let attempts = 0;
+  while (occupied.has(`${posX},${posY}`) && attempts < 20) {
+    posX += 24;
+    posY += 24;
+    attempts++;
+  }
+
+  return {
+    id: idFactory('node'),
+    type: source.type,
+    position: { x: posX, y: posY },
+    ...(source.width !== undefined ? { width: source.width } : {}),
+    ...(source.height !== undefined ? { height: source.height } : {}),
+    data: clonedData,
   };
 }
 
@@ -316,6 +582,14 @@ export function validateWorkflowConnection(
   const targetNode = nodes.find((n) => n.id === candidate.target);
   if (!sourceNode || !targetNode) {
     return { valid: false, reason: 'Source or target node does not exist.' };
+  }
+
+  if (sourceNode.type === 'note' || targetNode.type === 'note') {
+    return { valid: false, reason: 'Note annotations cannot be connected.' };
+  }
+
+  if (sourceNode.type === 'display') {
+    return { valid: false, reason: `${sourceNode.data.label} is a terminal display node.` };
   }
 
   if (targetNode.type === 'start' || targetNode.type === 'file_asset') {
@@ -381,8 +655,20 @@ export function findMissingEndpointNodeIds(
   if (!definition?.nodes) return missing;
   const known = new Set(workspaceEndpoints.map((e) => e.id));
   for (const node of definition.nodes) {
+    if (node.type === 'http_request') {
+      const hasBoundId = Boolean(node.data.endpoint_id?.trim());
+      if (hasBoundId) {
+        if (!known.has(node.data.endpoint_id!)) {
+          missing.add(node.id);
+        }
+      } else if (!node.data.override_url?.trim()) {
+        // Standalone HTTP node without URL is still considered unbound
+        missing.add(node.id);
+      }
+      continue;
+    }
+
     if (
-      node.type === 'http_request' ||
       node.type === 'grpc_unary' ||
       node.type === 'grpc_stream' ||
       node.type === 'fix_session'
@@ -425,6 +711,8 @@ export function normalizeWorkflowDefinitionForDirtyCheck(
         x: Math.round(n.position?.x ?? 0),
         y: Math.round(n.position?.y ?? 0),
       },
+      ...(n.width !== undefined ? { width: Math.round(n.width) } : {}),
+      ...(n.height !== undefined ? { height: Math.round(n.height) } : {}),
       data: n.data || {},
     })),
     edges: (safe.edges || []).map((e) => ({
