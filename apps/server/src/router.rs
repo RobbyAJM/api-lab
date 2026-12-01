@@ -1,3 +1,5 @@
+use axum::extract::DefaultBodyLimit;
+use axum::handler::Handler;
 use axum::routing::{delete, get, patch, post, put};
 use axum::Router;
 use tower_http::compression::CompressionLayer;
@@ -5,7 +7,7 @@ use tower_http::cors::{Any, CorsLayer};
 use tower_http::trace::TraceLayer;
 
 use crate::handlers::{
-    auth, collections, environments, notifications, saved_responses, workspaces, ws,
+    auth, collections, environments, notifications, saved_responses, workflows, workspaces, ws,
 };
 use crate::state::SharedState;
 
@@ -113,6 +115,44 @@ pub fn create_router(state: SharedState) -> Router {
             get(saved_responses::get_saved_response)
                 .put(saved_responses::put_saved_response)
                 .delete(saved_responses::delete_saved_response),
+        )
+        // Workflows, Blob Files (<= 512 KB), and Run History
+        .route(
+            "/workspaces/{workspace_id}/endpoints",
+            get(workflows::list_workspace_endpoints),
+        )
+        .route(
+            "/workspaces/{workspace_id}/workflows",
+            get(workflows::list_workflows).post(workflows::create_workflow),
+        )
+        .route(
+            "/workflows/{id}",
+            get(workflows::get_workflow)
+                .patch(workflows::update_workflow)
+                .delete(workflows::delete_workflow),
+        )
+        .route(
+            "/workflows/{id}/duplicate",
+            post(workflows::duplicate_workflow),
+        )
+        .route(
+            "/workflows/{id}/files",
+            get(workflows::list_workflow_files).post(
+                workflows::upload_workflow_file
+                    .layer(DefaultBodyLimit::max(768 * 1024)),
+            ),
+        )
+        .route(
+            "/workflows/{id}/files/{file_id}/content",
+            get(workflows::download_workflow_file),
+        )
+        .route(
+            "/workflows/{id}/files/{file_id}",
+            delete(workflows::delete_workflow_file),
+        )
+        .route(
+            "/workflows/{id}/runs",
+            get(workflows::list_workflow_runs).post(workflows::create_workflow_run),
         )
         // WebSocket sync
         .route("/workspaces/{workspace_id}/ws", get(ws::ws_handler));

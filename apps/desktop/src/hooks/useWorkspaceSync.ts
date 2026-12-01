@@ -16,6 +16,8 @@ export function useWorkspaceSync() {
   const removeOnlineUser = useAppStore((s) => s.removeOnlineUser);
 
   const activeEndpoint = useAppStore((s) => s.activeEndpoint);
+  const activeWorkflow = useAppStore((s) => s.activeWorkflow);
+  const activeWorkbenchTabKind = useAppStore((s) => s.activeWorkbenchTabKind);
   const appSettingsOpen = useAppStore((s) => s.appSettingsOpen);
   const workspaceModalOpen = useAppStore((s) => s.workspaceModalOpen);
   const membersModalOpen = useAppStore((s) => s.membersModalOpen);
@@ -52,6 +54,8 @@ export function useWorkspaceSync() {
   const currentLocation = useMemo(() => {
     return computeCurrentLocation({
       activeEndpoint,
+      activeWorkflow,
+      activeWorkbenchTabKind,
       appSettingsOpen,
       workspaceModalOpen,
       membersModalOpen,
@@ -61,6 +65,8 @@ export function useWorkspaceSync() {
     });
   }, [
     activeEndpoint,
+    activeWorkflow,
+    activeWorkbenchTabKind,
     appSettingsOpen,
     workspaceModalOpen,
     membersModalOpen,
@@ -181,9 +187,11 @@ export function useWorkspaceSync() {
               debouncedInvalidate(['auth_me'], 150);
             } else if (syncEvent.entity === 'collection' || syncEvent.entity === 'folder') {
               debouncedInvalidate(['collections', workspaceId], 300);
+              debouncedInvalidate(['workspace_endpoints', workspaceId], 300);
             } else if (syncEvent.entity === 'endpoint') {
               debouncedInvalidate(['collections', workspaceId], 300);
               debouncedInvalidate(['endpoints'], 300);
+              debouncedInvalidate(['workspace_endpoints', workspaceId], 300);
             } else if (syncEvent.entity === 'environment' || syncEvent.entity === 'variable') {
               debouncedInvalidate(['environments', workspaceId], 200);
               debouncedInvalidate(['variables'], 200);
@@ -191,6 +199,16 @@ export function useWorkspaceSync() {
               debouncedInvalidate(['members', workspaceId], 200);
             } else if (syncEvent.entity === 'saved_response') {
               queryClient.invalidateQueries({ queryKey: ['saved_response', syncEvent.entity_id] });
+            } else if (syncEvent.entity === 'workflow') {
+              debouncedInvalidate(['workflows', workspaceId], 200);
+              debouncedInvalidate(['workflow', syncEvent.entity_id], 200);
+            } else if (syncEvent.entity === 'workflow_file') {
+              debouncedInvalidate(['workflows', workspaceId], 200);
+              debouncedInvalidate(['workflow', syncEvent.entity_id], 200);
+              debouncedInvalidate(['workflow_files', syncEvent.entity_id], 200);
+            } else if (syncEvent.entity === 'workflow_run') {
+              debouncedInvalidate(['workflows', workspaceId], 300);
+              debouncedInvalidate(['workflow_runs', syncEvent.entity_id], 200);
             }
           }
         } catch {

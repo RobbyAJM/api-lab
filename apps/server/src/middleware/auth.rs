@@ -155,3 +155,17 @@ pub async fn get_workspace_id_for_environment(
 
     Ok(row.workspace_id)
 }
+
+pub async fn get_workspace_id_for_workflow(
+    pool: &sqlx::PgPool,
+    workflow_id: Uuid,
+) -> Result<Uuid, ApiError> {
+    let row: Option<(Uuid,)> = sqlx::query_as("SELECT workspace_id FROM workflows WHERE id = $1")
+        .bind(workflow_id)
+        .fetch_optional(pool)
+        .await
+        .map_err(ApiError::Database)?;
+
+    row.map(|(workspace_id,)| workspace_id)
+        .ok_or_else(|| ApiError::NotFound("workflow not found".into()))
+}

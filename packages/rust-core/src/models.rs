@@ -207,3 +207,48 @@ pub struct SavedResponse {
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Workflow {
+    pub id: Uuid,
+    pub workspace_id: Uuid,
+    pub name: String,
+    pub description: String,
+    pub definition: serde_json::Value,
+    pub sort_order: i32,
+    pub version: i32,
+    pub created_by: Option<Uuid>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkflowFileMeta {
+    pub id: Uuid,
+    pub workflow_id: Uuid,
+    pub workspace_id: Uuid,
+    pub name: String,
+    pub content_type: String,
+    pub size_bytes: i32,
+    pub sha256: String,
+    pub created_by: Option<Uuid>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkflowRun {
+    pub id: Uuid,
+    pub workflow_id: Uuid,
+    pub workspace_id: Uuid,
+    pub triggered_by: Option<Uuid>,
+    pub mode: String,
+    pub status: String,
+    pub total_steps: i32,
+    pub passed_assertions: i32,
+    pub failed_assertions: i32,
+    pub duration_ms: i32,
+    pub summary: serde_json::Value,
+    pub started_at: DateTime<Utc>,
+    pub finished_at: Option<DateTime<Utc>>,
+}

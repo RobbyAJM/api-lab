@@ -8,6 +8,7 @@ import { EndpointTabBar } from './components/request/EndpointTabBar';
 import { HttpRequestEditor } from './components/request/HttpRequestEditor';
 import { GrpcRequestEditor } from './components/request/GrpcRequestEditor';
 import { FixSessionView } from './components/request/FixSessionView';
+import { WorkflowEditorView } from './components/workflow/WorkflowEditorView';
 import { ResponseViewer } from './components/response/ResponseViewer';
 import { AuthModal } from './components/auth/AuthModal';
 import { EnvironmentModal } from './components/environments/EnvironmentModal';
@@ -50,6 +51,12 @@ export const App: React.FC = () => {
     closeEndpoint,
     closeOtherEndpoints,
     closeAllEndpoints,
+    openWorkflows,
+    openWorkflow,
+    activeWorkflow,
+    activeWorkflowId,
+    activeWorkbenchTabKind,
+    closeWorkflow,
     openAuthModal,
     envModalOpen,
     setEnvModalOpen,
@@ -266,7 +273,9 @@ export const App: React.FC = () => {
       // 4. Close Active Tab (Ctrl + W) - force close even if unsaved
       else if (matchesShortcut(e, 'close_tab')) {
         e.preventDefault();
-        if (activeEndpointId) {
+        if (activeWorkbenchTabKind === 'workflow' && activeWorkflowId) {
+          closeWorkflow(activeWorkflowId);
+        } else if (activeEndpointId) {
           closeEndpoint(activeEndpointId);
         }
       }
@@ -282,12 +291,18 @@ export const App: React.FC = () => {
         e.preventDefault();
         closeAllEndpoints();
       }
-      // 7. Tab Navigation: Ctrl + 1..9 (switch tab by number)
+      // 7. Tab Navigation: Ctrl + 1..9 (switch tab by number across endpoints + workflows)
       else if (!e.shiftKey && !e.altKey && (e.ctrlKey || e.metaKey) && getTabNumberFromEvent(e) !== null) {
         const tabIdx = getTabNumberFromEvent(e)!;
         if (tabIdx < openEndpoints.length) {
           e.preventDefault();
           openEndpoint(openEndpoints[tabIdx]);
+        } else {
+          const wfIdx = tabIdx - openEndpoints.length;
+          if (wfIdx >= 0 && wfIdx < openWorkflows.length) {
+            e.preventDefault();
+            openWorkflow(openWorkflows[wfIdx]);
+          }
         }
       }
       // 8. Tab Navigation: Previous tab (Ctrl + [) / Next tab (Ctrl + ])
@@ -352,6 +367,11 @@ export const App: React.FC = () => {
     openEndpoints,
     openEndpoint,
     activeEndpointId,
+    openWorkflows,
+    openWorkflow,
+    activeWorkflowId,
+    activeWorkbenchTabKind,
+    closeWorkflow,
     setEndpointSearchOpen,
     setCommandPaletteOpen,
     setAppSettingsOpen,
@@ -396,7 +416,9 @@ export const App: React.FC = () => {
         <main className="flex-1 flex flex-col min-w-0 bg-zinc-950 overflow-hidden">
           <EndpointTabBar />
 
-          {activeEndpoint ? (
+          {activeWorkbenchTabKind === 'workflow' && activeWorkflow ? (
+            <WorkflowEditorView key={activeWorkflow.id} workflow={activeWorkflow} />
+          ) : activeEndpoint ? (
             activeEndpoint.protocol === 'fix' ? (
               <FixSessionView key={activeEndpoint.id} endpoint={activeEndpoint} />
             ) : (

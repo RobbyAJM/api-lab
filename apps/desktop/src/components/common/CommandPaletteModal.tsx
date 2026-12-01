@@ -14,12 +14,16 @@ import {
 export const CommandPaletteModal: React.FC = () => {
   const {
     activeEndpointId,
+    activeWorkflowId,
+    activeWorkbenchTabKind,
     openEndpoints,
     commandPaletteOpen,
     setCommandPaletteOpen,
     setEndpointSearchOpen,
+    setSidebarTab,
     openEndpoint,
     closeEndpoint,
+    closeWorkflow,
     closeOtherEndpoints,
     closeAllEndpoints,
     setWorkspaceDropdownOpen,
@@ -74,8 +78,18 @@ export const CommandPaletteModal: React.FC = () => {
     setCommandPaletteOpen(false);
 
     switch (action.actionId) {
+      case 'open_collections_tab':
+        setSidebarTab('collections');
+        break;
+      case 'open_workflows_tab':
+        setSidebarTab('workflows');
+        break;
       case 'close_tab':
-        if (activeEndpointId) closeEndpoint(activeEndpointId);
+        if (activeWorkbenchTabKind === 'workflow' && activeWorkflowId) {
+          closeWorkflow(activeWorkflowId);
+        } else if (activeEndpointId) {
+          closeEndpoint(activeEndpointId);
+        }
         break;
       case 'close_other_tabs':
         if (activeEndpointId) closeOtherEndpoints(activeEndpointId);

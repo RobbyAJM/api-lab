@@ -239,5 +239,74 @@ input, textarea, select {
   .overlay-tooltip-enter-top {
     animation: overlayFadeIn var(--motion-duration-reduced) ease-out;
   }
+
+  .workflow-edge-dotted,
+  .workflow-edge-listening,
+  .workflow-edge-active {
+    animation: none;
+  }
+}
+
+/* Workflow Canvas Live Dotted Edge Animation & Theme Variables */
+@keyframes workflowEdgeDashFlow {
+  from {
+    stroke-dashoffset: 20;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+.workflow-edge-dotted {
+  stroke-dasharray: 4 6;
+  stroke-linecap: round;
+  animation: workflowEdgeDashFlow 1.8s linear infinite;
+}
+
+.workflow-edge-dotted-static {
+  stroke-dasharray: 4 6;
+  stroke-linecap: round;
+}
+
+.workflow-edge-listening {
+  stroke-dasharray: 4 6;
+  stroke-linecap: round;
+  animation: workflowEdgeDashFlow 0.85s linear infinite;
+}
+
+.workflow-edge-active {
+  stroke-dasharray: 5 5;
+  stroke-linecap: round;
+  animation: workflowEdgeDashFlow 0.45s linear infinite;
+}
+
+.api-lab-workflow-flow.react-flow {
+  --xy-background-color: rgb(var(--color-zinc-950));
+  --xy-edge-stroke-default: rgb(var(--color-zinc-600));
+  --xy-edge-stroke-selected-default: rgb(var(--color-primary));
+  --xy-connectionline-stroke-default: rgb(var(--color-primary));
+  --xy-handle-background-color: rgb(var(--color-zinc-800));
+  --xy-handle-border-color: rgb(var(--color-zinc-500));
+  --xy-minimap-background-color: rgb(var(--color-zinc-900));
+  --xy-minimap-mask-background-color: rgb(var(--color-zinc-950) / 0.72);
+  --xy-selection-background-color: rgb(var(--color-primary) / 0.12);
+  --xy-selection-border: 1px solid rgb(var(--color-primary) / 0.55);
+}
+
+.api-lab-workflow-flow .react-flow__attribution {
+  display: none;
+}
+
+.api-lab-workflow-flow .react-flow__handle {
+  width: 9px;
+  height: 9px;
+  border-width: 1.5px;
+  transition: transform 0.12s ease, background-color 0.12s ease, border-color 0.12s ease;
+}
+
+.api-lab-workflow-flow .react-flow__handle:hover {
+  transform: scale(1.25);
+  border-color: rgb(var(--color-primary));
+  background-color: rgb(var(--color-primary));
 }
 

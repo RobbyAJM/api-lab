@@ -46,3 +46,15 @@ test('canExecuteDelete: collection delete disabled until checkbox is checked', (
   assert.equal(canExecuteDelete(true, true, true), false);
   assert.equal(canExecuteDelete(false, false, true), false);
 });
+
+test('getDeleteConfirmationConfig: workflow and workflow_file configs', () => {
+  const wfConfig = getDeleteConfirmationConfig('workflow', 'Registration Flow');
+  assert.equal(wfConfig.title, 'Delete Workflow');
+  assert.equal(wfConfig.requireCheckbox, false);
+  assert.ok(wfConfig.message.includes('"Registration Flow"'));
+
+  const fileConfig = getDeleteConfirmationConfig('workflow_file', 'ktp.png');
+  assert.equal(fileConfig.title, 'Delete Stored File');
+  assert.equal(fileConfig.requireCheckbox, false);
+  assert.ok(fileConfig.message.includes('"ktp.png"'));
+});

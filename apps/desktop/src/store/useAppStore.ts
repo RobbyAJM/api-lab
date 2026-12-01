@@ -3,6 +3,8 @@ import type {
   UserSummary,
   WorkspaceSummary,
   Endpoint,
+  Workflow,
+  WorkflowDefinition,
   HttpExecutionResponse,
   GrpcExecutionResponse,
   PresenceUser,
@@ -15,7 +17,9 @@ import {
   disconnectFixSession,
 } from '../utils/fixSessionManager';
 import { useFixSessionStore } from './useFixSessionStore';
+import { useWorkflowRunStore } from './useWorkflowRunStore';
 import { isFixSessionActive } from '../utils/fixSession';
+import { isWorkflowDirty as checkWorkflowDirty } from '../utils/workflowSchema';
 import {
   openEndpointInTabs,
   closeEndpointInTabs,
@@ -57,6 +61,9 @@ export interface StreamMessageItem {
   payload: any;
 }
 
+export type SidebarTab = 'collections' | 'workflows';
+export type WorkbenchTabKind = 'endpoint' | 'workflow';
+
 interface AppState {
   token: string | null;
   user: UserSummary | null;
@@ -65,6 +72,9 @@ interface AppState {
   activeWorkspaceRole: 'admin' | 'developer' | null;
   workspaceTabs: WorkspaceTabMap;
 
+  sidebarTab: SidebarTab;
+  setSidebarTab: (tab: SidebarTab) => void;
+
   activeEnvironmentId: string | null;
 
   openEndpoints: Endpoint[];
@@ -72,6 +82,21 @@ interface AppState {
   activeEndpoint: Endpoint | null;
   endpointDrafts: Record<string, Record<string, any>>;
   endpointResponses: Record<string, TabResponseData>;
+
+  openWorkflows: Workflow[];
+  activeWorkflowId: string | null;
+  activeWorkflow: Workflow | null;
+  activeWorkbenchTabKind: WorkbenchTabKind | null;
+  workflowDrafts: Record<string, WorkflowDefinition>;
+  openWorkflow: (workflow: Workflow) => void;
+  updateOpenWorkflow: (workflow: Workflow) => void;
+  closeWorkflow: (
+    workflowId: string,
+    options?: { skipRunningConfirmation?: boolean }
+  ) => void;
+  setWorkflowDraft: (workflowId: string, draft: WorkflowDefinition) => void;
+  clearWorkflowDraft: (workflowId: string) => void;
+  isWorkflowDirty: (workflowId: string) => boolean;
   openEndpoint: (endpoint: Endpoint) => void;
   closeEndpoint: (
     endpointId: string,
@@ -221,6 +246,20 @@ if (typeof window !== 'undefined') {
 
 const initialWorkspaceId = getStoredActiveWorkspaceId();
 const initialTabState = initialWorkspaceId ? getStoredWorkspaceTabs(initialWorkspaceId) : null;
+const initialSidebarTab: SidebarTab =
+  typeof window !== 'undefined' && localStorage.getItem('api_lab_sidebar_tab') === 'workflows'
+    ? 'workflows'
+    : 'collections';
+
+function confirmRunningWorkflowStop(workflowIds: string[], action: string): boolean {
+  if (typeof window === 'undefined') return true;
+  const runs = useWorkflowRunStore.getState().runs;
+  const activeCount = workflowIds.filter((id) => Boolean(runs[id]?.isRunning)).length;
+  if (activeCount === 0) return true;
+  return window.confirm(
+    `${activeCount} active workflow${activeCount === 1 ? '' : 's'} will stop if you ${action}. Continue?`
+  );
+}
 
 function confirmFixDisconnects(endpointIds: string[], action: string): boolean {
   if (typeof window === 'undefined') return true;
@@ -278,6 +317,14 @@ export const useAppStore = create<AppState>((set, get) => ({
   activeWorkspaceRole: null,
   workspaceTabs: initialWorkspaceId && initialTabState ? { [initialWorkspaceId]: initialTabState } : {},
 
+  sidebarTab: initialSidebarTab,
+  setSidebarTab: (tab) => {
+    if (typeof window !== 'undefined') {
+      localStorage.setItem('api_lab_sidebar_tab', tab);
+    }
+    set({ sidebarTab: tab });
+  },
+
   activeEnvironmentId: typeof window !== 'undefined' ? localStorage.getItem('api_lab_active_environment_id') : null,
 
   openEndpoints: initialTabState?.openEndpoints || [],
@@ -285,6 +332,12 @@ export const useAppStore = create<AppState>((set, get) => ({
   activeEndpoint: initialTabState?.activeEndpoint || null,
   endpointDrafts: initialTabState?.endpointDrafts || {},
   endpointResponses: {},
+
+  openWorkflows: [],
+  activeWorkflowId: null,
+  activeWorkflow: null,
+  activeWorkbenchTabKind: initialTabState?.activeEndpointId ? 'endpoint' : null,
+  workflowDrafts: {},
 
   lastHttpResponse: null,
   lastGrpcResponse: null,
@@ -407,6 +460,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   logout: () => {
     void disconnectAllFixSessions();
     useFixSessionStore.getState().resetSessions();
+    useWorkflowRunStore.getState().stopAllRuns();
     setAuthToken(null);
     removeStoredActiveWorkspaceId();
     set({
@@ -418,6 +472,11 @@ export const useAppStore = create<AppState>((set, get) => ({
       workspaceTabs: {},
       activeEndpointId: null,
       activeEndpoint: null,
+      openWorkflows: [],
+      activeWorkflowId: null,
+      activeWorkflow: null,
+      activeWorkbenchTabKind: null,
+      workflowDrafts: {},
       endpointResponses: {},
       lastHttpResponse: null,
       lastGrpcResponse: null,
@@ -498,6 +557,11 @@ export const useAppStore = create<AppState>((set, get) => ({
       openEndpoints: activeTabState.openEndpoints,
       activeEndpointId: activeTabState.activeEndpointId,
       activeEndpoint: activeTabState.activeEndpoint,
+      openWorkflows: [],
+      activeWorkflowId: null,
+      activeWorkflow: null,
+      activeWorkbenchTabKind: activeTabState.activeEndpointId ? 'endpoint' : null,
+      workflowDrafts: {},
       endpointDrafts: activeTabState.endpointDrafts || {},
       endpointResponses: activeTabState.endpointResponses || {},
       lastHttpResponse: targetResp?.http ?? null,
@@ -544,6 +608,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     const storedEnv = id ? getStoredWorkspaceEnvironment(id) : null;
     const nextEnvId = storedEnv === NO_ENVIRONMENT_VALUE ? null : (storedEnv || null);
 
+    useWorkflowRunStore.getState().stopAllRuns();
     set({
       activeWorkspaceId: id,
       activeWorkspaceRole: ws ? ws.role : null,
@@ -552,6 +617,11 @@ export const useAppStore = create<AppState>((set, get) => ({
       openEndpoints: activeTabState.openEndpoints,
       activeEndpointId: activeTabState.activeEndpointId,
       activeEndpoint: activeTabState.activeEndpoint,
+      openWorkflows: [],
+      activeWorkflowId: null,
+      activeWorkflow: null,
+      activeWorkbenchTabKind: activeTabState.activeEndpointId ? 'endpoint' : null,
+      workflowDrafts: {},
       endpointDrafts: activeTabState.endpointDrafts || {},
       endpointResponses: activeTabState.endpointResponses || {},
       lastHttpResponse: targetResp?.http ?? null,
@@ -616,11 +686,123 @@ export const useAppStore = create<AppState>((set, get) => ({
       const targetResp = state.endpointResponses?.[endpoint.id];
       return {
         ...tabState,
+        activeWorkbenchTabKind: 'endpoint',
         lastHttpResponse: targetResp?.http ?? null,
         lastGrpcResponse: targetResp?.grpc ?? null,
         streamMessages: targetResp?.streamMessages ?? [],
       };
     });
+  },
+
+  openWorkflow: (workflow) => {
+    set((state) => {
+      const exists = state.openWorkflows.some((w) => w.id === workflow.id);
+      const nextOpen = exists
+        ? state.openWorkflows.map((w) => (w.id === workflow.id ? workflow : w))
+        : [...state.openWorkflows, workflow];
+      return {
+        openWorkflows: nextOpen,
+        activeWorkflowId: workflow.id,
+        activeWorkflow: workflow,
+        activeWorkbenchTabKind: 'workflow',
+      };
+    });
+  },
+
+  updateOpenWorkflow: (workflow) => {
+    set((state) => {
+      const exists = state.openWorkflows.some((w) => w.id === workflow.id);
+      if (!exists) return state;
+      return {
+        openWorkflows: state.openWorkflows.map((w) => (w.id === workflow.id ? workflow : w)),
+        activeWorkflow: state.activeWorkflowId === workflow.id ? workflow : state.activeWorkflow,
+      };
+    });
+  },
+
+  closeWorkflow: (workflowId, options) => {
+    if (
+      !options?.skipRunningConfirmation &&
+      !confirmRunningWorkflowStop([workflowId], 'close this workflow tab')
+    ) {
+      return;
+    }
+    useWorkflowRunStore.getState().stopRun(workflowId);
+    set((state) => {
+      const idx = state.openWorkflows.findIndex((w) => w.id === workflowId);
+      if (idx === -1) return state;
+
+      const nextOpen = state.openWorkflows.filter((w) => w.id !== workflowId);
+      const nextDrafts = { ...state.workflowDrafts };
+      delete nextDrafts[workflowId];
+
+      if (state.activeWorkbenchTabKind !== 'workflow' || state.activeWorkflowId !== workflowId) {
+        return {
+          openWorkflows: nextOpen,
+          workflowDrafts: nextDrafts,
+        };
+      }
+
+      if (nextOpen.length > 0) {
+        const nextIdx = Math.max(0, idx - 1);
+        const nextWf = nextOpen[nextIdx];
+        return {
+          openWorkflows: nextOpen,
+          activeWorkflowId: nextWf.id,
+          activeWorkflow: nextWf,
+          activeWorkbenchTabKind: 'workflow',
+          workflowDrafts: nextDrafts,
+        };
+      }
+
+      if (state.openEndpoints.length > 0) {
+        const fallbackEp =
+          state.activeEndpoint || state.openEndpoints[state.openEndpoints.length - 1];
+        return {
+          openWorkflows: [],
+          activeWorkflowId: null,
+          activeWorkflow: null,
+          activeEndpointId: fallbackEp.id,
+          activeEndpoint: fallbackEp,
+          activeWorkbenchTabKind: 'endpoint',
+          workflowDrafts: nextDrafts,
+        };
+      }
+
+      return {
+        openWorkflows: [],
+        activeWorkflowId: null,
+        activeWorkflow: null,
+        activeWorkbenchTabKind: null,
+        workflowDrafts: nextDrafts,
+      };
+    });
+  },
+
+  setWorkflowDraft: (workflowId, draft) => {
+    set((state) => ({
+      workflowDrafts: {
+        ...state.workflowDrafts,
+        [workflowId]: draft,
+      },
+    }));
+  },
+
+  clearWorkflowDraft: (workflowId) => {
+    set((state) => {
+      const next = { ...state.workflowDrafts };
+      delete next[workflowId];
+      return { workflowDrafts: next };
+    });
+  },
+
+  isWorkflowDirty: (workflowId) => {
+    const state = get();
+    const wf =
+      state.openWorkflows.find((w) => w.id === workflowId) ||
+      (state.activeWorkflowId === workflowId ? state.activeWorkflow : null);
+    if (!wf) return false;
+    return checkWorkflowDirty(wf.definition, state.workflowDrafts[workflowId]);
   },
 
   closeEndpoint: (endpointId, options) => {
@@ -655,8 +837,20 @@ export const useAppStore = create<AppState>((set, get) => ({
 
       const nextActiveId = tabState.activeEndpointId;
       const targetResp = nextActiveId ? tabState.endpointResponses?.[nextActiveId] : null;
+      const fallbackToWorkflow =
+        !nextActiveId && state.openWorkflows.length > 0;
+      const fallbackWf = fallbackToWorkflow
+        ? state.activeWorkflow || state.openWorkflows[state.openWorkflows.length - 1]
+        : state.activeWorkflow;
       return {
         ...tabState,
+        activeWorkflowId: fallbackToWorkflow ? fallbackWf?.id ?? null : state.activeWorkflowId,
+        activeWorkflow: fallbackToWorkflow ? fallbackWf : state.activeWorkflow,
+        activeWorkbenchTabKind: nextActiveId
+          ? 'endpoint'
+          : fallbackToWorkflow
+          ? 'workflow'
+          : null,
         lastHttpResponse: targetResp?.http ?? null,
         lastGrpcResponse: targetResp?.grpc ?? null,
         streamMessages: targetResp?.streamMessages ?? [],
@@ -704,12 +898,19 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   closeAllEndpoints: () => {
     const closingIds = get().openEndpoints.map((endpoint) => endpoint.id);
+    const closingWfIds = get().openWorkflows.map((wf) => wf.id);
     if (!confirmFixDisconnects(closingIds, 'close all tabs')) {
+      return;
+    }
+    if (!confirmRunningWorkflowStop(closingWfIds, 'close all tabs')) {
       return;
     }
     localStorage.removeItem('api_lab_active_endpoint_id');
     for (const id of closingIds) {
       void disconnectFixSession(id);
+    }
+    for (const wfId of closingWfIds) {
+      useWorkflowRunStore.getState().stopRun(wfId);
     }
     const tabState = closeAllEndpointsInTabs();
     const wsId = get().activeWorkspaceId;
@@ -718,6 +919,11 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
     set({
       ...tabState,
+      openWorkflows: [],
+      activeWorkflowId: null,
+      activeWorkflow: null,
+      activeWorkbenchTabKind: null,
+      workflowDrafts: {},
       lastHttpResponse: null,
       lastGrpcResponse: null,
       streamMessages: [],

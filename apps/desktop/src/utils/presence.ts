@@ -1,4 +1,4 @@
-import type { PresenceUser, PresenceUserLocation, Endpoint } from '@api-lab/api-types';
+import type { PresenceUser, PresenceUserLocation, Endpoint, Workflow } from '@api-lab/api-types';
 
 export function sortPresenceUsers(
   users: PresenceUser[],
@@ -59,6 +59,8 @@ export function getAvatarStackPreview(
 
 export interface ComputeLocationParams {
   activeEndpoint?: Endpoint | null;
+  activeWorkflow?: Workflow | null;
+  activeWorkbenchTabKind?: 'endpoint' | 'workflow' | null;
   appSettingsOpen?: boolean;
   workspaceModalOpen?: boolean;
   membersModalOpen?: boolean;
@@ -85,6 +87,14 @@ export function computeCurrentLocation(params: ComputeLocationParams): PresenceU
   }
   if (params.folderSettingsModal?.isOpen) {
     return { location_type: 'folder_settings', name: 'Folder Settings' };
+  }
+  if (params.activeWorkbenchTabKind === 'workflow' && params.activeWorkflow) {
+    return {
+      location_type: 'workflow',
+      workflow_id: params.activeWorkflow.id,
+      name: params.activeWorkflow.name,
+      method: 'WF',
+    };
   }
   if (params.activeEndpoint) {
     const ep = params.activeEndpoint;
@@ -122,7 +132,7 @@ export interface FormattedUserLocation {
   badge: string;
   isEditingEndpoint: boolean;
   badgeClass: string;
-  iconType: 'http' | 'grpc' | 'fix' | 'settings' | 'idle';
+  iconType: 'http' | 'grpc' | 'fix' | 'workflow' | 'settings' | 'idle';
 }
 
 export function formatUserLocation(location?: PresenceUserLocation | null): FormattedUserLocation {
@@ -173,6 +183,16 @@ export function formatUserLocation(location?: PresenceUserLocation | null): Form
       isEditingEndpoint: true,
       badgeClass: 'text-blue-300 bg-blue-950/60 border-blue-800/60',
       iconType: 'fix',
+    };
+  }
+
+  if (location.location_type === 'workflow') {
+    return {
+      label: location.name || 'Workflow',
+      badge: 'WF',
+      isEditingEndpoint: true,
+      badgeClass: 'text-amber-300 bg-amber-950/60 border-amber-800/60',
+      iconType: 'workflow',
     };
   }
 

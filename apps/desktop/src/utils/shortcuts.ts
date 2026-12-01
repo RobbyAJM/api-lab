@@ -308,6 +308,8 @@ export function searchEndpointsForCommandPalette(
 
 export type PaletteActionId =
   | 'switch_workspace'
+  | 'open_collections_tab'
+  | 'open_workflows_tab'
   | 'close_tab'
   | 'close_other_tabs'
   | 'close_all_tabs'
@@ -341,6 +343,20 @@ export const COMMAND_PALETTE_ACTIONS: PaletteCommandAction[] = [
     description: 'Search and navigate to any endpoint',
     category: 'Navigation',
     keyLabel: 'Ctrl + K',
+  },
+  {
+    id: 'cmd_open_collections_tab',
+    actionId: 'open_collections_tab',
+    title: 'Sidebar: Collections',
+    description: 'Switch sidebar tab to Collections',
+    category: 'Navigation',
+  },
+  {
+    id: 'cmd_open_workflows_tab',
+    actionId: 'open_workflows_tab',
+    title: 'Sidebar: Workflows',
+    description: 'Switch sidebar tab to Workflows',
+    category: 'Navigation',
   },
   {
     id: 'cmd_switch_workspace',

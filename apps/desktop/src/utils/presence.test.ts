@@ -258,3 +258,28 @@ test('formatConflictWarning: produces concise labels and tooltip strings', () =>
   assert.equal(multi.shortLabel, 'Alice +1 viewing');
   assert.ok(multi.fullMessage.includes('Alice, Bob are currently viewing'));
 });
+
+test('computeCurrentLocation & formatUserLocation: workflow tab presence', () => {
+  const loc = computeCurrentLocation({
+    activeWorkbenchTabKind: 'workflow',
+    activeWorkflow: {
+      id: 'wf-1',
+      workspace_id: 'ws-1',
+      name: 'Registration KYC',
+      description: '',
+      definition: { schema_version: 1, nodes: [], edges: [] },
+      sort_order: 0,
+      version: 1,
+      created_at: '2026-12-01T00:00:00Z',
+      updated_at: '2026-12-01T00:00:00Z',
+    },
+  });
+  assert.equal(loc.location_type, 'workflow');
+  assert.equal(loc.workflow_id, 'wf-1');
+  assert.equal(loc.name, 'Registration KYC');
+
+  const formatted = formatUserLocation(loc);
+  assert.equal(formatted.badge, 'WF');
+  assert.equal(formatted.iconType, 'workflow');
+  assert.equal(formatted.label, 'Registration KYC');
+});

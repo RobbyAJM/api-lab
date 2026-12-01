@@ -125,19 +125,25 @@ pub async fn run_http(
         interpolated_query.push((key, val));
     }
 
+    let btype = req.body_type.as_deref().unwrap_or("json");
     let interpolated_body = if let Some(body_str) = req.body {
-        match substitute_variables(&body_str, &variables) {
-            Ok(b) => Some(b),
-            Err(e) => {
-                return HttpExecutionResponse {
-                    status_code: 0,
-                    status_text: "Variable Error".into(),
-                    response_time_ms: 0,
-                    response_size_bytes: 0,
-                    headers: HashMap::new(),
-                    body: String::new(),
-                    error: Some(e.to_string()),
-                };
+        if matches!(btype, "multipart" | "binary") {
+            // Interpolate metadata/text fields per-part below instead of regex-scanning Base64 file blobs.
+            Some(body_str)
+        } else {
+            match substitute_variables(&body_str, &variables) {
+                Ok(b) => Some(b),
+                Err(e) => {
+                    return HttpExecutionResponse {
+                        status_code: 0,
+                        status_text: "Variable Error".into(),
+                        response_time_ms: 0,
+                        response_size_bytes: 0,
+                        headers: HashMap::new(),
+                        body: String::new(),
+                        error: Some(e.to_string()),
+                    };
+                }
             }
         }
     } else {
@@ -239,7 +245,6 @@ pub async fn run_http(
 
     // Apply Body
     if let Some(body) = interpolated_body {
-        let btype = req.body_type.as_deref().unwrap_or("json");
         match btype {
             "json" => {
                 request_builder = request_builder
@@ -266,82 +271,29 @@ pub async fn run_http(
                         };
                     }
                 };
-                let mut form = reqwest::multipart::Form::new();
-                for field in fields {
-                    if field.get("enabled").and_then(|v| v.as_bool()) == Some(false) {
-                        continue;
-                    }
-                    let Some(name) = field.get("name").and_then(|v| v.as_str()) else {
+                let form = match build_multipart_form(&fields, &variables) {
+                    Ok(form) => form,
+                    Err((status_text, err_msg)) => {
                         return HttpExecutionResponse {
                             status_code: 0,
-                            status_text: "Invalid Multipart Body".into(),
+                            status_text: status_text.into(),
                             response_time_ms: start.elapsed().as_millis() as u64,
                             response_size_bytes: 0,
                             headers: HashMap::new(),
                             body: String::new(),
-                            error: Some("Each multipart field must have string name and value".into()),
-                        };
-                    };
-                    if let Some(data) = field.get("data").and_then(|v| v.as_str()) {
-                        let bytes = match base64::Engine::decode(
-                            &base64::engine::general_purpose::STANDARD,
-                            data.as_bytes(),
-                        ) {
-                            Ok(bytes) => bytes,
-                            Err(e) => {
-                                return HttpExecutionResponse {
-                                    status_code: 0,
-                                    status_text: "Invalid Multipart Body".into(),
-                                    response_time_ms: start.elapsed().as_millis() as u64,
-                                    response_size_bytes: 0,
-                                    headers: HashMap::new(),
-                                    body: String::new(),
-                                    error: Some(format!("Multipart file must be valid Base64: {e}")),
-                                };
-                            }
-                        };
-                        let mut part = reqwest::multipart::Part::bytes(bytes);
-                        if let Some(filename) = field.get("filename").and_then(|v| v.as_str()) {
-                            part = part.file_name(filename.to_string());
-                        }
-                        if let Some(content_type) = field.get("content_type").and_then(|v| v.as_str()) {
-                            part = match part.mime_str(content_type) {
-                                Ok(with_mime) => with_mime,
-                                Err(_) => {
-                                    return HttpExecutionResponse {
-                                        status_code: 0,
-                                        status_text: "Invalid Multipart Body".into(),
-                                        response_time_ms: start.elapsed().as_millis() as u64,
-                                        response_size_bytes: 0,
-                                        headers: HashMap::new(),
-                                        body: String::new(),
-                                        error: Some(format!("Invalid multipart content type: {content_type}")),
-                                    };
-                                }
-                            };
-                        }
-                        form = form.part(name.to_string(), part);
-                    } else if let Some(value) = field.get("value").and_then(|v| v.as_str()) {
-                        form = form.text(name.to_string(), value.to_string());
-                    } else {
-                        return HttpExecutionResponse {
-                            status_code: 0,
-                            status_text: "Invalid Multipart Body".into(),
-                            response_time_ms: start.elapsed().as_millis() as u64,
-                            response_size_bytes: 0,
-                            headers: HashMap::new(),
-                            body: String::new(),
-                            error: Some("Each multipart field must have string value or file data".into()),
+                            error: Some(err_msg),
                         };
                     }
-                }
+                };
                 request_builder = request_builder.multipart(form);
             }
             "binary" => {
                 let (encoded, content_type) = match serde_json::from_str::<serde_json::Value>(&body) {
                     Ok(file) if file.get("data").is_some() => (
                         file.get("data").and_then(|v| v.as_str()).unwrap_or_default().to_string(),
-                        file.get("content_type").and_then(|v| v.as_str()).map(str::to_string),
+                        file.get("content_type")
+                            .and_then(|v| v.as_str())
+                            .map(|ct| substitute_variables(ct, &variables).unwrap_or_else(|_| ct.to_string())),
                     ),
                     _ => (body, None),
                 };
@@ -425,6 +377,64 @@ pub async fn run_http(
     }
 }
 
+fn build_multipart_form(
+    fields: &[serde_json::Value],
+    variables: &HashMap<String, String>,
+) -> Result<reqwest::multipart::Form, (&'static str, String)> {
+    let mut form = reqwest::multipart::Form::new();
+    for field in fields {
+        if field.get("enabled").and_then(|v| v.as_bool()) == Some(false) {
+            continue;
+        }
+        let Some(raw_name) = field.get("name").and_then(|v| v.as_str()) else {
+            return Err((
+                "Invalid Multipart Body",
+                "Each multipart field must have string name and value".into(),
+            ));
+        };
+        let name = substitute_variables(raw_name, variables)
+            .map_err(|e| ("Variable Error", e.to_string()))?;
+
+        if let Some(data) = field.get("data").and_then(|v| v.as_str()) {
+            let bytes = base64::Engine::decode(
+                &base64::engine::general_purpose::STANDARD,
+                data.as_bytes(),
+            )
+            .map_err(|e| (
+                "Invalid Multipart Body",
+                format!("Multipart file must be valid Base64: {e}"),
+            ))?;
+            let mut part = reqwest::multipart::Part::bytes(bytes);
+            if let Some(raw_filename) = field.get("filename").and_then(|v| v.as_str()) {
+                let filename = substitute_variables(raw_filename, variables)
+                    .map_err(|e| ("Variable Error", e.to_string()))?;
+                part = part.file_name(filename);
+            }
+            if let Some(raw_ct) = field.get("content_type").and_then(|v| v.as_str()) {
+                let ct = substitute_variables(raw_ct, variables)
+                    .map_err(|e| ("Variable Error", e.to_string()))?;
+                part = part.mime_str(&ct).map_err(|_| {
+                    (
+                        "Invalid Multipart Body",
+                        format!("Invalid multipart content type: {ct}"),
+                    )
+                })?;
+            }
+            form = form.part(name, part);
+        } else if let Some(raw_value) = field.get("value").and_then(|v| v.as_str()) {
+            let value = substitute_variables(raw_value, variables)
+                .map_err(|e| ("Variable Error", e.to_string()))?;
+            form = form.text(name, value);
+        } else {
+            return Err((
+                "Invalid Multipart Body",
+                "Each multipart field must have string value or file data".into(),
+            ));
+        }
+    }
+    Ok(form)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -466,5 +476,37 @@ mod tests {
         let res = run_http(req, vars).await;
         assert!(res.error.is_some());
         assert!(res.error.unwrap().contains("undefined variable"));
+    }
+
+    #[test]
+    fn test_build_multipart_form_interpolates_text_without_scanning_base64() {
+        let fields = vec![
+            serde_json::json!({
+                "name": "user_id",
+                "value": "{{USER_ID}}",
+                "enabled": true
+            }),
+            serde_json::json!({
+                "name": "avatar",
+                "filename": "{{FILE_PREFIX}}_id.png",
+                "content_type": "image/png",
+                "data": base64::Engine::encode(
+                    &base64::engine::general_purpose::STANDARD,
+                    b"fake-png-bytes",
+                ),
+                "enabled": true
+            }),
+            serde_json::json!({
+                "name": "disabled_field",
+                "value": "{{MISSING_SHOULD_NOT_ERROR}}",
+                "enabled": false
+            }),
+        ];
+        let vars = HashMap::from([
+            ("USER_ID".to_string(), "usr_123".to_string()),
+            ("FILE_PREFIX".to_string(), "kyc".to_string()),
+        ]);
+        let form = build_multipart_form(&fields, &vars);
+        assert!(form.is_ok());
     }
 }

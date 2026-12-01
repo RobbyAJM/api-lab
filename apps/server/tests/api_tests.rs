@@ -1390,3 +1390,326 @@ async fn test_join_workspace_via_invitation_token() {
     let res = app.clone().oneshot(expired_join_req).await.unwrap();
     assert_eq!(res.status(), StatusCode::BAD_REQUEST);
 }
+
+#[tokio::test]
+async fn test_workflows_crud_same_workspace_and_blob_files() {
+    let app = setup_app().await;
+
+    // Register user with Workspace A
+    let email = format!("wf_owner_{}@example.com", Uuid::new_v4());
+    let reg_req = Request::builder()
+        .method("POST")
+        .uri("/api/v1/auth/register")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            json!({
+                "email": email,
+                "name": "Workflow Owner",
+                "password": "Password123!",
+                "workspace_name": "Workspace A"
+            })
+            .to_string(),
+        ))
+        .unwrap();
+    let res = app.clone().oneshot(reg_req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let auth: AuthResponse = parse_body(res.into_body()).await;
+    let token = auth.token;
+    let ws_a = auth.workspace.unwrap().id;
+
+    // Create Workspace B
+    let ws_b_req = Request::builder()
+        .method("POST")
+        .uri("/api/v1/workspaces")
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(json!({ "name": "Workspace B" }).to_string()))
+        .unwrap();
+    let res = app.clone().oneshot(ws_b_req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let ws_b_val: Value = parse_body(res.into_body()).await;
+    let ws_b: Uuid = ws_b_val["id"].as_str().unwrap().parse().unwrap();
+
+    // Create Collection & HTTP Endpoint in Workspace A
+    let coll_a_req = Request::builder()
+        .method("POST")
+        .uri(format!("/api/v1/workspaces/{ws_a}/collections"))
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(json!({ "name": "Auth API" }).to_string()))
+        .unwrap();
+    let coll_a: Value = parse_body(app.clone().oneshot(coll_a_req).await.unwrap().into_body()).await;
+    let coll_a_id = coll_a["id"].as_str().unwrap();
+
+    let ep_a_req = Request::builder()
+        .method("POST")
+        .uri(format!("/api/v1/collections/{coll_a_id}/endpoints"))
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            json!({
+                "name": "Register Step 1",
+                "protocol": "http",
+                "config": { "method": "POST", "url": "https://example.com/register" }
+            })
+            .to_string(),
+        ))
+        .unwrap();
+    let ep_a: Value = parse_body(app.clone().oneshot(ep_a_req).await.unwrap().into_body()).await;
+    let ep_a_id = ep_a["id"].as_str().unwrap().to_string();
+
+    // Create Collection & Endpoint in Workspace B
+    let coll_b_req = Request::builder()
+        .method("POST")
+        .uri(format!("/api/v1/workspaces/{ws_b}/collections"))
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(json!({ "name": "Other WS API" }).to_string()))
+        .unwrap();
+    let coll_b: Value = parse_body(app.clone().oneshot(coll_b_req).await.unwrap().into_body()).await;
+    let coll_b_id = coll_b["id"].as_str().unwrap();
+
+    let ep_b_req = Request::builder()
+        .method("POST")
+        .uri(format!("/api/v1/collections/{coll_b_id}/endpoints"))
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            json!({
+                "name": "Foreign Endpoint",
+                "protocol": "http",
+                "config": { "method": "GET", "url": "https://example.com/foreign" }
+            })
+            .to_string(),
+        ))
+        .unwrap();
+    let ep_b: Value = parse_body(app.clone().oneshot(ep_b_req).await.unwrap().into_body()).await;
+    let ep_b_id = ep_b["id"].as_str().unwrap().to_string();
+
+    // 1. Workspace endpoints picker only returns Workspace A endpoints
+    let picker_req = Request::builder()
+        .method("GET")
+        .uri(format!("/api/v1/workspaces/{ws_a}/endpoints"))
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .body(Body::empty())
+        .unwrap();
+    let res = app.clone().oneshot(picker_req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let ws_eps: Vec<WorkspaceEndpointSummary> = parse_body(res.into_body()).await;
+    assert_eq!(ws_eps.len(), 1);
+    assert_eq!(ws_eps[0].id.to_string(), ep_a_id);
+
+    // 2. Reject creating workflow in Workspace A that references Workspace B endpoint
+    let bad_wf_req = Request::builder()
+        .method("POST")
+        .uri(format!("/api/v1/workspaces/{ws_a}/workflows"))
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            json!({
+                "name": "Cross Workspace Attempt",
+                "definition": {
+                    "schema_version": 1,
+                    "nodes": [
+                        { "id": "n1", "type": "http_request", "position": { "x": 0, "y": 0 }, "data": { "label": "Bad", "endpoint_id": ep_b_id } }
+                    ],
+                    "edges": []
+                }
+            })
+            .to_string(),
+        ))
+        .unwrap();
+    let res = app.clone().oneshot(bad_wf_req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+
+    // 3. Create valid workflow in Workspace A
+    let create_wf_req = Request::builder()
+        .method("POST")
+        .uri(format!("/api/v1/workspaces/{ws_a}/workflows"))
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            json!({
+                "name": "Registration Flow",
+                "description": "End-to-end KYC registration",
+                "definition": {
+                    "schema_version": 1,
+                    "nodes": [
+                        { "id": "n1", "type": "http_request", "position": { "x": 100, "y": 100 }, "data": { "label": "Step 1", "endpoint_id": ep_a_id } }
+                    ],
+                    "edges": []
+                }
+            })
+            .to_string(),
+        ))
+        .unwrap();
+    let res = app.clone().oneshot(create_wf_req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let wf_detail: WorkflowDetailResponse = parse_body(res.into_body()).await;
+    let wf_id = wf_detail.workflow.id;
+    assert_eq!(wf_detail.workflow.version, 1);
+
+    // 4. Upload exact 512 KB (524,288 bytes) blob file -> succeeds
+    let boundary = "----ApiLabTestBoundary";
+    let exact_bytes = vec![0x42u8; MAX_WORKFLOW_FILE_BYTES];
+    let mut body_bytes = Vec::new();
+    body_bytes.extend_from_slice(
+        format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"kyc.bin\"\r\nContent-Type: application/octet-stream\r\n\r\n"
+        )
+        .as_bytes(),
+    );
+    body_bytes.extend_from_slice(&exact_bytes);
+    body_bytes.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+
+    let upload_ok_req = Request::builder()
+        .method("POST")
+        .uri(format!("/api/v1/workflows/{wf_id}/files"))
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .header(
+            header::CONTENT_TYPE,
+            format!("multipart/form-data; boundary={boundary}"),
+        )
+        .body(Body::from(body_bytes))
+        .unwrap();
+    let res = app.clone().oneshot(upload_ok_req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let file_meta: rust_core::models::WorkflowFileMeta = parse_body(res.into_body()).await;
+    assert_eq!(file_meta.size_bytes as usize, MAX_WORKFLOW_FILE_BYTES);
+    assert_eq!(file_meta.name, "kyc.bin");
+
+    // 5. Download blob file & verify bytes + ETag 304
+    let dl_req = Request::builder()
+        .method("GET")
+        .uri(format!("/api/v1/workflows/{wf_id}/files/{}/content", file_meta.id))
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .body(Body::empty())
+        .unwrap();
+    let res = app.clone().oneshot(dl_req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let etag = res.headers().get(header::ETAG).unwrap().to_str().unwrap().to_string();
+    let downloaded = res.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(downloaded.as_ref(), exact_bytes.as_slice());
+
+    let dl_304_req = Request::builder()
+        .method("GET")
+        .uri(format!("/api/v1/workflows/{wf_id}/files/{}/content", file_meta.id))
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .header(header::IF_NONE_MATCH, etag)
+        .body(Body::empty())
+        .unwrap();
+    let res = app.clone().oneshot(dl_304_req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::NOT_MODIFIED);
+
+    // 6. Upload 512 KB + 1 byte -> 413 Payload Too Large
+    let over_bytes = vec![0x42u8; MAX_WORKFLOW_FILE_BYTES + 1];
+    let mut over_body = Vec::new();
+    over_body.extend_from_slice(
+        format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"too_big.bin\"\r\nContent-Type: application/octet-stream\r\n\r\n"
+        )
+        .as_bytes(),
+    );
+    over_body.extend_from_slice(&over_bytes);
+    over_body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+
+    let upload_over_req = Request::builder()
+        .method("POST")
+        .uri(format!("/api/v1/workflows/{wf_id}/files"))
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .header(
+            header::CONTENT_TYPE,
+            format!("multipart/form-data; boundary={boundary}"),
+        )
+        .body(Body::from(over_body))
+        .unwrap();
+    let res = app.clone().oneshot(upload_over_req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::PAYLOAD_TOO_LARGE);
+
+    // 7. Update workflow referencing the uploaded file + verify optimistic lock conflict (409)
+    let update_ok_req = Request::builder()
+        .method("PATCH")
+        .uri(format!("/api/v1/workflows/{wf_id}"))
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            json!({
+                "version": 1,
+                "definition": {
+                    "schema_version": 1,
+                    "nodes": [
+                        { "id": "n1", "type": "http_request", "position": { "x": 100, "y": 100 }, "data": { "label": "Step 1", "endpoint_id": ep_a_id, "binary_file_id": file_meta.id } }
+                    ],
+                    "edges": []
+                }
+            })
+            .to_string(),
+        ))
+        .unwrap();
+    let res = app.clone().oneshot(update_ok_req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let updated: WorkflowDetailResponse = parse_body(res.into_body()).await;
+    assert_eq!(updated.workflow.version, 2);
+
+    let stale_update_req = Request::builder()
+        .method("PATCH")
+        .uri(format!("/api/v1/workflows/{wf_id}"))
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(json!({ "version": 1, "name": "Stale" }).to_string()))
+        .unwrap();
+    let res = app.clone().oneshot(stale_update_req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::CONFLICT);
+
+    // 8. Duplicate workflow clones files & remaps workflow_file_id
+    let dup_req = Request::builder()
+        .method("POST")
+        .uri(format!("/api/v1/workflows/{wf_id}/duplicate"))
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .body(Body::empty())
+        .unwrap();
+    let res = app.clone().oneshot(dup_req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let dup: WorkflowDetailResponse = parse_body(res.into_body()).await;
+    assert_eq!(dup.files.len(), 1);
+    assert_ne!(dup.files[0].id, file_meta.id);
+    let remapped_ref = dup.workflow.definition["nodes"][0]["data"]["binary_file_id"]
+        .as_str()
+        .unwrap();
+    assert_eq!(remapped_ref, dup.files[0].id.to_string());
+
+    // 9. Record workflow run & verify list summary reflects last_run_status
+    let run_req = Request::builder()
+        .method("POST")
+        .uri(format!("/api/v1/workflows/{wf_id}/runs"))
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            json!({
+                "mode": "test",
+                "status": "passed",
+                "total_steps": 1,
+                "passed_assertions": 2,
+                "failed_assertions": 0,
+                "duration_ms": 145,
+                "summary": { "steps": [] }
+            })
+            .to_string(),
+        ))
+        .unwrap();
+    let res = app.clone().oneshot(run_req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+
+    let list_wf_req = Request::builder()
+        .method("GET")
+        .uri(format!("/api/v1/workspaces/{ws_a}/workflows"))
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .body(Body::empty())
+        .unwrap();
+    let res = app.clone().oneshot(list_wf_req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let list: Vec<WorkflowSummary> = parse_body(res.into_body()).await;
+    let found = list.iter().find(|w| w.id == wf_id).unwrap();
+    assert_eq!(found.file_count, 1);
+    assert_eq!(found.last_run_status.as_deref(), Some("passed"));
+}

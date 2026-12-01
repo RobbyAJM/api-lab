@@ -1,9 +1,10 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Deserializer, Serialize};
 use uuid::Uuid;
 
-use crate::models::{InvitationStatus, Protocol, Role};
+use crate::error::CoreError;
+use crate::models::{InvitationStatus, Protocol, Role, Workflow, WorkflowFileMeta};
 
 fn deserialize_double_option<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
 where
@@ -525,12 +526,249 @@ pub struct GrpcSamplePayloadResponse {
     pub error: Option<String>,
 }
 
+// === Workflows ===
+
+pub const MAX_WORKFLOW_FILE_BYTES: usize = 512 * 1024;
+pub const MAX_FILES_PER_WORKFLOW: i64 = 20;
+pub const MAX_RUNS_PER_WORKFLOW: i64 = 50;
+
+#[must_use]
+pub fn default_workflow_definition() -> serde_json::Value {
+    serde_json::json!({
+        "schema_version": 1,
+        "nodes": [
+            {
+                "id": "node_start",
+                "type": "start",
+                "position": { "x": 80, "y": 160 },
+                "data": {
+                    "label": "Start",
+                    "variables": [],
+                    "stop_on_failure": true
+                }
+            }
+        ],
+        "edges": [],
+        "variables": [],
+        "settings": {
+            "stop_on_failure": true,
+            "animate_edges": true
+        }
+    })
+}
+
+pub fn validate_workflow_file_size(size_bytes: usize) -> Result<(), CoreError> {
+    if size_bytes == 0 {
+        return Err(CoreError::InvalidInput("file cannot be empty".into()));
+    }
+    if size_bytes > MAX_WORKFLOW_FILE_BYTES {
+        return Err(CoreError::InvalidInput(format!(
+            "file size ({size_bytes} bytes) exceeds the maximum allowed size of {MAX_WORKFLOW_FILE_BYTES} bytes (512 KB)"
+        )));
+    }
+    Ok(())
+}
+
+/// Extracts all unique `endpoint_id` UUIDs referenced by workflow graph nodes.
+pub fn extract_referenced_endpoint_ids(
+    definition: &serde_json::Value,
+) -> Result<Vec<Uuid>, CoreError> {
+    let Some(nodes) = definition.get("nodes").and_then(|v| v.as_array()) else {
+        return Ok(Vec::new());
+    };
+
+    let mut seen = HashSet::new();
+    let mut ids = Vec::new();
+    for node in nodes {
+        let endpoint_id_val = node
+            .get("data")
+            .and_then(|d| d.get("endpoint_id"))
+            .or_else(|| node.get("endpoint_id"));
+
+        if let Some(raw_id) = endpoint_id_val.and_then(|v| v.as_str()) {
+            let trimmed = raw_id.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let parsed = Uuid::parse_str(trimmed).map_err(|_| {
+                CoreError::InvalidInput(format!("invalid endpoint_id in workflow node: '{trimmed}'"))
+            })?;
+            if seen.insert(parsed) {
+                ids.push(parsed);
+            }
+        }
+    }
+    Ok(ids)
+}
+
+/// Extracts all unique `workflow_file_id` UUIDs referenced anywhere in workflow node configs.
+pub fn extract_referenced_file_ids(
+    definition: &serde_json::Value,
+) -> Result<Vec<Uuid>, CoreError> {
+    let mut seen = HashSet::new();
+    let mut ids = Vec::new();
+    collect_file_ids_recursive(definition, &mut seen, &mut ids)?;
+    Ok(ids)
+}
+
+fn collect_file_ids_recursive(
+    value: &serde_json::Value,
+    seen: &mut HashSet<Uuid>,
+    out: &mut Vec<Uuid>,
+) -> Result<(), CoreError> {
+    match value {
+        serde_json::Value::Object(map) => {
+            for (k, v) in map {
+                if k == "workflow_file_id" || k == "binary_file_id" || k == "file_id" {
+                    if let Some(raw) = v.as_str() {
+                        let trimmed = raw.trim();
+                        if !trimmed.is_empty() {
+                            let parsed = Uuid::parse_str(trimmed).map_err(|_| {
+                                CoreError::InvalidInput(format!(
+                                    "invalid workflow file id in workflow definition: '{trimmed}'"
+                                ))
+                            })?;
+                            if seen.insert(parsed) {
+                                out.push(parsed);
+                            }
+                        }
+                    }
+                } else {
+                    collect_file_ids_recursive(v, seen, out)?;
+                }
+            }
+        }
+        serde_json::Value::Array(arr) => {
+            for item in arr {
+                collect_file_ids_recursive(item, seen, out)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// Remaps `workflow_file_id` / `file_id` references inside a workflow definition when duplicating a workflow.
+#[must_use]
+pub fn remap_definition_file_ids(
+    definition: &serde_json::Value,
+    id_map: &HashMap<Uuid, Uuid>,
+) -> serde_json::Value {
+    if id_map.is_empty() {
+        return definition.clone();
+    }
+    remap_file_ids_recursive(definition, id_map)
+}
+
+fn remap_file_ids_recursive(
+    value: &serde_json::Value,
+    id_map: &HashMap<Uuid, Uuid>,
+) -> serde_json::Value {
+    match value {
+        serde_json::Value::Object(map) => {
+            let mut next = serde_json::Map::with_capacity(map.len());
+            for (k, v) in map {
+                if (k == "workflow_file_id" || k == "binary_file_id" || k == "file_id")
+                    && v.is_string()
+                {
+                    if let Some(mapped) = v
+                        .as_str()
+                        .and_then(|s| Uuid::parse_str(s.trim()).ok())
+                        .and_then(|old_id| id_map.get(&old_id))
+                    {
+                        next.insert(k.clone(), serde_json::Value::String(mapped.to_string()));
+                        continue;
+                    }
+                }
+                next.insert(k.clone(), remap_file_ids_recursive(v, id_map));
+            }
+            serde_json::Value::Object(next)
+        }
+        serde_json::Value::Array(arr) => serde_json::Value::Array(
+            arr.iter()
+                .map(|item| remap_file_ids_recursive(item, id_map))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateWorkflowDto {
+    pub name: String,
+    pub description: Option<String>,
+    pub definition: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdateWorkflowDto {
+    pub name: Option<String>,
+    pub description: Option<String>,
+    pub definition: Option<serde_json::Value>,
+    pub sort_order: Option<i32>,
+    pub version: Option<i32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkflowSummary {
+    pub id: Uuid,
+    pub workspace_id: Uuid,
+    pub name: String,
+    pub description: String,
+    pub sort_order: i32,
+    pub version: i32,
+    pub node_count: i64,
+    pub protocols: Vec<String>,
+    pub file_count: i64,
+    pub last_run_status: Option<String>,
+    pub last_run_at: Option<DateTime<Utc>>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkflowDetailResponse {
+    #[serde(flatten)]
+    pub workflow: Workflow,
+    pub files: Vec<WorkflowFileMeta>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateWorkflowRunDto {
+    pub mode: String,
+    pub status: String,
+    pub total_steps: i32,
+    pub passed_assertions: i32,
+    pub failed_assertions: i32,
+    pub duration_ms: i32,
+    pub summary: serde_json::Value,
+    pub started_at: Option<DateTime<Utc>>,
+    pub finished_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkspaceEndpointSummary {
+    pub id: Uuid,
+    pub collection_id: Uuid,
+    pub collection_name: String,
+    pub folder_id: Option<Uuid>,
+    pub name: String,
+    pub protocol: Protocol,
+    pub config: serde_json::Value,
+    pub sort_order: i32,
+    pub version: i32,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
 // WebSocket Event DTO
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub struct PresenceUserLocation {
-    pub location_type: String, // "http", "grpc", "settings", "workspace_settings", "members", "environments", "collection_settings", "folder_settings", "idle"
+    pub location_type: String, // "http", "grpc", "fix", "workflow", "settings", "workspace_settings", "members", "environments", "collection_settings", "folder_settings", "idle"
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub endpoint_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workflow_id: Option<Uuid>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -635,6 +873,7 @@ mod tests {
             current_location: Some(PresenceUserLocation {
                 location_type: "http".into(),
                 endpoint_id: Some(endpoint_id),
+                workflow_id: None,
                 name: Some("List Users".into()),
                 method: Some("GET".into()),
             }),
@@ -645,5 +884,48 @@ mod tests {
 
         let deserialized: PresenceUser = serde_json::from_str(&serialized).unwrap();
         assert_eq!(deserialized, user_with_loc);
+    }
+
+    #[test]
+    fn test_workflow_file_size_validation() {
+        assert!(validate_workflow_file_size(0).is_err());
+        assert!(validate_workflow_file_size(1).is_ok());
+        assert!(validate_workflow_file_size(MAX_WORKFLOW_FILE_BYTES).is_ok());
+        assert!(validate_workflow_file_size(MAX_WORKFLOW_FILE_BYTES + 1).is_err());
+    }
+
+    #[test]
+    fn test_extract_and_remap_workflow_references() {
+        let ep1 = Uuid::new_v4();
+        let ep2 = Uuid::new_v4();
+        let f1 = Uuid::new_v4();
+        let f2 = Uuid::new_v4();
+        let new_f1 = Uuid::new_v4();
+
+        let def = serde_json::json!({
+            "nodes": [
+                { "id": "n1", "type": "http_request", "data": { "endpoint_id": ep1.to_string(), "multipart_files": [{ "workflow_file_id": f1.to_string() }] } },
+                { "id": "n2", "type": "grpc_unary", "data": { "endpoint_id": ep2.to_string() } },
+                { "id": "n3", "type": "http_request", "data": { "endpoint_id": ep1.to_string() } },
+                { "id": "n4", "type": "file_asset", "data": { "workflow_file_id": f2.to_string() } }
+            ]
+        });
+
+        let endpoints = extract_referenced_endpoint_ids(&def).unwrap();
+        assert_eq!(endpoints, vec![ep1, ep2]);
+
+        let files = extract_referenced_file_ids(&def).unwrap();
+        assert_eq!(files, vec![f1, f2]);
+
+        let mut map = HashMap::new();
+        map.insert(f1, new_f1);
+        let remapped = remap_definition_file_ids(&def, &map);
+        let remapped_files = extract_referenced_file_ids(&remapped).unwrap();
+        assert_eq!(remapped_files, vec![new_f1, f2]);
+
+        let invalid_def = serde_json::json!({
+            "nodes": [{ "id": "bad", "type": "http_request", "data": { "endpoint_id": "not-a-uuid" } }]
+        });
+        assert!(extract_referenced_endpoint_ids(&invalid_def).is_err());
     }
 }

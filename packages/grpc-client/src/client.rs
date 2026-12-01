@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 use futures::StreamExt;
 use prost::Message;
@@ -13,6 +13,22 @@ use tonic::transport::{Channel, ClientTlsConfig, Endpoint};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+const STREAM_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(30);
+pub const MAX_STREAM_SUMMARY_MESSAGES: usize = 100;
+
+fn push_bounded_stream_message(
+    buf: &mut VecDeque<serde_json::Value>,
+    msg: serde_json::Value,
+    limit: usize,
+) {
+    if limit == 0 {
+        return;
+    }
+    if buf.len() >= limit {
+        buf.pop_front();
+    }
+    buf.push_back(msg);
+}
 
 fn apply_request_metadata<T>(request: &mut tonic::Request<T>, req: &GrpcExecutionRequest) {
     for (k, v) in &req.metadata {
@@ -102,6 +118,14 @@ pub fn parse_target_address(addr: &str, explicit_tls: Option<bool>) -> TargetAdd
 }
 
 async fn create_channel_direct(addr: &str, use_tls: bool) -> Result<Channel, String> {
+    create_channel_with_timeout(addr, use_tls, Some(REQUEST_TIMEOUT)).await
+}
+
+async fn create_channel_with_timeout(
+    addr: &str,
+    use_tls: bool,
+    request_timeout: Option<Duration>,
+) -> Result<Channel, String> {
     let mut clean = addr.trim().to_string();
     if let Some(rest) = clean.strip_prefix("grpcs://") {
         clean = rest.to_string();
@@ -130,8 +154,15 @@ async fn create_channel_direct(addr: &str, use_tls: bool) -> Result<Channel, Str
 
     let mut endpoint = Endpoint::from_shared(endpoint_str)
         .map_err(|e| format!("invalid server address URL: {e}"))?
-        .connect_timeout(CONNECT_TIMEOUT)
-        .timeout(REQUEST_TIMEOUT);
+        .connect_timeout(CONNECT_TIMEOUT);
+
+    if let Some(timeout) = request_timeout {
+        endpoint = endpoint.timeout(timeout);
+    } else {
+        endpoint = endpoint
+            .http2_keep_alive_interval(STREAM_KEEPALIVE_INTERVAL)
+            .keep_alive_while_idle(true);
+    }
 
     if use_tls {
         let tls = ClientTlsConfig::new().with_native_roots();
@@ -587,10 +618,11 @@ async fn connect_and_fetch_pool(
     addr: &str,
     service: &str,
     explicit_tls: Option<bool>,
+    request_timeout: Option<Duration>,
 ) -> Result<(Channel, DescriptorPool), String> {
     let target = parse_target_address(addr, explicit_tls);
 
-    let first_res = match create_channel_direct(&target.host_port, target.use_tls).await {
+    let first_res = match create_channel_with_timeout(&target.host_port, target.use_tls, request_timeout).await {
         Ok(c) => match fetch_pool_for_symbol(c.clone(), service).await {
             Ok(pool) => return Ok((c, pool)),
             Err(e) => Err(e),
@@ -600,7 +632,7 @@ async fn connect_and_fetch_pool(
 
     if !target.scheme_locked {
         let fallback_tls = !target.use_tls;
-        if let Ok(c) = create_channel_direct(&target.host_port, fallback_tls).await {
+        if let Ok(c) = create_channel_with_timeout(&target.host_port, fallback_tls, request_timeout).await {
             if let Ok(pool) = fetch_pool_for_symbol(c.clone(), service).await {
                 return Ok((c, pool));
             }
@@ -613,8 +645,9 @@ async fn connect_and_fetch_pool(
 pub async fn execute_unary(req: GrpcExecutionRequest) -> GrpcExecutionResponse {
     let start = Instant::now();
 
+    let unary_timeout = Duration::from_millis(req.timeout_ms.unwrap_or(REQUEST_TIMEOUT.as_millis() as u64));
     // ponytail: fallback handles mixed env ports; full URL parser planned if per-service config needed
-    let (channel, pool) = match connect_and_fetch_pool(&req.server_address, &req.service, req.use_tls).await {
+    let (channel, pool) = match connect_and_fetch_pool(&req.server_address, &req.service, req.use_tls, Some(unary_timeout)).await {
         Ok(cp) => cp,
         Err(e) => {
             return GrpcExecutionResponse {
@@ -834,8 +867,8 @@ where
 {
     let start = Instant::now();
 
-    // ponytail: fallback handles mixed env ports; full URL parser planned if per-service config needed
-    let (channel, pool) = match connect_and_fetch_pool(&req.server_address, &req.service, req.use_tls).await {
+    // Streams omit total request deadline so long-lived Market Data / workflow listeners stay open
+    let (channel, pool) = match connect_and_fetch_pool(&req.server_address, &req.service, req.use_tls, None).await {
         Ok(cp) => cp,
         Err(e) => {
             return GrpcExecutionResponse {
@@ -993,7 +1026,7 @@ where
             }
 
             let mut inbound_stream = response.into_inner();
-            let mut received_messages = Vec::new();
+            let mut received_messages = VecDeque::with_capacity(MAX_STREAM_SUMMARY_MESSAGES);
             let mut total_bytes = 0;
             let mut stream_err: Option<tonic::Status> = None;
 
@@ -1009,7 +1042,11 @@ where
                                 if let Ok(dynamic_output) = DynamicMessage::decode(output_desc.clone(), &bytes[..]) {
                                     if let Ok(json_val) = serde_json::to_value(&dynamic_output) {
                                         on_message(json_val.clone());
-                                        received_messages.push(json_val);
+                                        push_bounded_stream_message(
+                                            &mut received_messages,
+                                            json_val,
+                                            MAX_STREAM_SUMMARY_MESSAGES,
+                                        );
                                     }
                                 }
                             }
@@ -1026,6 +1063,7 @@ where
             }
 
             let elapsed = start.elapsed().as_millis() as u64;
+            let summary_messages: Vec<serde_json::Value> = received_messages.into_iter().collect();
             if let Some(err) = stream_err {
                 GrpcExecutionResponse {
                     status_code: err.code() as i32,
@@ -1033,7 +1071,7 @@ where
                     response_time_ms: elapsed,
                     response_size_bytes: total_bytes,
                     metadata: meta_map,
-                    body: serde_json::Value::Array(received_messages),
+                    body: serde_json::Value::Array(summary_messages),
                     error: Some(format!("Streaming RPC error: {}", err.message())),
                 }
             } else {
@@ -1043,7 +1081,7 @@ where
                     response_time_ms: elapsed,
                     response_size_bytes: total_bytes,
                     metadata: meta_map,
-                    body: serde_json::Value::Array(received_messages),
+                    body: serde_json::Value::Array(summary_messages),
                     error: None,
                 }
             }
@@ -1388,7 +1426,7 @@ pub async fn generate_sample_for_method(
     req: GrpcSamplePayloadRequest,
 ) -> GrpcSamplePayloadResponse {
     // ponytail: fallback handles mixed env ports; full URL parser planned if per-service config needed
-    let (_channel, pool) = match connect_and_fetch_pool(&req.server_address, &req.service, req.use_tls).await {
+    let (_channel, pool) = match connect_and_fetch_pool(&req.server_address, &req.service, req.use_tls, Some(REQUEST_TIMEOUT)).await {
         Ok(cp) => cp,
         Err(e) => {
             return GrpcSamplePayloadResponse {
@@ -1429,5 +1467,23 @@ pub async fn generate_sample_for_method(
         payload,
         enums,
         error: None,
+    }
+}
+
+#[cfg(test)]
+mod stream_buffer_tests {
+    use super::*;
+
+    #[test]
+    fn test_push_bounded_stream_message_evicts_oldest() {
+        let mut buf = VecDeque::new();
+        for i in 0..5 {
+            push_bounded_stream_message(&mut buf, serde_json::json!({ "seq": i }), 3);
+        }
+        let values: Vec<i64> = buf
+            .iter()
+            .filter_map(|v| v.get("seq").and_then(|s| s.as_i64()))
+            .collect();
+        assert_eq!(values, vec![2, 3, 4]);
     }
 }

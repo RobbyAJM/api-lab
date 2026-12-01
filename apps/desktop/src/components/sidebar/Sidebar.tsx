@@ -30,7 +30,11 @@ import {
   ChevronsDownUp,
   RefreshCw,
   Search,
+  Layers,
+  GitBranch,
 } from 'lucide-react';
+import { WorkflowSidebarPanel } from './WorkflowSidebarPanel';
+import { useWorkflowRunStore } from '../../store/useWorkflowRunStore';
 import { GenerateGrpcModal } from './GenerateGrpcModal';
 import { GenerateSwaggerModal } from './GenerateSwaggerModal';
 import { Select } from '../common/Select';
@@ -109,7 +113,12 @@ export const Sidebar: React.FC = () => {
     setActiveEnvironmentId,
     setAppSettingsOpen,
     setAppSettingsTab,
+    sidebarTab,
+    setSidebarTab,
   } = useAppStore();
+  const hasRunningWorkflow = useWorkflowRunStore((s) =>
+    Object.values(s.runs).some((r) => r.isRunning)
+  );
 
   const [searchQuery, setSearchQuery] = useState('');
   const [collapseSignal, setCollapseSignal] = useState(0);
@@ -263,7 +272,56 @@ export const Sidebar: React.FC = () => {
         </span>
       </div>
 
-      {/* Collections Header with Search (Task 14) */}
+      {/* Sidebar Tab Strip (Collections | Workflows) */}
+      <div
+        role="tablist"
+        aria-label="Sidebar sections"
+        className="grid grid-cols-2 h-8 border-b border-zinc-800/80 bg-zinc-950 flex-shrink-0 select-none"
+      >
+        <button
+          type="button"
+          role="tab"
+          aria-selected={sidebarTab === 'collections'}
+          onClick={() => setSidebarTab('collections')}
+          className={`flex items-center justify-center gap-1.5 text-[11px] font-medium transition-colors border-r border-zinc-800/60 border-b-2 ${
+            sidebarTab === 'collections'
+              ? 'border-b-primary bg-zinc-900/60 text-zinc-100'
+              : 'border-b-transparent text-zinc-400 hover:text-zinc-200 hover:bg-zinc-900/30'
+          }`}
+        >
+          <Layers size={12} className={sidebarTab === 'collections' ? 'text-primary' : 'text-zinc-500'} />
+          <span className="truncate">Collections</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={sidebarTab === 'workflows'}
+          onClick={() => setSidebarTab('workflows')}
+          className={`flex items-center justify-center gap-1.5 text-[11px] font-medium transition-colors border-b-2 ${
+            sidebarTab === 'workflows'
+              ? 'border-b-primary bg-zinc-900/60 text-zinc-100'
+              : 'border-b-transparent text-zinc-400 hover:text-zinc-200 hover:bg-zinc-900/30'
+          }`}
+        >
+          <GitBranch size={12} className={sidebarTab === 'workflows' ? 'text-primary' : 'text-zinc-500'} />
+          <span className="truncate">Workflows</span>
+          {hasRunningWorkflow && (
+            <span
+              className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse flex-shrink-0"
+              title="Workflow running"
+            />
+          )}
+        </button>
+      </div>
+
+      {sidebarTab === 'workflows' ? (
+        <WorkflowSidebarPanel
+          isScrolling={isScrolling}
+          onScroll={handleSidebarScroll}
+        />
+      ) : (
+        <>
+          {/* Collections Header with Search (Task 14) */}
       <div className="flex items-center justify-between px-2.5 pt-2 pb-1.5 gap-1.5 select-none">
         <div className="relative flex-1 flex items-center">
           <Search size={11} className="absolute left-2 text-zinc-500 pointer-events-none" />
@@ -407,6 +465,8 @@ export const Sidebar: React.FC = () => {
           ))
         )}
       </div>
+        </>
+      )}
 
       {/* Footer / User Profile */}
       <div className="p-2 border-t border-zinc-800/60 flex items-center justify-between text-xs bg-zinc-950 flex-shrink-0">

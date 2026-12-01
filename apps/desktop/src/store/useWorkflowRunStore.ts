@@ -1,0 +1,334 @@
+import { create } from 'zustand';
+import type {
+  WorkflowDefinition,
+  WorkflowRunMode,
+  WorkflowRunStatus,
+} from '@api-lab/api-types';
+import {
+  executeWorkflow,
+  type WorkflowExecutorAdapter,
+  type WorkflowNodeRuntimeStatus,
+  type WorkflowRunResult,
+  type WorkflowRuntimeEvent,
+  type WorkflowStepTrace,
+} from '../utils/workflowRunner';
+import type { WorkflowNodeOutput } from '../utils/workflowExpressions';
+import type { WorkflowAssertionResult } from '../utils/workflowAssertions';
+
+export interface WorkflowNodeLiveState {
+  status: WorkflowNodeRuntimeStatus;
+  detail?: string;
+  output?: WorkflowNodeOutput;
+  assertions?: WorkflowAssertionResult[];
+  messageCount?: number;
+  lastPreview?: string;
+}
+
+export interface WorkflowEdgePulseState {
+  tone: 'active' | 'pass' | 'fail' | 'trigger';
+  count: number;
+  lastPulseAt: number;
+}
+
+export interface WorkflowLogEntry {
+  id: string;
+  timestamp: string;
+  level: 'info' | 'warn' | 'error';
+  nodeId?: string;
+  message: string;
+}
+
+export interface WorkflowRuntimeSnapshot {
+  runId: string | null;
+  mode: WorkflowRunMode;
+  status: 'idle' | 'running' | WorkflowRunStatus;
+  isRunning: boolean;
+  startedAt?: string;
+  durationMs: number;
+  totalSteps: number;
+  passedAssertions: number;
+  failedAssertions: number;
+  nodeStates: Record<string, WorkflowNodeLiveState>;
+  edgePulses: Record<string, WorkflowEdgePulseState>;
+  steps: WorkflowStepTrace[];
+  logs: WorkflowLogEntry[];
+  variables: Record<string, string>;
+}
+
+const MAX_STEPS_IN_MEMORY = 250;
+const MAX_LOGS_IN_MEMORY = 400;
+
+const controllers = new Map<string, AbortController>();
+
+export function createEmptyWorkflowRuntime(): WorkflowRuntimeSnapshot {
+  return {
+    runId: null,
+    mode: 'test',
+    status: 'idle',
+    isRunning: false,
+    durationMs: 0,
+    totalSteps: 0,
+    passedAssertions: 0,
+    failedAssertions: 0,
+    nodeStates: {},
+    edgePulses: {},
+    steps: [],
+    logs: [],
+    variables: {},
+  };
+}
+
+interface WorkflowRunStore {
+  runs: Record<string, WorkflowRuntimeSnapshot>;
+  startRun: (params: {
+    workflowId: string;
+    definition: WorkflowDefinition;
+    mode: WorkflowRunMode;
+    envVariables: Record<string, string>;
+    adapter: WorkflowExecutorAdapter;
+    onFinished?: (result: WorkflowRunResult) => void;
+  }) => Promise<WorkflowRunResult>;
+  stopRun: (workflowId: string) => void;
+  stopAllRuns: () => void;
+  clearRun: (workflowId: string) => void;
+  isWorkflowRunning: (workflowId: string) => boolean;
+}
+
+export const useWorkflowRunStore = create<WorkflowRunStore>((set, get) => ({
+  runs: {},
+
+  isWorkflowRunning: (workflowId) => Boolean(get().runs[workflowId]?.isRunning),
+
+  stopRun: (workflowId) => {
+    const controller = controllers.get(workflowId);
+    if (controller) {
+      controller.abort();
+      controllers.delete(workflowId);
+    }
+    set((state) => {
+      const curr = state.runs[workflowId];
+      if (!curr) return state;
+      return {
+        runs: {
+          ...state.runs,
+          [workflowId]: {
+            ...curr,
+            isRunning: false,
+            status: curr.isRunning ? 'stopped' : curr.status,
+          },
+        },
+      };
+    });
+  },
+
+  stopAllRuns: () => {
+    for (const [wfId, ctrl] of controllers.entries()) {
+      ctrl.abort();
+      controllers.delete(wfId);
+    }
+    set((state) => {
+      const next: Record<string, WorkflowRuntimeSnapshot> = {};
+      for (const [id, run] of Object.entries(state.runs)) {
+        next[id] = run.isRunning ? { ...run, isRunning: false, status: 'stopped' } : run;
+      }
+      return { runs: next };
+    });
+  },
+
+  clearRun: (workflowId) => {
+    if (controllers.has(workflowId)) {
+      get().stopRun(workflowId);
+    }
+    set((state) => {
+      const next = { ...state.runs };
+      delete next[workflowId];
+      return { runs: next };
+    });
+  },
+
+  startRun: async ({
+    workflowId,
+    definition,
+    mode,
+    envVariables,
+    adapter,
+    onFinished,
+  }) => {
+    // Stop any previous active run for this workflow
+    const existing = controllers.get(workflowId);
+    if (existing) {
+      existing.abort();
+      controllers.delete(workflowId);
+    }
+
+    const controller = new AbortController();
+    controllers.set(workflowId, controller);
+
+    set((state) => ({
+      runs: {
+        ...state.runs,
+        [workflowId]: {
+          ...createEmptyWorkflowRuntime(),
+          mode,
+          status: 'running',
+          isRunning: true,
+          startedAt: new Date().toISOString(),
+        },
+      },
+    }));
+
+    const handleEvent = (event: WorkflowRuntimeEvent) => {
+      set((state) => {
+        const curr = state.runs[workflowId] || createEmptyWorkflowRuntime();
+        switch (event.type) {
+          case 'run_started':
+            return {
+              runs: {
+                ...state.runs,
+                [workflowId]: {
+                  ...curr,
+                  runId: event.runId,
+                  mode: event.mode,
+                  status: 'running',
+                  isRunning: true,
+                  startedAt: event.startedAt,
+                },
+              },
+            };
+          case 'node_status':
+            return {
+              runs: {
+                ...state.runs,
+                [workflowId]: {
+                  ...curr,
+                  nodeStates: {
+                    ...curr.nodeStates,
+                    [event.nodeId]: {
+                      status: event.status,
+                      detail: event.detail,
+                      output: event.output ?? curr.nodeStates[event.nodeId]?.output,
+                      assertions: event.assertions ?? curr.nodeStates[event.nodeId]?.assertions,
+                      messageCount: event.messageCount ?? curr.nodeStates[event.nodeId]?.messageCount,
+                      lastPreview: event.lastPreview ?? curr.nodeStates[event.nodeId]?.lastPreview,
+                    },
+                  },
+                },
+              },
+            };
+          case 'edge_pulse':
+            return {
+              runs: {
+                ...state.runs,
+                [workflowId]: {
+                  ...curr,
+                  edgePulses: {
+                    ...curr.edgePulses,
+                    [event.edgeId]: {
+                      tone: event.tone,
+                      count: event.count ?? (curr.edgePulses[event.edgeId]?.count || 0) + 1,
+                      lastPulseAt: Date.now(),
+                    },
+                  },
+                },
+              },
+            };
+          case 'step_completed': {
+            const nextSteps = [event.step, ...curr.steps].slice(0, MAX_STEPS_IN_MEMORY);
+            const passed = event.step.assertions.filter((a) => a.passed).length;
+            const failed = event.step.assertions.length - passed;
+            return {
+              runs: {
+                ...state.runs,
+                [workflowId]: {
+                  ...curr,
+                  steps: nextSteps,
+                  totalSteps: curr.totalSteps + 1,
+                  passedAssertions: curr.passedAssertions + passed,
+                  failedAssertions: curr.failedAssertions + failed,
+                },
+              },
+            };
+          }
+          case 'variables_updated':
+            return {
+              runs: {
+                ...state.runs,
+                [workflowId]: {
+                  ...curr,
+                  variables: event.variables,
+                },
+              },
+            };
+          case 'log': {
+            const entry: WorkflowLogEntry = {
+              id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+              timestamp: event.timestamp,
+              level: event.level,
+              nodeId: event.nodeId,
+              message: event.message,
+            };
+            return {
+              runs: {
+                ...state.runs,
+                [workflowId]: {
+                  ...curr,
+                  logs: [entry, ...curr.logs].slice(0, MAX_LOGS_IN_MEMORY),
+                },
+              },
+            };
+          }
+          case 'run_finished':
+            return {
+              runs: {
+                ...state.runs,
+                [workflowId]: {
+                  ...curr,
+                  isRunning: false,
+                  status: event.status,
+                  durationMs: event.durationMs,
+                  totalSteps: event.totalSteps,
+                  passedAssertions: event.passedAssertions,
+                  failedAssertions: event.failedAssertions,
+                },
+              },
+            };
+          default:
+            return state;
+        }
+      });
+    };
+
+    try {
+      const result = await executeWorkflow(definition, {
+        mode,
+        envVariables,
+        adapter,
+        signal: controller.signal,
+        onEvent: handleEvent,
+      });
+      if (controllers.get(workflowId) === controller) {
+        controllers.delete(workflowId);
+      }
+      onFinished?.(result);
+      return result;
+    } catch (err) {
+      if (controllers.get(workflowId) === controller) {
+        controllers.delete(workflowId);
+      }
+      set((state) => {
+        const curr = state.runs[workflowId] || createEmptyWorkflowRuntime();
+        return {
+          runs: {
+            ...state.runs,
+            [workflowId]: {
+              ...curr,
+              isRunning: false,
+              status: 'error',
+            },
+          },
+        };
+      });
+      throw err;
+    }
+  },
+}));

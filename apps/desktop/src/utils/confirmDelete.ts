@@ -4,7 +4,9 @@ export type DeleteTargetType =
   | 'endpoint'
   | 'environment'
   | 'workspace'
-  | 'saved_response';
+  | 'saved_response'
+  | 'workflow'
+  | 'workflow_file';
 
 export interface DeleteConfirmationConfig {
   title: string;
@@ -66,6 +68,20 @@ export function getDeleteConfirmationConfig(
         message: `Are you sure you want to delete workspace ${safeName}? All associated collections and environments will be permanently deleted.`,
         requireCheckbox: false,
         confirmButtonText: 'Delete Workspace',
+      };
+    case 'workflow':
+      return {
+        title: 'Delete Workflow',
+        message: `Are you sure you want to delete workflow ${safeName}? All nodes, stored files, and run history for this workflow will be permanently deleted.`,
+        requireCheckbox: false,
+        confirmButtonText: 'Delete Workflow',
+      };
+    case 'workflow_file':
+      return {
+        title: 'Delete Stored File',
+        message: `Are you sure you want to delete stored file ${safeName} from this workflow? Any HTTP node referencing it will need to be updated.`,
+        requireCheckbox: false,
+        confirmButtonText: 'Delete File',
       };
   }
 }

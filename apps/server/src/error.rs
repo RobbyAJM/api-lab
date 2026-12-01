@@ -21,6 +21,9 @@ pub enum ApiError {
     #[error("conflict: {0}")]
     Conflict(String),
 
+    #[error("payload too large: {0}")]
+    PayloadTooLarge(String),
+
     #[error("database error: {0}")]
     Database(#[from] sqlx::Error),
 
@@ -39,6 +42,7 @@ impl IntoResponse for ApiError {
             ApiError::Forbidden(msg) => (StatusCode::FORBIDDEN, msg.clone()),
             ApiError::NotFound(msg) => (StatusCode::NOT_FOUND, msg.clone()),
             ApiError::Conflict(msg) => (StatusCode::CONFLICT, msg.clone()),
+            ApiError::PayloadTooLarge(msg) => (StatusCode::PAYLOAD_TOO_LARGE, msg.clone()),
             ApiError::Database(err) => {
                 tracing::error!("Database error: {err:?}");
                 (StatusCode::INTERNAL_SERVER_ERROR, "database error".into())
@@ -79,6 +83,12 @@ mod tests {
         assert_eq!(
             ApiError::Conflict("conflict".into()).into_response().status(),
             StatusCode::CONFLICT
+        );
+        assert_eq!(
+            ApiError::PayloadTooLarge("too big".into())
+                .into_response()
+                .status(),
+            StatusCode::PAYLOAD_TOO_LARGE
         );
         assert_eq!(
             ApiError::Internal("internal".into()).into_response().status(),

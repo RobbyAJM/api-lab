@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useAppStore } from '../../store/useAppStore';
 import { apiRequest } from '../../api/client';
-import type { Endpoint, Environment } from '@api-lab/api-types';
+import type { Endpoint, Environment, Workflow, WorkflowSummary } from '@api-lab/api-types';
 import { X, Radio, ArrowDownUp, ArrowLeftRight, AlertTriangle, Plus } from 'lucide-react';
 import { closeAllContextMenus, CONTEXT_MENU_CLOSE_EVENT } from '../../utils/contextMenu';
 import { getHttpMethodColor } from '../../utils/httpMethodUtils';
@@ -11,6 +11,7 @@ import { extractUrlPathname } from '../../utils/swaggerParser';
 import { EnvironmentDropdown } from '../environments/EnvironmentDropdown';
 import { FloatingPortal } from '../common/FloatingPortal';
 import { useFixSessionStore } from '../../store/useFixSessionStore';
+import { useWorkflowRunStore } from '../../store/useWorkflowRunStore';
 import { disconnectFixSession } from '../../utils/fixSessionManager';
 import { isFixSessionActive } from '../../utils/fixSession';
 
@@ -24,11 +25,18 @@ export const EndpointTabBar: React.FC = () => {
     closeOtherEndpoints,
     closeAllEndpoints,
     isEndpointDirty,
+    openWorkflows,
+    activeWorkflowId,
+    activeWorkbenchTabKind,
+    openWorkflow,
+    closeWorkflow,
+    isWorkflowDirty,
     activeWorkspaceId,
     setEndpointSearchOpen,
   } = useAppStore();
 
   const [contextMenu, setContextMenu] = useState<{
+    tabKind: 'endpoint' | 'workflow';
     tabId: string;
     x: number;
     y: number;
@@ -36,7 +44,13 @@ export const EndpointTabBar: React.FC = () => {
 
   const [confirmEndpoint, setConfirmEndpoint] = useState<Endpoint | null>(null);
   const [confirmFixEndpoint, setConfirmFixEndpoint] = useState<Endpoint | null>(null);
+  const [confirmWorkflow, setConfirmWorkflow] = useState<{
+    workflow: Workflow;
+    isRunning: boolean;
+  } | null>(null);
   const fixSessions = useFixSessionStore((state) => state.sessions);
+  const workflowRuns = useWorkflowRunStore((state) => state.runs);
+  const stopWorkflowRun = useWorkflowRunStore((state) => state.stopRun);
 
   // Fetch environments for active workspace
   const { data: environments = [], isLoading: isEnvironmentsLoading } = useQuery<Environment[]>({
@@ -73,6 +87,15 @@ export const EndpointTabBar: React.FC = () => {
     }
   }
 
+  function handleAttemptCloseWorkflow(wf: Workflow) {
+    const running = Boolean(workflowRuns[wf.id]?.isRunning);
+    if (running || isWorkflowDirty(wf.id)) {
+      setConfirmWorkflow({ workflow: wf, isRunning: running });
+    } else {
+      closeWorkflow(wf.id, { skipRunningConfirmation: true });
+    }
+  }
+
   function renderEnvironmentDropdown() {
     return (
       <div className="flex items-center ml-auto pl-2 flex-shrink-0">
@@ -81,7 +104,7 @@ export const EndpointTabBar: React.FC = () => {
     );
   }
 
-  if (openEndpoints.length === 0) {
+  if (openEndpoints.length === 0 && openWorkflows.length === 0) {
     return (
       <div className="flex items-center justify-between h-9 px-3 bg-zinc-950 border-b border-zinc-800/80 select-none flex-shrink-0">
         <button
@@ -158,10 +181,11 @@ export const EndpointTabBar: React.FC = () => {
   return (
     <>
       <div className="flex items-center justify-between h-9 bg-zinc-950 border-b border-zinc-800/80 select-none flex-shrink-0">
-        {/* Left: Open Tabs + Add Tab Button */}
+        {/* Left: Open Tabs (Endpoints + Workflows) + Add Tab Button */}
         <div className="flex items-center overflow-x-auto scrollbar-none flex-1 min-w-0 h-full">
           {openEndpoints.map((ep) => {
-            const isActive = ep.id === activeEndpointId;
+            const isActive =
+              activeWorkbenchTabKind !== 'workflow' && ep.id === activeEndpointId;
             const dirty = isEndpointDirty(ep.id);
             const cachedEndpoints = queryClient.getQueryData<Endpoint[]>(['endpoints', ep.collection_id]);
             const serverEp = cachedEndpoints?.find((item) => item.id === ep.id);
@@ -194,6 +218,7 @@ export const EndpointTabBar: React.FC = () => {
                   e.stopPropagation();
                   closeAllContextMenus();
                   setContextMenu({
+                    tabKind: 'endpoint',
                     tabId: ep.id,
                     x: Math.min(e.clientX, window.innerWidth - 180),
                     y: e.clientY,
@@ -234,6 +259,88 @@ export const EndpointTabBar: React.FC = () => {
                   }}
                   className="p-0.5 rounded hover:bg-zinc-800 text-zinc-500 hover:text-zinc-200 transition opacity-0 group-hover:opacity-100 ml-0.5"
                   title="Close tab (Middle click)"
+                >
+                  <X size={12} />
+                </button>
+              </div>
+            );
+          })}
+
+          {openWorkflows.map((wf) => {
+            const isActive =
+              activeWorkbenchTabKind === 'workflow' && wf.id === activeWorkflowId;
+            const dirty = isWorkflowDirty(wf.id);
+            const isRunning = Boolean(workflowRuns[wf.id]?.isRunning);
+            const cachedList = queryClient.getQueryData<WorkflowSummary[]>([
+              'workflows',
+              activeWorkspaceId,
+            ]);
+            const serverSummary = cachedList?.find((item) => item.id === wf.id);
+            const isConflict =
+              Boolean(serverSummary) && serverSummary!.version > wf.version;
+
+            return (
+              <div
+                key={`wf:${wf.id}`}
+                onClick={() => openWorkflow(wf)}
+                onAuxClick={(e) => {
+                  if (e.button === 1) {
+                    e.preventDefault();
+                    handleAttemptCloseWorkflow(wf);
+                  }
+                }}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  closeAllContextMenus();
+                  setContextMenu({
+                    tabKind: 'workflow',
+                    tabId: wf.id,
+                    x: Math.min(e.clientX, window.innerWidth - 180),
+                    y: e.clientY,
+                  });
+                }}
+                className={`group flex items-center gap-2 px-3 h-full text-xs cursor-pointer transition-colors border-r ${
+                  isActive
+                    ? 'bg-zinc-900 border-zinc-800 text-zinc-100 font-medium border-t border-t-primary'
+                    : 'bg-zinc-950 text-zinc-400 hover:text-zinc-200 hover:bg-zinc-900/60 border-zinc-850'
+                }`}
+                title={`${wf.name} (WORKFLOW)`}
+              >
+                <span className="flex items-center gap-1 select-none">
+                  {isRunning && (
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                  )}
+                  <span className="text-[9px] font-mono font-bold tracking-tight text-primary">
+                    WF
+                  </span>
+                </span>
+                <span className="truncate max-w-[130px] text-xs font-medium">{wf.name}</span>
+
+                {isConflict && (
+                  <span
+                    title={`Conflict: Server has v${serverSummary?.version} vs Tab v${wf.version}`}
+                    className="flex items-center flex-shrink-0"
+                  >
+                    <AlertTriangle size={11} className="text-amber-400 animate-pulse" />
+                  </span>
+                )}
+
+                {dirty && (
+                  <span
+                    className="w-1.5 h-1.5 rounded-full bg-amber-400 flex-shrink-0"
+                    title="Unsaved workflow changes"
+                  />
+                )}
+
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleAttemptCloseWorkflow(wf);
+                  }}
+                  className="p-0.5 rounded hover:bg-zinc-800 text-zinc-500 hover:text-zinc-200 transition opacity-0 group-hover:opacity-100 ml-0.5"
+                  title="Close workflow tab (Middle click)"
                 >
                   <X size={12} />
                 </button>
@@ -282,27 +389,34 @@ export const EndpointTabBar: React.FC = () => {
           <>
             <button
               onClick={() => {
-                const tid = contextMenu.tabId;
-                const endpoint = openEndpoints.find((item) => item.id === tid);
+                const { tabId: tid, tabKind } = contextMenu;
                 setContextMenu(null);
-                if (endpoint) handleAttemptClose(endpoint);
+                if (tabKind === 'workflow') {
+                  const wf = openWorkflows.find((item) => item.id === tid);
+                  if (wf) handleAttemptCloseWorkflow(wf);
+                } else {
+                  const endpoint = openEndpoints.find((item) => item.id === tid);
+                  if (endpoint) handleAttemptClose(endpoint);
+                }
               }}
               className="w-full px-3 py-1.5 text-left text-zinc-200 hover:bg-zinc-800 flex items-center justify-between"
             >
               <span>Close Tab</span>
               <kbd className="text-[10px] text-zinc-500 font-mono">Ctrl+W</kbd>
             </button>
-            <button
-              onClick={() => {
-                const tid = contextMenu.tabId;
-                setContextMenu(null);
-                closeOtherEndpoints(tid);
-              }}
-              className="w-full px-3 py-1.5 text-left text-zinc-200 hover:bg-zinc-800 flex items-center justify-between"
-            >
-              <span>Close All Other Tabs</span>
-              <kbd className="text-[10px] text-zinc-500 font-mono">Ctrl+Alt+T</kbd>
-            </button>
+            {contextMenu.tabKind === 'endpoint' && (
+              <button
+                onClick={() => {
+                  const tid = contextMenu.tabId;
+                  setContextMenu(null);
+                  closeOtherEndpoints(tid);
+                }}
+                className="w-full px-3 py-1.5 text-left text-zinc-200 hover:bg-zinc-800 flex items-center justify-between"
+              >
+                <span>Close All Other Tabs</span>
+                <kbd className="text-[10px] text-zinc-500 font-mono">Ctrl+Alt+T</kbd>
+              </button>
+            )}
             <div className="h-px bg-zinc-800 my-1" />
             <button
               onClick={() => {
@@ -364,6 +478,67 @@ export const EndpointTabBar: React.FC = () => {
                 className="px-3 py-1.5 rounded text-xs bg-red-600 hover:bg-red-500 text-white font-medium transition"
               >
                 Logout &amp; Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Active / Unsaved Workflow Close Confirmation */}
+      {confirmWorkflow && (
+        <div
+          className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4 font-sans overlay-backdrop-enter"
+          onClick={() => setConfirmWorkflow(null)}
+        >
+          <div
+            className="w-full max-w-sm bg-zinc-950 border border-zinc-800 rounded-md shadow-2xl p-5 space-y-4 overlay-modal-enter"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start gap-3">
+              <div
+                className={`p-2 rounded border flex-shrink-0 ${
+                  confirmWorkflow.isRunning
+                    ? 'bg-red-950/60 border-red-800/60 text-red-400'
+                    : 'bg-amber-950/60 border-amber-800/60 text-amber-400'
+                }`}
+              >
+                <AlertTriangle size={18} />
+              </div>
+              <div className="space-y-1">
+                <h3 className="text-sm font-semibold text-zinc-100">
+                  {confirmWorkflow.isRunning ? 'Active Workflow Running' : 'Unsaved Workflow Changes'}
+                </h3>
+                <p className="text-xs text-zinc-400 leading-relaxed">
+                  Workflow{' '}
+                  <span className="text-zinc-200 font-medium">
+                    &quot;{confirmWorkflow.workflow.name}&quot;
+                  </span>{' '}
+                  {confirmWorkflow.isRunning
+                    ? 'is actively running or listening. Closing this tab will stop execution and disconnect active streams/FIX sessions.'
+                    : 'has unsaved changes. Closing this tab will discard them.'}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-zinc-800/80">
+              <button
+                type="button"
+                onClick={() => setConfirmWorkflow(null)}
+                className="px-3 py-1.5 rounded text-xs text-zinc-400 hover:text-zinc-200 hover:bg-zinc-900 transition"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const id = confirmWorkflow.workflow.id;
+                  setConfirmWorkflow(null);
+                  stopWorkflowRun(id);
+                  closeWorkflow(id, { skipRunningConfirmation: true });
+                }}
+                className="px-3 py-1.5 rounded text-xs bg-red-600 hover:bg-red-500 text-white font-medium transition"
+              >
+                {confirmWorkflow.isRunning ? 'Stop & Close' : 'Discard & Close'}
               </button>
             </div>
           </div>

@@ -49,6 +49,7 @@ export type UserLocationType =
   | 'http'
   | 'grpc'
   | 'fix'
+  | 'workflow'
   | 'settings'
   | 'workspace_settings'
   | 'members'
@@ -60,6 +61,7 @@ export type UserLocationType =
 export interface PresenceUserLocation {
   location_type: UserLocationType;
   endpoint_id?: string;
+  workflow_id?: string;
   name?: string;
   method?: string;
 }
@@ -359,4 +361,231 @@ export interface WsSyncEvent {
   entity: string;
   action: string;
   entity_id: string;
+}
+
+// === Workflows ===
+
+export const MAX_WORKFLOW_FILE_BYTES = 512 * 1024;
+
+export type WorkflowNodeType =
+  | 'start'
+  | 'http_request'
+  | 'grpc_unary'
+  | 'grpc_stream'
+  | 'fix_session'
+  | 'fix_send'
+  | 'assert'
+  | 'condition'
+  | 'transform'
+  | 'file_asset';
+
+export type WorkflowRunMode = 'test' | 'live';
+export type WorkflowRunStatus = 'passed' | 'failed' | 'stopped' | 'error';
+
+export type WorkflowAssertionOperator =
+  | 'equals'
+  | 'not_equals'
+  | 'contains'
+  | 'not_contains'
+  | 'matches_regex'
+  | 'gt'
+  | 'gte'
+  | 'lt'
+  | 'lte'
+  | 'exists'
+  | 'not_exists'
+  | 'is_empty'
+  | 'not_empty'
+  | 'type_is'
+  | 'in_list'
+  | 'length_eq'
+  | 'length_gt';
+
+export interface WorkflowAssertionRule {
+  id: string;
+  name?: string;
+  enabled?: boolean;
+  /** Target expression, e.g. status_code, body.json.data.id, header.content-type, metadata.x-id, tag.55, tag.270[0], msg_type, var.token */
+  target: string;
+  operator: WorkflowAssertionOperator;
+  expected?: string;
+}
+
+export interface WorkflowExtractorRule {
+  id: string;
+  enabled?: boolean;
+  variable: string;
+  /** Source path, e.g. body.json.token, header.set-cookie, body.order_id, tag.270, tag.55 */
+  source: string;
+}
+
+export interface WorkflowVariableItem {
+  id: string;
+  key: string;
+  value: string;
+  enabled?: boolean;
+}
+
+export interface WorkflowMultipartFileBinding {
+  field_name: string;
+  workflow_file_id?: string;
+  text_value?: string;
+  enabled?: boolean;
+}
+
+export interface WorkflowStreamRateGuard {
+  debounce_ms?: number;
+  throttle_ms?: number;
+  max_concurrency?: number;
+  drop_policy?: 'drop' | 'latest_only' | 'queue';
+  max_triggers?: number;
+}
+
+export interface WorkflowNodeData {
+  label: string;
+  endpoint_id?: string;
+  /** Cached display snapshot for broken-reference awareness */
+  endpoint_name?: string;
+  endpoint_protocol?: Protocol;
+  endpoint_method?: string;
+  endpoint_target?: string;
+
+  /** Start node */
+  variables?: WorkflowVariableItem[];
+  stop_on_failure?: boolean;
+  timeout_ms?: number;
+
+  /** HTTP / gRPC / FIX overrides */
+  override_url?: string;
+  override_headers?: [string, string, boolean?][];
+  override_query_params?: [string, string, boolean?][];
+  override_body_type?: 'inherit' | 'none' | 'json' | 'text' | 'form' | 'multipart' | 'binary';
+  override_body?: string;
+  multipart_bindings?: WorkflowMultipartFileBinding[];
+  binary_file_id?: string;
+  override_metadata?: [string, string, boolean?][];
+  override_payload?: string;
+
+  /** Stream / FIX listener settings */
+  on_logon_messages?: string[];
+  include_admin_messages?: boolean;
+  match_rules?: WorkflowAssertionRule[];
+  rate_guard?: WorkflowStreamRateGuard;
+  test_expect_count?: number;
+  test_timeout_ms?: number;
+
+  /** FIX Send action node */
+  target_fix_node_id?: string;
+  fix_message_template?: string;
+
+  /** Condition / Assert node */
+  condition_mode?: 'all' | 'any';
+  rules?: WorkflowAssertionRule[];
+  assertion_script?: string;
+
+  /** Transform / Delay node */
+  transform_mode?: 'map' | 'script' | 'delay';
+  delay_ms?: number;
+  script?: string;
+  extractors?: WorkflowExtractorRule[];
+
+  /** File asset node */
+  workflow_file_id?: string;
+  file_name?: string;
+  file_content_type?: string;
+  file_size_bytes?: number;
+}
+
+export interface WorkflowNode {
+  id: string;
+  type: WorkflowNodeType;
+  position: { x: number; y: number };
+  data: WorkflowNodeData;
+}
+
+export interface WorkflowEdge {
+  id: string;
+  source: string;
+  target: string;
+  sourceHandle?: string | null;
+  targetHandle?: string | null;
+  label?: string;
+  animated?: boolean;
+}
+
+export interface WorkflowSettings {
+  stop_on_failure?: boolean;
+  animate_edges?: boolean;
+  default_timeout_ms?: number;
+}
+
+export interface WorkflowDefinition {
+  schema_version: number;
+  nodes: WorkflowNode[];
+  edges: WorkflowEdge[];
+  variables?: WorkflowVariableItem[];
+  settings?: WorkflowSettings;
+}
+
+export interface WorkflowFileMeta {
+  id: string;
+  workflow_id: string;
+  workspace_id: string;
+  name: string;
+  content_type: string;
+  size_bytes: number;
+  sha256: string;
+  created_by?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface Workflow {
+  id: string;
+  workspace_id: string;
+  name: string;
+  description: string;
+  definition: WorkflowDefinition;
+  sort_order: number;
+  version: number;
+  created_by?: string | null;
+  created_at: string;
+  updated_at: string;
+  files?: WorkflowFileMeta[];
+}
+
+export interface WorkflowSummary {
+  id: string;
+  workspace_id: string;
+  name: string;
+  description: string;
+  sort_order: number;
+  version: number;
+  node_count: number;
+  protocols: Protocol[];
+  file_count: number;
+  last_run_status?: WorkflowRunStatus | null;
+  last_run_at?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface WorkflowRun {
+  id: string;
+  workflow_id: string;
+  workspace_id: string;
+  triggered_by?: string | null;
+  mode: WorkflowRunMode;
+  status: WorkflowRunStatus;
+  total_steps: number;
+  passed_assertions: number;
+  failed_assertions: number;
+  duration_ms: number;
+  summary: Record<string, any>;
+  started_at: string;
+  finished_at?: string | null;
+}
+
+export interface WorkspaceEndpointSummary extends Endpoint {
+  collection_name: string;
 }
