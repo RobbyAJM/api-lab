@@ -117,17 +117,27 @@ export function createNativeWorkflowAdapter(params: {
     params.workflowFiles.map((f) => [f.id, f])
   );
   const foldersCache = new Map<string, CollectionFolder[]>();
+  const fetchedEndpointIds = new Set<string>();
 
   return {
     async resolveEndpoint(endpointId) {
       let endpoint = endpointById.get(endpointId);
-      if (!endpoint) {
+      // Fetch fresh endpoint config once per workflow run so recently saved
+      // pre/post scripts, headers, or body edits take effect immediately.
+      if (!fetchedEndpointIds.has(endpointId)) {
+        fetchedEndpointIds.add(endpointId);
         try {
-          endpoint = await apiRequest<Endpoint>(`/endpoints/${endpointId}`);
-          endpointById.set(endpointId, endpoint);
+          const fresh = await apiRequest<Endpoint>(`/endpoints/${endpointId}`);
+          if (fresh) {
+            endpoint = fresh;
+            endpointById.set(endpointId, fresh);
+          }
         } catch {
-          return null;
+          // Fall back to cached workspace endpoint if offline or request fails
         }
+      }
+      if (!endpoint) {
+        return null;
       }
 
       let collection = collectionById.get(endpoint.collection_id);

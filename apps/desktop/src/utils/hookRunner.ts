@@ -49,9 +49,25 @@ export type HookResponseContext = HttpResponseContext | GrpcResponseContext;
 export interface HookExecutionResult<TReq> {
   request: TReq;
   variables: Record<string, string>;
+  environmentUpdates?: Record<string, string>;
+  localUpdates?: Record<string, string>;
   tests: HookTestResult[];
   logs: string[];
   error?: string;
+}
+
+function collectLocalDirectUpdates(
+  initialVars: Record<string, string>,
+  finalVars: Record<string, string>,
+  environmentUpdates: Record<string, string>,
+  localUpdates: Record<string, string>
+): void {
+  for (const [k, v] of Object.entries(finalVars)) {
+    const strVal = String(v);
+    if (initialVars[k] !== strVal && !(k in environmentUpdates)) {
+      localUpdates[k] = strVal;
+    }
+  }
 }
 
 function isGrpcResponse(res: any): res is GrpcResponseContext {
@@ -71,6 +87,8 @@ export async function runBeforeHook<TReq extends HookRequestContext>(
     return {
       request,
       variables: { ...variables },
+      environmentUpdates: {},
+      localUpdates: {},
       tests: [],
       logs: [],
     };
@@ -79,11 +97,21 @@ export async function runBeforeHook<TReq extends HookRequestContext>(
   // Deep clone request and variables so mutations are controlled
   const reqClone = JSON.parse(JSON.stringify(request)) as TReq;
   const varMap = { ...variables };
+  const environmentUpdates: Record<string, string> = {};
+  const localUpdates: Record<string, string> = {};
   const tests: HookTestResult[] = [];
   const logs: string[] = [];
   const pendingPromises: Promise<void>[] = [];
 
-  const pm = buildPmContext(reqClone, undefined, varMap, tests, pendingPromises);
+  const pm = buildPmContext(
+    reqClone,
+    undefined,
+    varMap,
+    tests,
+    pendingPromises,
+    environmentUpdates,
+    localUpdates
+  );
 
   try {
     const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
@@ -106,16 +134,23 @@ export async function runBeforeHook<TReq extends HookRequestContext>(
       await Promise.all(pendingPromises);
     }
 
+    collectLocalDirectUpdates(variables, varMap, environmentUpdates, localUpdates);
+
     return {
       request: reqClone,
       variables: varMap,
+      environmentUpdates,
+      localUpdates,
       tests,
       logs,
     };
   } catch (err: any) {
+    collectLocalDirectUpdates(variables, varMap, environmentUpdates, localUpdates);
     return {
       request: reqClone,
       variables: varMap,
+      environmentUpdates,
+      localUpdates,
       tests,
       logs,
       error: `Pre-request Script Error: ${err.message}`,
@@ -140,6 +175,8 @@ export async function runAfterHook<
     return {
       request,
       variables: { ...variables },
+      environmentUpdates: {},
+      localUpdates: {},
       tests: [],
       logs: [],
     };
@@ -147,11 +184,21 @@ export async function runAfterHook<
 
   const reqClone = JSON.parse(JSON.stringify(request)) as TReq;
   const varMap = { ...variables };
+  const environmentUpdates: Record<string, string> = {};
+  const localUpdates: Record<string, string> = {};
   const tests: HookTestResult[] = [];
   const logs: string[] = [];
   const pendingPromises: Promise<void>[] = [];
 
-  const pm = buildPmContext(reqClone, response, varMap, tests, pendingPromises);
+  const pm = buildPmContext(
+    reqClone,
+    response,
+    varMap,
+    tests,
+    pendingPromises,
+    environmentUpdates,
+    localUpdates
+  );
 
   try {
     const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
@@ -175,16 +222,23 @@ export async function runAfterHook<
       await Promise.all(pendingPromises);
     }
 
+    collectLocalDirectUpdates(variables, varMap, environmentUpdates, localUpdates);
+
     return {
       request: reqClone,
       variables: varMap,
+      environmentUpdates,
+      localUpdates,
       tests,
       logs,
     };
   } catch (err: any) {
+    collectLocalDirectUpdates(variables, varMap, environmentUpdates, localUpdates);
     return {
       request: reqClone,
       variables: varMap,
+      environmentUpdates,
+      localUpdates,
       tests,
       logs,
       error: `Post-response Script Error: ${err.message}`,
@@ -208,14 +262,29 @@ function buildPmContext(
   res: HookResponseContext | undefined,
   varMap: Record<string, string>,
   tests: HookTestResult[],
-  pendingPromises?: Promise<void>[]
+  pendingPromises?: Promise<void>[],
+  environmentUpdates?: Record<string, string>,
+  localUpdates?: Record<string, string>
 ) {
   let currentAssertionCount = 0;
 
   const pmVariables = {
     get: (key: string) => varMap[key],
     set: (key: string, val: any) => {
-      varMap[key] = String(val);
+      const strVal = String(val);
+      varMap[key] = strVal;
+      if (localUpdates) localUpdates[key] = strVal;
+    },
+    has: (key: string) => Object.prototype.hasOwnProperty.call(varMap, key),
+    toObject: () => ({ ...varMap }),
+  };
+
+  const pmEnvironment = {
+    get: (key: string) => varMap[key],
+    set: (key: string, val: any) => {
+      const strVal = String(val);
+      varMap[key] = strVal;
+      if (environmentUpdates) environmentUpdates[key] = strVal;
     },
     has: (key: string) => Object.prototype.hasOwnProperty.call(varMap, key),
     toObject: () => ({ ...varMap }),
@@ -302,7 +371,7 @@ function buildPmContext(
 
   const pm = {
     variables: pmVariables,
-    environment: pmVariables,
+    environment: pmEnvironment,
     request: pmRequest,
     response: pmResponse,
     test: (name: string, fn: () => void | Promise<void>) => {

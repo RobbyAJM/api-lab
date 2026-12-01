@@ -55,6 +55,11 @@ import {
   removeStoredWorkspaceEnvironment,
   NO_ENVIRONMENT_VALUE,
 } from '../utils/environmentDropdown';
+import {
+  parseStoredSidebarCollapsed,
+  resolveRailTabSelection,
+  SIDEBAR_COLLAPSED_STORAGE_KEY,
+} from '../utils/sidebarLayout';
 import type { ExecutedRequestMeta } from '../utils/responseViewerUtils';
 
 export interface StreamMessageItem {
@@ -76,7 +81,10 @@ interface AppState {
   workspaceTabs: WorkspaceTabMap;
 
   sidebarTab: SidebarTab;
+  sidebarCollapsed: boolean;
   setSidebarTab: (tab: SidebarTab) => void;
+  setSidebarCollapsed: (collapsed: boolean) => void;
+  selectRailTab: (tab: SidebarTab) => void;
 
   activeEnvironmentId: string | null;
 
@@ -253,6 +261,10 @@ const initialSidebarTab: SidebarTab =
   typeof window !== 'undefined' && localStorage.getItem('api_lab_sidebar_tab') === 'workflows'
     ? 'workflows'
     : 'collections';
+const initialSidebarCollapsed: boolean =
+  typeof window !== 'undefined'
+    ? parseStoredSidebarCollapsed(localStorage.getItem(SIDEBAR_COLLAPSED_STORAGE_KEY))
+    : false;
 
 function confirmRunningWorkflowStop(workflowIds: string[], action: string): boolean {
   if (typeof window === 'undefined') return true;
@@ -321,11 +333,28 @@ export const useAppStore = create<AppState>((set, get) => ({
   workspaceTabs: initialWorkspaceId && initialTabState ? { [initialWorkspaceId]: initialTabState } : {},
 
   sidebarTab: initialSidebarTab,
+  sidebarCollapsed: initialSidebarCollapsed,
   setSidebarTab: (tab) => {
     if (typeof window !== 'undefined') {
       localStorage.setItem('api_lab_sidebar_tab', tab);
+      localStorage.setItem(SIDEBAR_COLLAPSED_STORAGE_KEY, '0');
     }
-    set({ sidebarTab: tab });
+    set({ sidebarTab: tab, sidebarCollapsed: false });
+  },
+  setSidebarCollapsed: (collapsed) => {
+    if (typeof window !== 'undefined') {
+      localStorage.setItem(SIDEBAR_COLLAPSED_STORAGE_KEY, collapsed ? '1' : '0');
+    }
+    set({ sidebarCollapsed: collapsed });
+  },
+  selectRailTab: (clickedTab) => {
+    const { sidebarTab, sidebarCollapsed } = get();
+    const next = resolveRailTabSelection(sidebarTab, sidebarCollapsed, clickedTab);
+    if (typeof window !== 'undefined') {
+      localStorage.setItem('api_lab_sidebar_tab', next.tab);
+      localStorage.setItem(SIDEBAR_COLLAPSED_STORAGE_KEY, next.collapsed ? '1' : '0');
+    }
+    set({ sidebarTab: next.tab, sidebarCollapsed: next.collapsed });
   },
 
   activeEnvironmentId: typeof window !== 'undefined' ? localStorage.getItem('api_lab_active_environment_id') : null,

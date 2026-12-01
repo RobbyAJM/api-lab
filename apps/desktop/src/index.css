@@ -236,8 +236,15 @@ input, textarea, select {
   .overlay-popover-enter-bottom,
   .overlay-popover-enter-top,
   .overlay-tooltip-enter-bottom,
-  .overlay-tooltip-enter-top {
+  .overlay-tooltip-enter-top,
+  .workflow-node-enter,
+  .workflow-toolbar-enter,
+  .workflow-drawer-enter {
     animation: overlayFadeIn var(--motion-duration-reduced) ease-out;
+  }
+
+  .api-lab-workflow-flow.is-auto-layouting .react-flow__node {
+    transition: none;
   }
 
   .workflow-edge-dotted,
@@ -247,7 +254,7 @@ input, textarea, select {
   }
 }
 
-/* Workflow Canvas Live Dotted Edge Animation & Theme Variables */
+/* Workflow Canvas Smooth Motion & Port Styling */
 @keyframes workflowEdgeDashFlow {
   from {
     stroke-dashoffset: 20;
@@ -255,6 +262,55 @@ input, textarea, select {
   to {
     stroke-dashoffset: 0;
   }
+}
+
+@keyframes workflowNodeEnter {
+  from {
+    opacity: 0;
+    transform: scale(0.965);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes workflowToolbarEnter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 4px, 0) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes workflowDrawerEnter {
+  from {
+    opacity: 0;
+    transform: translate3d(12px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.workflow-node-enter {
+  animation: workflowNodeEnter 160ms var(--motion-ease-out);
+}
+
+.workflow-toolbar-enter {
+  animation: workflowToolbarEnter 110ms var(--motion-ease-out);
+}
+
+.workflow-drawer-enter {
+  animation: workflowDrawerEnter 140ms var(--motion-ease-out);
+}
+
+.workflow-edge-solid {
+  stroke-linecap: round;
 }
 
 .workflow-edge-dotted {
@@ -282,10 +338,10 @@ input, textarea, select {
 
 .api-lab-workflow-flow.react-flow {
   --xy-background-color: rgb(var(--color-zinc-950));
-  --xy-edge-stroke-default: rgb(var(--color-zinc-600));
+  --xy-edge-stroke-default: rgb(var(--color-zinc-500));
   --xy-edge-stroke-selected-default: rgb(var(--color-primary));
   --xy-connectionline-stroke-default: rgb(var(--color-primary));
-  --xy-handle-background-color: rgb(var(--color-zinc-800));
+  --xy-handle-background-color: rgb(var(--color-zinc-850));
   --xy-handle-border-color: rgb(var(--color-zinc-500));
   --xy-minimap-background-color: rgb(var(--color-zinc-900));
   --xy-minimap-mask-background-color: rgb(var(--color-zinc-950) / 0.72);
@@ -297,16 +353,54 @@ input, textarea, select {
   display: none;
 }
 
+/* Smooth glide ONLY during discrete auto-layout (never during live pointer drag) */
+.api-lab-workflow-flow.is-auto-layouting .react-flow__node {
+  transition: transform 240ms var(--motion-ease-out);
+}
+
+/* Tactile elevation while actively dragging a node */
+.api-lab-workflow-flow .react-flow__node.dragging .workflow-node-card {
+  box-shadow: 0 14px 32px rgb(var(--color-zinc-950) / 0.65);
+  border-color: rgb(var(--color-primary) / 0.8);
+}
+
 .api-lab-workflow-flow .react-flow__handle {
   width: 9px;
   height: 9px;
   border-width: 1.5px;
-  transition: transform 0.12s ease, background-color 0.12s ease, border-color 0.12s ease;
+  border-color: rgb(var(--color-zinc-500));
+  background-color: rgb(var(--color-zinc-850));
+  transition: transform 120ms var(--motion-ease-out), background-color 120ms ease, border-color 120ms ease;
 }
 
 .api-lab-workflow-flow .react-flow__handle:hover {
-  transform: scale(1.25);
+  transform: scale(1.28);
   border-color: rgb(var(--color-primary));
   background-color: rgb(var(--color-primary));
+}
+
+.api-lab-workflow-flow .workflow-port-handle-success {
+  border-color: oklch(72% 0.17 155);
+}
+
+.api-lab-workflow-flow .workflow-port-handle-danger {
+  border-color: oklch(65% 0.20 25);
+}
+
+.api-lab-workflow-flow .workflow-port-handle-asset {
+  border-color: rgb(var(--color-secondary));
+}
+
+/* Illuminate valid target ports while dragging a wire */
+.api-lab-workflow-flow.is-connecting .react-flow__handle.connectingto,
+.api-lab-workflow-flow.is-connecting .react-flow__handle.valid {
+  border-color: rgb(var(--color-primary));
+  background-color: rgb(var(--color-primary) / 0.28);
+  transform: scale(1.2);
+}
+
+.api-lab-workflow-flow .react-flow__resize-control.handle {
+  border: none;
+  background: transparent;
 }
 

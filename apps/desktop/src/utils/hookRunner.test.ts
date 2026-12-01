@@ -267,3 +267,43 @@ test('HTTP After Hook: supports below, above, and type assertions', async () => 
   assert.equal(result.tests[1].passed, true);
   assert.equal(result.tests[2].passed, true);
 });
+
+test('Before & After Hooks separate pm.environment.set (environmentUpdates) from pm.variables.set (localUpdates)', async () => {
+  const req: HttpRequestContext = {
+    url: 'https://api.example.com/orders',
+    method: 'POST',
+    headers: {},
+  };
+
+  const preScript = `
+    pm.environment.set('IDEMPOTENCY_KEY', 'idem-new-999');
+    pm.variables.set('LOCAL_TRACE', 'trace-local-1');
+    variables['DIRECT_LOCAL'] = 'direct-val';
+    // Both scopes are immediately readable within the same script
+    pm.request.headers['X-Check-Env'] = pm.variables.get('IDEMPOTENCY_KEY');
+    pm.request.headers['X-Check-Local'] = pm.environment.get('LOCAL_TRACE');
+  `;
+
+  const preRes = await runBeforeHook(preScript, req, { IDEMPOTENCY_KEY: 'idem-old-000' });
+  assert.equal(preRes.error, undefined);
+  assert.deepEqual(preRes.environmentUpdates, { IDEMPOTENCY_KEY: 'idem-new-999' });
+  assert.deepEqual(preRes.localUpdates, {
+    LOCAL_TRACE: 'trace-local-1',
+    DIRECT_LOCAL: 'direct-val',
+  });
+  assert.equal(preRes.request.headers['X-Check-Env'], 'idem-new-999');
+  assert.equal(preRes.request.headers['X-Check-Local'], 'trace-local-1');
+
+  const postRes = await runAfterHook(
+    `
+      pm.environment.set('PERSIST_TOKEN', 'tok-env');
+      pm.variables.set('TEMP_TOKEN', 'tok-local');
+    `,
+    req,
+    { status_code: 200, headers: {}, body: '{}' },
+    {}
+  );
+  assert.equal(postRes.error, undefined);
+  assert.deepEqual(postRes.environmentUpdates, { PERSIST_TOKEN: 'tok-env' });
+  assert.deepEqual(postRes.localUpdates, { TEMP_TOKEN: 'tok-local' });
+});

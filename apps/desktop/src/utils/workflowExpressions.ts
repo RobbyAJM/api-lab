@@ -14,6 +14,18 @@ export interface WorkflowNodeOutput {
   body_text?: string;
   fix_message?: FixMessageEvent;
   error?: string;
+  /** Structured test results emitted by Evaluate / Post-script / Assert steps */
+  tests?: Array<{
+    id: string;
+    name: string;
+    passed: boolean;
+    error?: string;
+    actual?: any;
+  }>;
+  /** Arbitrary computed return value from Evaluate node */
+  result?: any;
+  /** Semantic source port that produced this output payload (e.g. 'tests', 'result', 'evals', 'success') */
+  source_port?: string;
 }
 
 export interface WorkflowExpressionContext {
@@ -178,17 +190,23 @@ function resolveFromNodeOutput(output: WorkflowNodeOutput | undefined, fieldPath
   if (p === 'body.json') {
     return parseJsonSafe(output.body ?? output.body_text);
   }
-  if (p.startsWith('body.json.')) {
+  if (p.startsWith('body.json.') || p.startsWith('body.json[')) {
     const parsed = parseJsonSafe(output.body ?? output.body_text);
-    return getPathValue(parsed, p.slice('body.json.'.length));
+    const rest = p.startsWith('body.json.')
+      ? p.slice('body.json.'.length)
+      : p.slice('body.json'.length);
+    return getPathValue(parsed, rest);
   }
 
   if (p === 'body') {
     return output.body ?? output.body_text;
   }
-  if (p.startsWith('body.')) {
+  if (p.startsWith('body.') || p.startsWith('body[')) {
     const parsed = parseJsonSafe(output.body ?? output.body_text);
-    return getPathValue(parsed, p.slice('body.'.length));
+    const rest = p.startsWith('body.')
+      ? p.slice('body.'.length)
+      : p.slice('body'.length);
+    return getPathValue(parsed, rest);
   }
 
   // Fallback: direct path lookup against JSON body

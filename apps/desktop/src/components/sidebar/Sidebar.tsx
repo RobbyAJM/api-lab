@@ -30,11 +30,15 @@ import {
   ChevronsDownUp,
   RefreshCw,
   Search,
-  Layers,
-  GitBranch,
 } from 'lucide-react';
 import { WorkflowSidebarPanel } from './WorkflowSidebarPanel';
-import { useWorkflowRunStore } from '../../store/useWorkflowRunStore';
+import {
+  computeSidebarWidth,
+  LEFT_RAIL_WIDTH,
+  SIDEBAR_DEFAULT_WIDTH,
+  SIDEBAR_MAX_WIDTH,
+  SIDEBAR_MIN_WIDTH,
+} from '../../utils/sidebarLayout';
 import { GenerateGrpcModal } from './GenerateGrpcModal';
 import { GenerateSwaggerModal } from './GenerateSwaggerModal';
 import { Select } from '../common/Select';
@@ -111,14 +115,9 @@ export const Sidebar: React.FC = () => {
     activeWorkspaceId,
     activeEnvironmentId,
     setActiveEnvironmentId,
-    setAppSettingsOpen,
-    setAppSettingsTab,
     sidebarTab,
-    setSidebarTab,
+    sidebarCollapsed,
   } = useAppStore();
-  const hasRunningWorkflow = useWorkflowRunStore((s) =>
-    Object.values(s.runs).some((r) => r.isRunning)
-  );
 
   const [searchQuery, setSearchQuery] = useState('');
   const [collapseSignal, setCollapseSignal] = useState(0);
@@ -133,23 +132,26 @@ export const Sidebar: React.FC = () => {
     scrollTimeoutRef.current = setTimeout(() => setIsScrolling(false), 800);
   };
 
-  // Resizable sidebar state (New Feature 2)
+  // Resizable sidebar state (compensated for far-left activity rail)
   const [sidebarWidth, setSidebarWidth] = useState<number>(() => {
     const saved = localStorage.getItem('api_lab_sidebar_width');
-    return saved ? Math.max(180, Math.min(500, Number(saved))) : 256;
+    return saved
+      ? Math.max(SIDEBAR_MIN_WIDTH, Math.min(SIDEBAR_MAX_WIDTH, Number(saved)))
+      : SIDEBAR_DEFAULT_WIDTH;
   });
+  const asideRef = useRef<HTMLElement>(null);
   const isResizingRef = useRef(false);
 
   const startResizing = useCallback((e: React.MouseEvent) => {
     e.preventDefault();
     isResizingRef.current = true;
+    const asideLeft = asideRef.current?.getBoundingClientRect().left ?? LEFT_RAIL_WIDTH;
     document.body.style.cursor = 'col-resize';
     document.body.style.userSelect = 'none';
 
     const onMouseMove = (moveEvent: MouseEvent) => {
       if (!isResizingRef.current) return;
-      const next = Math.max(180, Math.min(500, moveEvent.clientX));
-      setSidebarWidth(next);
+      setSidebarWidth(computeSidebarWidth(moveEvent.clientX, asideLeft));
     };
 
     const onMouseUp = () => {
@@ -253,65 +255,30 @@ export const Sidebar: React.FC = () => {
     createCollectionMutation.mutate(validation.name);
   };
 
+  if (sidebarCollapsed) {
+    return null;
+  }
+
   return (
     <aside
+      ref={asideRef}
       style={{ width: `${sidebarWidth}px` }}
       className="relative bg-zinc-950 border-r border-zinc-800/60 flex flex-col h-full select-none text-zinc-300 flex-shrink-0"
     >
-      {/* Brand Header */}
+      {/* Brand & Active Section Header */}
       <div className="h-9 px-3 border-b border-zinc-800/80 flex items-center justify-between bg-zinc-950 flex-shrink-0">
-        <div className="flex items-center gap-2">
-          <img src={appLogo} alt="API Lab" className="w-5 h-5 rounded object-contain" />
-          <span className="font-semibold text-xs text-zinc-100 tracking-tight">API Lab</span>
+        <div className="flex items-center gap-2 min-w-0">
+          <img src={appLogo} alt="API Lab" className="w-5 h-5 rounded object-contain flex-shrink-0" />
+          <span className="font-semibold text-xs text-zinc-100 tracking-tight truncate">
+            {sidebarTab === 'workflows' ? 'Workflows' : 'Collections'}
+          </span>
         </div>
         <span
-          className="text-[10px] font-mono text-zinc-500 font-medium tabular-nums"
+          className="text-[10px] font-mono text-zinc-500 font-medium tabular-nums flex-shrink-0"
           title={formatVersionTooltip(clientVersion, serverVersionInfo?.version)}
         >
           {formatVersionLabel(clientVersion)}
         </span>
-      </div>
-
-      {/* Sidebar Tab Strip (Collections | Workflows) */}
-      <div
-        role="tablist"
-        aria-label="Sidebar sections"
-        className="grid grid-cols-2 h-8 border-b border-zinc-800/80 bg-zinc-950 flex-shrink-0 select-none"
-      >
-        <button
-          type="button"
-          role="tab"
-          aria-selected={sidebarTab === 'collections'}
-          onClick={() => setSidebarTab('collections')}
-          className={`flex items-center justify-center gap-1.5 text-[11px] font-medium transition-colors border-r border-zinc-800/60 border-b-2 ${
-            sidebarTab === 'collections'
-              ? 'border-b-primary bg-zinc-900/60 text-zinc-100'
-              : 'border-b-transparent text-zinc-400 hover:text-zinc-200 hover:bg-zinc-900/30'
-          }`}
-        >
-          <Layers size={12} className={sidebarTab === 'collections' ? 'text-primary' : 'text-zinc-500'} />
-          <span className="truncate">Collections</span>
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={sidebarTab === 'workflows'}
-          onClick={() => setSidebarTab('workflows')}
-          className={`flex items-center justify-center gap-1.5 text-[11px] font-medium transition-colors border-b-2 ${
-            sidebarTab === 'workflows'
-              ? 'border-b-primary bg-zinc-900/60 text-zinc-100'
-              : 'border-b-transparent text-zinc-400 hover:text-zinc-200 hover:bg-zinc-900/30'
-          }`}
-        >
-          <GitBranch size={12} className={sidebarTab === 'workflows' ? 'text-primary' : 'text-zinc-500'} />
-          <span className="truncate">Workflows</span>
-          {hasRunningWorkflow && (
-            <span
-              className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse flex-shrink-0"
-              title="Workflow running"
-            />
-          )}
-        </button>
       </div>
 
       {sidebarTab === 'workflows' ? (
@@ -469,9 +436,9 @@ export const Sidebar: React.FC = () => {
       )}
 
       {/* Footer / User Profile */}
-      <div className="p-2 border-t border-zinc-800/60 flex items-center justify-between text-xs bg-zinc-950 flex-shrink-0">
+      <div className="p-2 border-t border-zinc-800/60 flex items-center text-xs bg-zinc-950 flex-shrink-0">
         {!user ? (
-          <div className="flex items-center gap-2 min-w-0" aria-busy="true" aria-label="Loading user profile">
+          <div className="flex items-center gap-2 min-w-0 flex-1" aria-busy="true" aria-label="Loading user profile">
             <Skeleton className="w-6 h-6 rounded-full flex-shrink-0" />
             <div className="space-y-1">
               <Skeleton className="w-16 h-3 rounded-sm" />
@@ -479,7 +446,7 @@ export const Sidebar: React.FC = () => {
             </div>
           </div>
         ) : (
-          <div className="flex items-center gap-2 min-w-0">
+          <div className="flex items-center gap-2 min-w-0 flex-1">
             <Avatar avatar={user.avatar} name={user.name} size={24} />
             <div className="truncate min-w-0">
               <div className="font-medium text-zinc-200 text-xs truncate leading-tight">{user.name}</div>
@@ -487,18 +454,6 @@ export const Sidebar: React.FC = () => {
             </div>
           </div>
         )}
-
-        <button
-          type="button"
-          onClick={() => {
-            setAppSettingsTab('profile');
-            setAppSettingsOpen(true);
-          }}
-          className="p-1 text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/80 rounded transition flex-shrink-0"
-          title="App settings"
-        >
-          <Settings size={14} />
-        </button>
       </div>
 
       {/* Horizontal Resizable Splitter Handle (Task 12) */}
@@ -1549,6 +1504,14 @@ const EndpointItem: React.FC<{ endpoint: Endpoint }> = ({ endpoint }) => {
       className="relative group"
     >
       <div
+        draggable
+        onDragStart={(e) => {
+          e.dataTransfer.setData(
+            'application/api-lab-endpoint',
+            JSON.stringify({ id: endpoint.id, name: endpoint.name, protocol: endpoint.protocol })
+          );
+          e.dataTransfer.effectAllowed = 'copy';
+        }}
         onClick={() => {
           setActiveEndpoint(endpoint);
           localStorage.setItem('api_lab_active_endpoint_id', endpoint.id);

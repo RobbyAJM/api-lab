@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   BaseEdge,
   EdgeLabelRenderer,
@@ -31,6 +31,7 @@ const WorkflowAnimatedEdgeInner: React.FC<EdgeProps> = ({
   selected,
   data,
 }) => {
+  const [hovered, setHovered] = useState(false);
   const edgeData = (data || {}) as WorkflowAnimatedEdgeData;
   const [edgePath, labelX, labelY] = getBezierPath({
     sourceX,
@@ -39,7 +40,7 @@ const WorkflowAnimatedEdgeInner: React.FC<EdgeProps> = ({
     targetY,
     sourcePosition,
     targetPosition,
-    curvature: 0.32,
+    curvature: 0.36,
   });
 
   const animateEnabled = edgeData.animateEdges !== false;
@@ -47,18 +48,14 @@ const WorkflowAnimatedEdgeInner: React.FC<EdgeProps> = ({
     Boolean(edgeData.lastPulseAt) && Date.now() - (edgeData.lastPulseAt || 0) < 2500;
   const isListening = Boolean(edgeData.isSourceListening);
 
-  // Semantic stroke color by port handle and live execution tone
+  // Sleek neutral wire at rest (matching reference canvas), illuminating semantically on pulse/selection/hover
   let strokeColor = 'rgb(var(--color-zinc-500))';
   if (sourceHandleId === 'file') {
-    strokeColor = 'rgb(var(--color-secondary))';
+    strokeColor = 'rgb(var(--color-secondary) / 0.85)';
   } else if (sourceHandleId === 'failure' || sourceHandleId === 'fail' || sourceHandleId === 'on_error') {
-    strokeColor = '#f87171';
-  } else if (sourceHandleId === 'pass' || sourceHandleId === 'true' || sourceHandleId === 'on_logon') {
-    strokeColor = '#34d399';
+    strokeColor = 'rgba(248, 113, 113, 0.78)';
   } else if (sourceHandleId === 'on_message') {
-    strokeColor = '#38bdf8';
-  } else if (animateEnabled) {
-    strokeColor = 'rgb(var(--color-primary) / 0.72)';
+    strokeColor = 'rgba(56, 189, 248, 0.82)';
   }
 
   if (edgeData.pulseTone === 'fail') {
@@ -69,46 +66,33 @@ const WorkflowAnimatedEdgeInner: React.FC<EdgeProps> = ({
     strokeColor = '#38bdf8';
   } else if (edgeData.pulseTone === 'active' || selected) {
     strokeColor = 'rgb(var(--color-primary))';
+  } else if (hovered) {
+    strokeColor = 'rgb(var(--color-zinc-300))';
   }
 
-  const animClass = !animateEnabled
-    ? 'workflow-edge-dotted-static'
-    : isRecentlyPulsed
-    ? 'workflow-edge-active'
-    : isListening || edgeData.isWorkflowRunning
-    ? 'workflow-edge-listening'
-    : 'workflow-edge-dotted';
+  const animClass =
+    animateEnabled && isRecentlyPulsed
+      ? 'workflow-edge-active'
+      : animateEnabled && (isListening || edgeData.isWorkflowRunning)
+      ? 'workflow-edge-listening'
+      : 'workflow-edge-solid';
 
-  const defaultHandleBadge =
-    sourceHandleId === 'on_message'
-      ? 'MSG'
-      : sourceHandleId === 'on_logon'
-      ? 'LOGON'
-      : sourceHandleId === 'failure' || sourceHandleId === 'fail' || sourceHandleId === 'on_error'
-      ? 'FAIL'
-      : sourceHandleId === 'pass'
-      ? 'PASS'
-      : sourceHandleId === 'true'
-      ? 'TRUE'
-      : sourceHandleId === 'false'
-      ? 'FALSE'
-      : sourceHandleId === 'file'
-      ? 'FILE'
-      : '';
-
-  const chipText = edgeData.edgeLabel || defaultHandleBadge;
   const countSuffix =
-    edgeData.pulseCount && edgeData.pulseCount > 0 ? ` · ${edgeData.pulseCount}×` : '';
+    edgeData.pulseCount && edgeData.pulseCount > 1 ? `${edgeData.pulseCount}×` : '';
+  const chipText = edgeData.edgeLabel || '';
 
   return (
-    <>
-      {/* Subtle solid under-path on selection for crisp contrast */}
+    <g
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
+    >
+      {/* Subtle under-path halo on selection */}
       {selected && (
         <path
           d={edgePath}
           fill="none"
           stroke={strokeColor}
-          strokeOpacity={0.22}
+          strokeOpacity={0.2}
           strokeWidth={5}
         />
       )}
@@ -117,10 +101,11 @@ const WorkflowAnimatedEdgeInner: React.FC<EdgeProps> = ({
         id={id}
         path={edgePath}
         className={animClass}
-        interactionWidth={18}
+        interactionWidth={20}
         style={{
           stroke: strokeColor,
-          strokeWidth: selected || isRecentlyPulsed ? 2.2 : 1.75,
+          strokeWidth: selected || isRecentlyPulsed || hovered ? 2.2 : 1.65,
+          transition: 'stroke 140ms ease, stroke-width 140ms ease',
         }}
       />
 
@@ -132,7 +117,7 @@ const WorkflowAnimatedEdgeInner: React.FC<EdgeProps> = ({
           fill={strokeColor}
         >
           <animateMotion
-            dur={isRecentlyPulsed ? '0.65s' : '1.8s'}
+            dur={isRecentlyPulsed ? '0.6s' : '1.6s'}
             repeatCount={isListening ? 'indefinite' : '1'}
             path={edgePath}
           />
@@ -162,6 +147,7 @@ const WorkflowAnimatedEdgeInner: React.FC<EdgeProps> = ({
                 }`}
               >
                 {chipText}
+                {chipText && countSuffix ? ' · ' : ''}
                 {countSuffix}
               </span>
             )}
@@ -172,8 +158,9 @@ const WorkflowAnimatedEdgeInner: React.FC<EdgeProps> = ({
                   e.stopPropagation();
                   edgeData.onDeleteEdge?.(id);
                 }}
-                className="p-0.5 rounded bg-zinc-900 border border-zinc-700 text-zinc-400 hover:text-red-400 hover:border-red-700/70 transition"
+                className="p-0.5 rounded bg-zinc-900 border border-zinc-700 text-zinc-400 hover:text-red-400 hover:border-red-700/70 transition-colors"
                 title="Delete connection"
+                aria-label="Delete connection"
               >
                 <X size={10} />
               </button>
@@ -181,7 +168,7 @@ const WorkflowAnimatedEdgeInner: React.FC<EdgeProps> = ({
           </div>
         </EdgeLabelRenderer>
       )}
-    </>
+    </g>
   );
 };
 

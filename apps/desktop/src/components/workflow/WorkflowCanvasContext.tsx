@@ -1,0 +1,66 @@
+import React, { createContext, useContext } from 'react';
+import type {
+  WorkflowNodeData,
+  WorkflowNodeType,
+  WorkflowRunMode,
+  WorkspaceEndpointSummary,
+} from '@api-lab/api-types';
+
+export type WorkflowInspectorTab = 'config' | 'inputs' | 'scripts' | 'assert' | 'output';
+
+export interface ActiveConnectionDrag {
+  nodeId: string;
+  handleId: string | null;
+  handleType: 'source' | 'target';
+}
+
+export interface WorkflowCanvasContextValue {
+  activeEnvironmentName: string | null;
+  workspaceEndpoints: WorkspaceEndpointSummary[];
+  canvasLocked: boolean;
+  connectingFrom: ActiveConnectionDrag | null;
+  canDeleteNode: (nodeId: string, nodeType: WorkflowNodeType) => boolean;
+  onDuplicateNode: (nodeId: string) => void;
+  onDeleteNode: (nodeId: string) => void;
+  onUpdateNodeData: (nodeId: string, patch: Partial<WorkflowNodeData>) => void;
+  onOpenNodeSettings: (nodeId: string, tab?: WorkflowInspectorTab) => void;
+  onOpenEndpointTab: (endpointId: string) => void;
+  onNodeResizeStart: () => void;
+  onNodeResize: (nodeId: string, width: number, height: number) => void;
+  onNodeResizeEnd: (nodeId: string, width: number, height: number) => void;
+  onNodeResetSize: (nodeId: string) => void;
+  onChangeRunMode: (mode: WorkflowRunMode) => void;
+}
+
+const noop = () => {};
+
+const defaultContext: WorkflowCanvasContextValue = {
+  activeEnvironmentName: null,
+  workspaceEndpoints: [],
+  canvasLocked: false,
+  connectingFrom: null,
+  canDeleteNode: () => true,
+  onDuplicateNode: noop,
+  onDeleteNode: noop,
+  onUpdateNodeData: noop,
+  onOpenNodeSettings: noop,
+  onOpenEndpointTab: noop,
+  onNodeResizeStart: noop,
+  onNodeResize: noop,
+  onNodeResizeEnd: noop,
+  onNodeResetSize: noop,
+  onChangeRunMode: noop,
+};
+
+export const WorkflowCanvasContext = createContext<WorkflowCanvasContextValue>(defaultContext);
+
+export const WorkflowCanvasProvider: React.FC<{
+  value: WorkflowCanvasContextValue;
+  children: React.ReactNode;
+}> = ({ value, children }) => (
+  <WorkflowCanvasContext.Provider value={value}>{children}</WorkflowCanvasContext.Provider>
+);
+
+export function useWorkflowCanvasActions(): WorkflowCanvasContextValue {
+  return useContext(WorkflowCanvasContext);
+}

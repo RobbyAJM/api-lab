@@ -6,9 +6,12 @@ import {
   ReactFlow,
   ReactFlowProvider,
   useReactFlow,
+  useViewport,
   type Connection,
   type Edge,
   type Node,
+  type OnConnectEnd,
+  type OnConnectStart,
   type OnEdgesChange,
   type OnNodesChange,
 } from '@xyflow/react';
@@ -17,11 +20,13 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type {
   Collection,
   CollectionFolder,
+  Environment,
   VariableResponse,
   Workflow,
   WorkflowDefinition,
   WorkflowEdge,
   WorkflowFileMeta,
+  WorkflowNode,
   WorkflowNodeData,
   WorkflowNodeType,
   WorkflowRun,
@@ -30,16 +35,26 @@ import type {
 } from '@api-lab/api-types';
 import {
   AlertTriangle,
+  ChevronUp,
+  Download,
+  GitFork,
+  History,
   LayoutGrid,
   Lock,
   Maximize2,
   Minus,
+  MoreHorizontal,
+  PanelRight,
   Paperclip,
   Play,
   Plus,
   Radio,
+  Redo2,
   Save,
+  Settings,
   Square,
+  Type,
+  Undo2,
   Unlock,
 } from 'lucide-react';
 import { apiRequest } from '../../api/client';
@@ -49,12 +64,15 @@ import {
   useWorkflowRunStore,
 } from '../../store/useWorkflowRunStore';
 import { createNativeWorkflowAdapter } from '../../utils/workflowNativeAdapter';
+import { syncEnvironmentVariables } from '../../utils/envSync';
 import {
   applyWorkflowEdgeChanges,
   applyWorkflowNodeChanges,
+  applyWorkflowNodeResize,
   areStringSetsEqual,
   createWorkflowDraftSyncController,
   detectNodeDragStateChange,
+  filterProtectedNodeRemovals,
   getPrimarySelectedNodeId,
   hasSelectionChanges,
   hasWorkflowEdgeDataChanges,
@@ -76,20 +94,57 @@ import {
   createNodeForEndpoint,
   createUtilityNode,
   createWorkflowId,
+  duplicateWorkflowNode,
   findMissingEndpointNodeIds,
+  isWorkflowEmpty,
   normalizeWorkflowDefinitionForDirtyCheck,
   validateWorkflowConnection,
+  type UtilityWorkflowNodeType,
 } from '../../utils/workflowSchema';
+import {
+  canRedoWorkflowHistory,
+  canUndoWorkflowHistory,
+  createWorkflowHistory,
+  pushWorkflowHistory,
+  redoWorkflowHistory,
+  resetWorkflowHistory,
+  undoWorkflowHistory,
+  type WorkflowHistoryState,
+} from '../../utils/workflowHistory';
+import {
+  buildApiExampleWorkflow,
+  buildCollectionWorkflow,
+  getDefaultSourceHandleForNode,
+  getDefaultTargetHandleForNode,
+} from '../../utils/workflowTemplates';
 import { autoLayoutWorkflowNodes } from '../../utils/workflowLayout';
+import {
+  resolveConsoleFailureAutoOpen,
+  type WorkflowConsoleTab,
+} from '../../utils/workflowConsole';
+import { FloatingPortal } from '../common/FloatingPortal';
+import {
+  WorkflowCanvasProvider,
+  type ActiveConnectionDrag,
+  type WorkflowCanvasContextValue,
+  type WorkflowInspectorTab,
+} from './WorkflowCanvasContext';
 import { WorkflowNodeCard, type WorkflowCanvasNodeData } from './WorkflowNodeCard';
 import { WorkflowAnimatedEdge } from './WorkflowAnimatedEdge';
+import {
+  buildEmptyQuickStartProjection,
+  QuickStartPillNode,
+  type QuickStartActionKind,
+} from './WorkflowEmptyQuickStart';
 import { WorkflowNodePickerModal } from './WorkflowNodePickerModal';
+import { WorkflowCollectionImportModal } from './WorkflowCollectionImportModal';
 import { WorkflowFilesDrawer } from './WorkflowFilesDrawer';
 import { WorkflowInspectorPanel } from './WorkflowInspectorPanel';
 import { WorkflowExecutionConsole } from './WorkflowExecutionConsole';
 
 const NODE_TYPES = {
   workflowNode: WorkflowNodeCard,
+  quickStartAction: QuickStartPillNode,
 };
 
 const EDGE_TYPES = {
@@ -98,29 +153,32 @@ const EDGE_TYPES = {
 
 const EMPTY_ENDPOINTS: WorkspaceEndpointSummary[] = [];
 const EMPTY_COLLECTIONS: Collection[] = [];
+const EMPTY_ENVIRONMENTS: Environment[] = [];
 const EMPTY_ENV_VARS: VariableResponse[] = [];
 const EMPTY_FILES: WorkflowFileMeta[] = [];
 const EMPTY_RUNS: WorkflowRun[] = [];
 const EMPTY_ID_SET: ReadonlySet<string> = new Set();
-const FIT_VIEW_OPTIONS = { padding: 0.24 };
+const FIT_VIEW_OPTIONS = { padding: 0.26, maxZoom: 1.05 };
 const PRO_OPTIONS = { hideAttribution: true };
 const DELETE_KEY_CODE = ['Backspace', 'Delete'];
+
 const MINIMAP_STYLE: React.CSSProperties = {
-  width: 156,
-  height: 98,
+  width: 152,
+  height: 92,
   borderRadius: 5,
   border: '1px solid rgb(var(--color-zinc-800))',
-  bottom: 36,
+  bottom: 12,
   right: 12,
 };
 
 function minimapNodeColor(node: Node): string {
+  if (node.type === 'quickStartAction') return '#3f3f46';
   const data = node.data as WorkflowCanvasNodeData | undefined;
   switch (data?.nodeType) {
     case 'start':
-      return '#f59e0b';
+      return '#f97316';
     case 'http_request':
-      return '#22c55e';
+      return '#f59e0b';
     case 'grpc_unary':
       return '#fbbf24';
     case 'grpc_stream':
@@ -128,77 +186,89 @@ function minimapNodeColor(node: Node): string {
     case 'fix_session':
     case 'fix_send':
       return '#60a5fa';
-    case 'assert':
-      return '#34d399';
-    case 'condition':
+    case 'evaluate':
       return '#a855f7';
+    case 'display':
+      return '#34d399';
+    case 'assert':
+      return '#22c55e';
+    case 'condition':
+      return '#c084fc';
     case 'file_asset':
-      return '#f97316';
+      return '#fb923c';
+    case 'note':
+      return '#71717a';
     default:
       return '#9ca3af';
   }
 }
 
-const WorkflowCanvasControls: React.FC<{
-  locked: boolean;
-  onToggleLock: () => void;
-  onAutoLayout: () => void;
-}> = ({ locked, onToggleLock, onAutoLayout }) => {
-  const { zoomIn, zoomOut, fitView } = useReactFlow();
+function isEditableKeyboardTarget(target: EventTarget | null): boolean {
+  const el = target as HTMLElement | null;
+  if (!el) return false;
+  return (
+    el.tagName === 'INPUT' ||
+    el.tagName === 'TEXTAREA' ||
+    el.tagName === 'SELECT' ||
+    el.isContentEditable
+  );
+}
+
+const MinimapZoomOverlay: React.FC<{ locked: boolean; onToggleLock: () => void }> = ({
+  locked,
+  onToggleLock,
+}) => {
+  const { zoomIn, zoomOut } = useReactFlow();
+  const { zoom } = useViewport();
 
   return (
-    <div className="absolute bottom-3 left-3 z-10 flex flex-col bg-zinc-900/95 border border-zinc-800 rounded-[5px] divide-y divide-zinc-800 select-none">
-      <button
-        type="button"
-        onClick={() => void zoomIn({ duration: 150 })}
-        className="w-7 h-7 flex items-center justify-center text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 transition"
-        title="Zoom In"
-      >
-        <Plus size={13} />
-      </button>
+    <div className="absolute bottom-[16px] right-[16px] z-20 flex items-center gap-0.5 px-1 py-0.5 rounded-[4px] bg-zinc-950/90 border border-zinc-800/90 text-[10px] font-mono text-zinc-400 select-none">
       <button
         type="button"
         onClick={() => void zoomOut({ duration: 150 })}
-        className="w-7 h-7 flex items-center justify-center text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 transition"
+        className="w-4 h-4 flex items-center justify-center hover:text-zinc-100 rounded transition-colors"
         title="Zoom Out"
+        aria-label="Zoom Out"
       >
-        <Minus size={13} />
+        <Minus size={10} />
       </button>
+      <span className="px-1 tabular-nums text-[9px] text-zinc-400">
+        {Math.round(zoom * 100)}%
+      </span>
       <button
         type="button"
-        onClick={() => void fitView({ padding: 0.22, duration: 200 })}
-        className="w-7 h-7 flex items-center justify-center text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 transition"
-        title="Fit View"
+        onClick={() => void zoomIn({ duration: 150 })}
+        className="w-4 h-4 flex items-center justify-center hover:text-zinc-100 rounded transition-colors"
+        title="Zoom In"
+        aria-label="Zoom In"
       >
-        <Maximize2 size={12} />
+        <Plus size={10} />
       </button>
+      <div className="w-px h-3 bg-zinc-800 mx-0.5" />
       <button
         type="button"
         onClick={onToggleLock}
-        className={`w-7 h-7 flex items-center justify-center transition ${
-          locked
-            ? 'text-primary bg-zinc-850'
-            : 'text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800'
+        className={`w-4 h-4 flex items-center justify-center rounded transition-colors ${
+          locked ? 'text-primary' : 'hover:text-zinc-100'
         }`}
         title={locked ? 'Unlock Canvas' : 'Lock Canvas'}
+        aria-label={locked ? 'Unlock Canvas' : 'Lock Canvas'}
       >
-        {locked ? <Lock size={12} /> : <Unlock size={12} />}
-      </button>
-      <button
-        type="button"
-        onClick={onAutoLayout}
-        className="w-7 h-7 flex items-center justify-center text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 transition"
-        title="Auto-Layout Nodes"
-      >
-        <LayoutGrid size={12} />
+        {locked ? <Lock size={9} /> : <Unlock size={9} />}
       </button>
     </div>
   );
 };
 
+interface PendingAutoConnect {
+  sourceNodeId: string;
+  sourceHandle: string | null;
+  position: { x: number; y: number };
+}
+
 const WorkflowEditorInner: React.FC<{ workflow: Workflow }> = ({ workflow }) => {
   const queryClient = useQueryClient();
-  const { fitView, setCenter, getNodes } = useReactFlow();
+  const { fitView, setCenter, getNodes, screenToFlowPosition } = useReactFlow();
   const activeWorkspaceId = useAppStore((s) => s.activeWorkspaceId);
   const activeEnvironmentId = useAppStore((s) => s.activeEnvironmentId);
   const updateOpenWorkflow = useAppStore((s) => s.updateOpenWorkflow);
@@ -212,6 +282,8 @@ const WorkflowEditorInner: React.FC<{ workflow: Workflow }> = ({ workflow }) => 
   const startRun = useWorkflowRunStore((s) => s.startRun);
   const stopRun = useWorkflowRunStore((s) => s.stopRun);
   const clearRun = useWorkflowRunStore((s) => s.clearRun);
+  const appendLog = useWorkflowRunStore((s) => s.appendLog);
+  const markEnvironmentVarsSynced = useWorkflowRunStore((s) => s.markEnvironmentVarsSynced);
 
   const measuredRef = useRef<Map<string, NodeMeasuredSize>>(new Map());
   const nodeProjectionCacheRef = useRef<Map<string, ProjectedNodeCacheEntry>>(new Map());
@@ -219,6 +291,8 @@ const WorkflowEditorInner: React.FC<{ workflow: Workflow }> = ({ workflow }) => 
   const prevRfNodesRef = useRef<ProjectedCanvasNode[] | undefined>(undefined);
   const prevRfEdgesRef = useRef<ProjectedCanvasEdge[] | undefined>(undefined);
   const prevMissingEndpointIdsRef = useRef<ReadonlySet<string>>(EMPTY_ID_SET);
+  const connectingFromRef = useRef<ActiveConnectionDrag | null>(null);
+  const autoLayoutTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const initialDraft = useAppStore.getState().workflowDrafts[workflow.id];
   const [name, setName] = useState(workflow.name);
@@ -231,20 +305,57 @@ const WorkflowEditorInner: React.FC<{ workflow: Workflow }> = ({ workflow }) => 
   const [definition, setDefinition] = useState<WorkflowDefinition>(() =>
     normalizeWorkflowDefinition(initialDraft || workflow.definition, createDefaultWorkflowDefinition)
   );
-  // Authoritative ref updated ONLY through updateDefinition (never overwritten during render)
-  // so concrete value updates prevent React 18 mixed-lane rebase re-allocation loops.
   const definitionRef = useRef<WorkflowDefinition>(definition);
 
+  // Undo / Redo history stack
+  const [history, setHistory] = useState<WorkflowHistoryState>(() =>
+    createWorkflowHistory(definition)
+  );
+  const historyRef = useRef<WorkflowHistoryState>(history);
+  historyRef.current = history;
+
+  const commitHistorySnapshot = useCallback((snapshot: WorkflowDefinition) => {
+    const nextHist = pushWorkflowHistory(historyRef.current, snapshot);
+    if (nextHist !== historyRef.current) {
+      historyRef.current = nextHist;
+      setHistory(nextHist);
+    }
+  }, []);
+
   const updateDefinition = useCallback(
-    (updater: WorkflowDefinition | ((prev: WorkflowDefinition) => WorkflowDefinition)) => {
+    (
+      updater: WorkflowDefinition | ((prev: WorkflowDefinition) => WorkflowDefinition),
+      options?: { recordHistory?: boolean }
+    ) => {
       const prev = definitionRef.current;
       const next = typeof updater === 'function' ? updater(prev) : updater;
       if (next === prev) return;
       definitionRef.current = next;
       setDefinition(next);
+      if (options?.recordHistory) {
+        commitHistorySnapshot(next);
+      }
     },
-    []
+    [commitHistorySnapshot]
   );
+
+  const handleUndo = useCallback(() => {
+    const nextHist = undoWorkflowHistory(historyRef.current);
+    if (nextHist === historyRef.current) return;
+    historyRef.current = nextHist;
+    setHistory(nextHist);
+    definitionRef.current = nextHist.present;
+    setDefinition(nextHist.present);
+  }, []);
+
+  const handleRedo = useCallback(() => {
+    const nextHist = redoWorkflowHistory(historyRef.current);
+    if (nextHist === historyRef.current) return;
+    historyRef.current = nextHist;
+    setHistory(nextHist);
+    definitionRef.current = nextHist.present;
+    setDefinition(nextHist.present);
+  }, []);
 
   const [runMode, setRunMode] = useState<WorkflowRunMode>('test');
   const [selectedNodeIds, setSelectedNodeIds] = useState<ReadonlySet<string>>(EMPTY_ID_SET);
@@ -280,10 +391,41 @@ const WorkflowEditorInner: React.FC<{ workflow: Workflow }> = ({ workflow }) => 
     [updateSelectedNodeIds, updateSelectedEdgeIds]
   );
 
+  // Contextual drawers (collapsed by default for clean spacious canvas matching reference screenshots)
+  const [rightDrawer, setRightDrawer] = useState<'none' | 'inspector' | 'settings' | 'files'>('none');
+  const [inspectorRequestedTab, setInspectorRequestedTab] = useState<WorkflowInspectorTab>('config');
+  const [inspectorTabNonce, setInspectorTabNonce] = useState(0);
+  const [consoleExpanded, setConsoleExpanded] = useState(false);
+  const [consoleRequestedTab, setConsoleRequestedTab] = useState<WorkflowConsoleTab>('timeline');
+  const [consoleRequestedStepId, setConsoleRequestedStepId] = useState<string | null>(null);
+  const [consoleRequestNonce, setConsoleRequestNonce] = useState(0);
+  const lastAutoOpenedFailureKeyRef = useRef<string | null>(null);
+
+  // Auto-open the Execution Console to Timeline & select the failing step when a node fails
+  useEffect(() => {
+    const decision = resolveConsoleFailureAutoOpen(runtime, lastAutoOpenedFailureKeyRef.current);
+    if (decision.shouldOpen && decision.autoOpenKey) {
+      lastAutoOpenedFailureKeyRef.current = decision.autoOpenKey;
+      setConsoleRequestedTab('timeline');
+      setConsoleRequestedStepId(decision.failedStepId);
+      setConsoleRequestNonce((n) => n + 1);
+      setConsoleExpanded(true);
+    }
+  }, [runtime.runId, runtime.startedAt, runtime.mode, runtime.status, runtime.steps]);
+
   const [pickerOpen, setPickerOpen] = useState(false);
-  const [filesDrawerOpen, setFilesDrawerOpen] = useState(false);
-  const [consoleExpanded, setConsoleExpanded] = useState(true);
+  const [pendingAutoConnect, setPendingAutoConnect] = useState<PendingAutoConnect | null>(null);
+  const [collectionImportOpen, setCollectionImportOpen] = useState(false);
   const [canvasLocked, setCanvasLocked] = useState(false);
+  const [isAutoLayouting, setIsAutoLayouting] = useState(false);
+  const [isDragOverCanvas, setIsDragOverCanvas] = useState(false);
+  const [connectingFrom, setConnectingFrom] = useState<ActiveConnectionDrag | null>(null);
+
+  const [runMenuOpen, setRunMenuOpen] = useState(false);
+  const runMenuBtnRef = useRef<HTMLButtonElement>(null);
+  const [overflowMenuOpen, setOverflowMenuOpen] = useState(false);
+  const overflowBtnRef = useRef<HTMLButtonElement>(null);
+
   const [saving, setSaving] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [conflictRemote, setConflictRemote] = useState<Workflow | null>(null);
@@ -303,7 +445,6 @@ const WorkflowEditorInner: React.FC<{ workflow: Workflow }> = ({ workflow }) => 
     });
   }
 
-  // Sync draft state for dirty indicator in workbench tab bar (deferred while dragging)
   useEffect(() => {
     const controller = draftSyncRef.current;
     if (!controller) return;
@@ -320,10 +461,11 @@ const WorkflowEditorInner: React.FC<{ workflow: Workflow }> = ({ workflow }) => 
     return () => {
       window.removeEventListener('blur', handleWindowBlur);
       draftSyncRef.current?.dispose();
+      if (autoLayoutTimerRef.current) clearTimeout(autoLayoutTimerRef.current);
     };
   }, []);
 
-  // Fetch same-workspace endpoints
+  // Workspace queries
   const { data: workspaceEndpoints = EMPTY_ENDPOINTS } = useQuery<WorkspaceEndpointSummary[]>({
     queryKey: ['workspace_endpoints', activeWorkspaceId],
     queryFn: () =>
@@ -333,7 +475,6 @@ const WorkflowEditorInner: React.FC<{ workflow: Workflow }> = ({ workflow }) => 
     enabled: !!activeWorkspaceId,
   });
 
-  // Fetch workspace collections (for auth/header inheritance)
   const { data: collections = EMPTY_COLLECTIONS } = useQuery<Collection[]>({
     queryKey: ['collections', activeWorkspaceId],
     queryFn: () =>
@@ -343,7 +484,20 @@ const WorkflowEditorInner: React.FC<{ workflow: Workflow }> = ({ workflow }) => 
     enabled: !!activeWorkspaceId,
   });
 
-  // Fetch active environment variables
+  const { data: environments = EMPTY_ENVIRONMENTS } = useQuery<Environment[]>({
+    queryKey: ['environments', activeWorkspaceId],
+    queryFn: () =>
+      activeWorkspaceId
+        ? apiRequest<Environment[]>(`/workspaces/${activeWorkspaceId}/environments`)
+        : Promise.resolve(EMPTY_ENVIRONMENTS),
+    enabled: !!activeWorkspaceId,
+  });
+
+  const activeEnvironmentName = useMemo(() => {
+    if (!activeEnvironmentId) return null;
+    return environments.find((e) => e.id === activeEnvironmentId)?.name ?? null;
+  }, [environments, activeEnvironmentId]);
+
   const { data: envVars = EMPTY_ENV_VARS } = useQuery<VariableResponse[]>({
     queryKey: ['variables', activeEnvironmentId],
     queryFn: () =>
@@ -353,14 +507,12 @@ const WorkflowEditorInner: React.FC<{ workflow: Workflow }> = ({ workflow }) => 
     enabled: !!activeEnvironmentId,
   });
 
-  // Fetch workflow stored files metadata
   const { data: workflowFiles = EMPTY_FILES, refetch: refetchFiles } = useQuery<WorkflowFileMeta[]>({
     queryKey: ['workflow_files', workflow.id],
     queryFn: () => apiRequest<WorkflowFileMeta[]>(`/workflows/${workflow.id}/files`),
     initialData: workflow.files,
   });
 
-  // Fetch workflow run history
   const { data: runHistory = EMPTY_RUNS, refetch: refetchRuns } = useQuery<WorkflowRun[]>({
     queryKey: ['workflow_runs', workflow.id],
     queryFn: () => apiRequest<WorkflowRun[]>(`/workflows/${workflow.id}/runs`),
@@ -372,9 +524,16 @@ const WorkflowEditorInner: React.FC<{ workflow: Workflow }> = ({ workflow }) => 
     for (const v of definition.variables || []) {
       if (v.enabled !== false && v.key?.trim()) map[v.key.trim()] = v.value;
     }
+    for (const n of definition.nodes || []) {
+      if (n.type === 'start') {
+        for (const v of n.data.variables || []) {
+          if (v.enabled !== false && v.key?.trim()) map[v.key.trim()] = v.value;
+        }
+      }
+    }
     Object.assign(map, runtime.variables);
     return map;
-  }, [envVars, definition.variables, runtime.variables]);
+  }, [envVars, definition.variables, definition.nodes, runtime.variables]);
 
   const missingEndpointNodeIds = useMemo(() => {
     const next = findMissingEndpointNodeIds(definition, workspaceEndpoints);
@@ -398,13 +557,41 @@ const WorkflowEditorInner: React.FC<{ workflow: Workflow }> = ({ workflow }) => 
     [definition.nodes, primarySelectedNodeId]
   );
 
+  const upstreamLiveOutput = useMemo(() => {
+    if (!selectedNode) return undefined;
+    const incoming = definition.edges.find((e) => e.target === selectedNode.id);
+    if (!incoming) return undefined;
+    return runtime.nodeStates[incoming.source]?.output;
+  }, [selectedNode, definition.edges, runtime.nodeStates]);
+
+  const emptyWorkflow = useMemo(() => isWorkflowEmpty(definition), [definition]);
+
+  const showToast = useCallback((msg: string, duration = 2200) => {
+    setStatusMessage(msg);
+    setTimeout(() => {
+      setStatusMessage((curr) => (curr === msg ? null : curr));
+    }, duration);
+  }, []);
+
+  const triggerSmoothFitView = useCallback(
+    (delayMs = 45) => {
+      setTimeout(() => {
+        void fitView({ padding: 0.22, maxZoom: 1.05, duration: 240 });
+      }, delayMs);
+    },
+    [fitView]
+  );
+
   const handleDeleteEdge = useCallback(
     (edgeId: string) => {
-      updateDefinition((prev) => {
-        const nextEdges = prev.edges.filter((e) => e.id !== edgeId);
-        if (nextEdges.length === prev.edges.length) return prev;
-        return { ...prev, edges: nextEdges };
-      });
+      updateDefinition(
+        (prev) => {
+          const nextEdges = prev.edges.filter((e) => e.id !== edgeId);
+          if (nextEdges.length === prev.edges.length) return prev;
+          return { ...prev, edges: nextEdges };
+        },
+        { recordHistory: true }
+      );
       if (selectedEdgeIdsRef.current.has(edgeId)) {
         const next = new Set(selectedEdgeIdsRef.current);
         next.delete(edgeId);
@@ -414,8 +601,38 @@ const WorkflowEditorInner: React.FC<{ workflow: Workflow }> = ({ workflow }) => 
     [updateDefinition, updateSelectedEdgeIds]
   );
 
-  // Build React Flow Node[] and Edge[] projections while preserving per-item object identity
-  const rfNodes: Node[] = useMemo(() => {
+  const handleQuickStartTrigger = useCallback(
+    (kind: QuickStartActionKind) => {
+      const startNode = definitionRef.current.nodes.find((n) => n.type === 'start');
+      if (kind === 'add_blocks') {
+        if (startNode) {
+          setPendingAutoConnect({
+            sourceNodeId: startNode.id,
+            sourceHandle: 'next',
+            position: {
+              x: Math.round(startNode.position.x + (startNode.width ?? 256) + 96),
+              y: Math.round(startNode.position.y),
+            },
+          });
+        }
+        setPickerOpen(true);
+        return;
+      }
+      if (kind === 'api_example') {
+        const nextDef = buildApiExampleWorkflow(definitionRef.current, workspaceEndpoints);
+        updateDefinition(nextDef, { recordHistory: true });
+        triggerSmoothFitView(60);
+        return;
+      }
+      if (kind === 'from_collection') {
+        setCollectionImportOpen(true);
+      }
+    },
+    [workspaceEndpoints, updateDefinition, triggerSmoothFitView]
+  );
+
+  // Project domain nodes & edges with strict reference preservation + virtual empty-state pills
+  const projectedDomainNodes = useMemo(() => {
     const projected = projectWorkflowNodesToReactFlow({
       nodes: definition.nodes,
       selectedNodeIds,
@@ -431,7 +648,7 @@ const WorkflowEditorInner: React.FC<{ workflow: Workflow }> = ({ workflow }) => 
 
   const animateEdges = definition.settings?.animate_edges !== false;
 
-  const rfEdges: Edge[] = useMemo(() => {
+  const projectedDomainEdges = useMemo(() => {
     const projected = projectWorkflowEdgesToReactFlow({
       edges: definition.edges,
       selectedEdgeIds,
@@ -455,35 +672,66 @@ const WorkflowEditorInner: React.FC<{ workflow: Workflow }> = ({ workflow }) => 
     handleDeleteEdge,
   ]);
 
+  const quickStartProjection = useMemo(() => {
+    if (!emptyWorkflow || definition.nodes.length === 0) return null;
+    const startNode = definition.nodes[0];
+    return buildEmptyQuickStartProjection(startNode, handleQuickStartTrigger);
+  }, [emptyWorkflow, definition.nodes, handleQuickStartTrigger]);
+
+  const rfNodes: Node[] = useMemo(
+    () =>
+      quickStartProjection
+        ? [...projectedDomainNodes, ...quickStartProjection.nodes]
+        : projectedDomainNodes,
+    [projectedDomainNodes, quickStartProjection]
+  );
+
+  const rfEdges: Edge[] = useMemo(
+    () =>
+      quickStartProjection
+        ? [...projectedDomainEdges, ...quickStartProjection.edges]
+        : projectedDomainEdges,
+    [projectedDomainEdges, quickStartProjection]
+  );
+
   const handleDragStart = useCallback(() => {
     draftSyncRef.current?.setDragging(true);
   }, []);
 
   const handleDragStop = useCallback(() => {
     draftSyncRef.current?.setDragging(false);
-  }, []);
+    commitHistorySnapshot(definitionRef.current);
+  }, [commitHistorySnapshot]);
 
   const onNodesChange: OnNodesChange<Node> = useCallback(
     (changes) => {
-      const changeList = changes.toArray();
+      const rawList = changes
+        .toArray()
+        .filter((c) => !('id' in c && typeof c.id === 'string' && c.id.startsWith('__qs_')));
+      const changeList = filterProtectedNodeRemovals(definitionRef.current.nodes, rawList);
+      if (changeList.length === 0) return;
+
       const dragState = detectNodeDragStateChange(changeList);
       if (dragState === 'dragging') {
         draftSyncRef.current?.setDragging(true);
       }
 
-      // Record node measurements synchronously outside React state updaters
       recordNodeDimensionChanges(changeList, measuredRef.current);
 
+      const hasRemoval = changeList.some((c) => c.type === 'remove');
       if (hasWorkflowNodeDataChanges(changeList)) {
-        updateDefinition((prev) => {
-          const result = applyWorkflowNodeChanges(prev.nodes, prev.edges, changeList);
-          if (!result.changed) return prev;
-          return {
-            ...prev,
-            nodes: result.nodes,
-            edges: result.edges,
-          };
-        });
+        updateDefinition(
+          (prev) => {
+            const result = applyWorkflowNodeChanges(prev.nodes, prev.edges, changeList);
+            if (!result.changed) return prev;
+            return {
+              ...prev,
+              nodes: result.nodes,
+              edges: result.edges,
+            };
+          },
+          { recordHistory: hasRemoval }
+        );
       }
 
       if (hasSelectionChanges(changeList)) {
@@ -502,23 +750,31 @@ const WorkflowEditorInner: React.FC<{ workflow: Workflow }> = ({ workflow }) => 
 
       if (dragState === 'idle') {
         draftSyncRef.current?.setDragging(false);
+        commitHistorySnapshot(definitionRef.current);
       }
     },
-    [updateDefinition, updateSelectedNodeIds, updateSelectedEdgeIds]
+    [updateDefinition, updateSelectedNodeIds, updateSelectedEdgeIds, commitHistorySnapshot]
   );
 
   const onEdgesChange: OnEdgesChange<Edge> = useCallback(
     (changes) => {
-      const changeList = changes.toArray();
+      const changeList = changes
+        .toArray()
+        .filter((c) => !('id' in c && typeof c.id === 'string' && c.id.startsWith('__qs_')));
+      if (changeList.length === 0) return;
+
       if (hasWorkflowEdgeDataChanges(changeList)) {
-        updateDefinition((prev) => {
-          const result = applyWorkflowEdgeChanges(prev.edges, changeList);
-          if (!result.changed) return prev;
-          return {
-            ...prev,
-            edges: result.edges,
-          };
-        });
+        updateDefinition(
+          (prev) => {
+            const result = applyWorkflowEdgeChanges(prev.edges, changeList);
+            if (!result.changed) return prev;
+            return {
+              ...prev,
+              edges: result.edges,
+            };
+          },
+          { recordHistory: true }
+        );
       }
 
       if (hasSelectionChanges(changeList)) {
@@ -541,6 +797,7 @@ const WorkflowEditorInner: React.FC<{ workflow: Workflow }> = ({ workflow }) => 
   const onConnect = useCallback(
     (connection: Connection) => {
       if (!connection.source || !connection.target) return;
+      if (connection.source.startsWith('__qs_') || connection.target.startsWith('__qs_')) return;
       const currDef = definitionRef.current;
       const check = validateWorkflowConnection(currDef.nodes, currDef.edges, {
         source: connection.source,
@@ -549,8 +806,7 @@ const WorkflowEditorInner: React.FC<{ workflow: Workflow }> = ({ workflow }) => 
         targetHandle: connection.targetHandle,
       });
       if (!check.valid) {
-        setStatusMessage(check.reason || 'Invalid connection');
-        setTimeout(() => setStatusMessage(null), 2600);
+        showToast(check.reason || 'Invalid connection', 2600);
         return;
       }
       const newEdge: WorkflowEdge = {
@@ -561,12 +817,51 @@ const WorkflowEditorInner: React.FC<{ workflow: Workflow }> = ({ workflow }) => 
         targetHandle: connection.targetHandle ?? null,
         animated: true,
       };
-      updateDefinition((prev) => ({
-        ...prev,
-        edges: [...prev.edges, newEdge],
-      }));
+      updateDefinition(
+        (prev) => ({
+          ...prev,
+          edges: [...prev.edges, newEdge],
+        }),
+        { recordHistory: true }
+      );
     },
-    [updateDefinition]
+    [updateDefinition, showToast]
+  );
+
+  const onConnectStart: OnConnectStart = useCallback((_event, params) => {
+    if (!params.nodeId || params.nodeId.startsWith('__qs_')) return;
+    const dragInfo: ActiveConnectionDrag = {
+      nodeId: params.nodeId,
+      handleId: params.handleId ?? null,
+      handleType: params.handleType === 'target' ? 'target' : 'source',
+    };
+    connectingFromRef.current = dragInfo;
+    setConnectingFrom(dragInfo);
+  }, []);
+
+  const onConnectEnd: OnConnectEnd = useCallback(
+    (event) => {
+      const origin = connectingFromRef.current;
+      connectingFromRef.current = null;
+      setConnectingFrom(null);
+
+      if (!origin || origin.handleType !== 'source') return;
+      const targetEl = event.target as HTMLElement | null;
+      if (!targetEl?.classList.contains('react-flow__pane')) return;
+
+      const clientPt =
+        'changedTouches' in event && event.changedTouches.length > 0
+          ? event.changedTouches[0]
+          : (event as MouseEvent);
+      const flowPos = screenToFlowPosition({ x: clientPt.clientX, y: clientPt.clientY });
+      setPendingAutoConnect({
+        sourceNodeId: origin.nodeId,
+        sourceHandle: origin.handleId,
+        position: { x: Math.round(flowPos.x), y: Math.round(flowPos.y - 40) },
+      });
+      setPickerOpen(true);
+    },
+    [screenToFlowPosition]
   );
 
   const handlePaneClick = useCallback(() => {
@@ -578,39 +873,88 @@ const WorkflowEditorInner: React.FC<{ workflow: Workflow }> = ({ workflow }) => 
   }, []);
 
   const nextNewNodePosition = useCallback(() => {
-    const count = definitionRef.current.nodes.length;
-    const col = count % 4;
-    const row = Math.floor(count / 4);
-    return { x: 100 + col * 290, y: 120 + row * 170 };
+    const nodes = definitionRef.current.nodes;
+    if (nodes.length === 1 && nodes[0].type === 'start') {
+      return {
+        x: Math.round(nodes[0].position.x + (nodes[0].width ?? 256) + 96),
+        y: Math.round(nodes[0].position.y),
+      };
+    }
+    const maxX = nodes.reduce((acc, n) => Math.max(acc, n.position.x + (n.width ?? 280)), 80);
+    return { x: Math.round(maxX + 76), y: 180 };
   }, []);
 
-  const handleAddEndpointNode = useCallback(
-    (endpoint: WorkspaceEndpointSummary) => {
-      const node = createNodeForEndpoint(endpoint, nextNewNodePosition());
-      updateDefinition((prev) => ({
-        ...prev,
-        nodes: [...prev.nodes, node],
-      }));
+  const insertNodeWithOptionalAutoConnect = useCallback(
+    (node: WorkflowNode, explicitConnect?: PendingAutoConnect | null) => {
+      const connect = explicitConnect !== undefined ? explicitConnect : pendingAutoConnect;
+      const wasEmpty = isWorkflowEmpty(definitionRef.current);
+
+      updateDefinition(
+        (prev) => {
+          const nextNodes = [...prev.nodes, node];
+          let nextEdges = prev.edges;
+
+          const autoSourceId =
+            connect?.sourceNodeId ||
+            (wasEmpty ? prev.nodes.find((n) => n.type === 'start')?.id : undefined);
+
+          if (autoSourceId && node.type !== 'note' && node.type !== 'start' && node.type !== 'file_asset') {
+            const srcNode = prev.nodes.find((n) => n.id === autoSourceId);
+            const sourceHandle =
+              connect?.sourceHandle ?? (srcNode ? getDefaultSourceHandleForNode(srcNode) : 'next');
+            const targetHandle = getDefaultTargetHandleForNode(node);
+            const check = validateWorkflowConnection(nextNodes, nextEdges, {
+              source: autoSourceId,
+              target: node.id,
+              sourceHandle,
+              targetHandle,
+            });
+            if (check.valid) {
+              nextEdges = [
+                ...nextEdges,
+                {
+                  id: createWorkflowId('edge'),
+                  source: autoSourceId,
+                  target: node.id,
+                  sourceHandle,
+                  targetHandle,
+                  animated: true,
+                },
+              ];
+            }
+          }
+
+          return {
+            ...prev,
+            nodes: nextNodes,
+            edges: nextEdges,
+          };
+        },
+        { recordHistory: true }
+      );
+
+      setPendingAutoConnect(null);
       selectSingleNode(node.id);
     },
-    [nextNewNodePosition, updateDefinition, selectSingleNode]
+    [pendingAutoConnect, updateDefinition, selectSingleNode]
+  );
+
+  const handleAddEndpointNode = useCallback(
+    (endpoint: WorkspaceEndpointSummary, explicitPos?: { x: number; y: number }) => {
+      const pos = explicitPos || pendingAutoConnect?.position || nextNewNodePosition();
+      const node = createNodeForEndpoint(endpoint, pos);
+      insertNodeWithOptionalAutoConnect(node);
+    },
+    [pendingAutoConnect, nextNewNodePosition, insertNodeWithOptionalAutoConnect]
   );
 
   const handleAddUtilityNode = useCallback(
-    (
-      type: Extract<
-        WorkflowNodeType,
-        'start' | 'assert' | 'condition' | 'transform' | 'fix_send' | 'file_asset'
-      >
-    ) => {
-      const node = createUtilityNode(type, nextNewNodePosition());
-      updateDefinition((prev) => ({
-        ...prev,
-        nodes: [...prev.nodes, node],
-      }));
-      selectSingleNode(node.id);
+    (type: UtilityWorkflowNodeType, explicitPos?: { x: number; y: number }) => {
+      const pos = explicitPos || pendingAutoConnect?.position || nextNewNodePosition();
+      const node = createUtilityNode(type, pos);
+      insertNodeWithOptionalAutoConnect(node);
     },
-    [nextNewNodePosition, updateDefinition, selectSingleNode]
+    [pendingAutoConnect, nextNewNodePosition, insertNodeWithOptionalAutoConnect]
   );
 
   const handleAddFileAssetNode = useCallback(
@@ -624,51 +968,201 @@ const WorkflowEditorInner: React.FC<{ workflow: Workflow }> = ({ workflow }) => 
         file_content_type: file.content_type,
         file_size_bytes: file.size_bytes,
       };
-      updateDefinition((prev) => ({
-        ...prev,
-        nodes: [...prev.nodes, node],
-      }));
-      selectSingleNode(node.id);
+      insertNodeWithOptionalAutoConnect(node, null);
     },
-    [nextNewNodePosition, updateDefinition, selectSingleNode]
+    [nextNewNodePosition, insertNodeWithOptionalAutoConnect]
   );
 
   const handleUpdateNodeData = useCallback(
     (nodeId: string, patch: Partial<WorkflowNodeData>) => {
-      updateDefinition((prev) => ({
-        ...prev,
-        nodes: prev.nodes.map((n) =>
-          n.id === nodeId ? { ...n, data: { ...n.data, ...patch } } : n
-        ),
-      }));
+      updateDefinition(
+        (prev) => ({
+          ...prev,
+          nodes: prev.nodes.map((n) =>
+            n.id === nodeId ? { ...n, data: { ...n.data, ...patch } } : n
+          ),
+        }),
+        { recordHistory: true }
+      );
     },
     [updateDefinition]
   );
 
+  const canDeleteNode = useCallback((nodeId: string, nodeType: WorkflowNodeType) => {
+    if (nodeType !== 'start') return true;
+    const nodes = definitionRef.current.nodes;
+    const startCount = nodes.filter((n) => n.type === 'start').length;
+    return startCount > 1 || nodes.length > 1 && nodes.some((n) => n.id !== nodeId && n.type !== 'note');
+  }, []);
+
+  const handleDuplicateNode = useCallback(
+    (nodeId: string) => {
+      const source = definitionRef.current.nodes.find((n) => n.id === nodeId);
+      if (!source) return;
+      const dup = duplicateWorkflowNode(source, definitionRef.current.nodes);
+      updateDefinition(
+        (prev) => ({
+          ...prev,
+          nodes: [...prev.nodes, dup],
+        }),
+        { recordHistory: true }
+      );
+      selectSingleNode(dup.id);
+    },
+    [updateDefinition, selectSingleNode]
+  );
+
   const handleDeleteNode = useCallback(
     (nodeId: string) => {
+      const target = definitionRef.current.nodes.find((n) => n.id === nodeId);
+      if (!target) return;
+      if (!canDeleteNode(nodeId, target.type)) {
+        showToast('Cannot delete the only Start node');
+        return;
+      }
       measuredRef.current.delete(nodeId);
-      updateDefinition((prev) => ({
-        ...prev,
-        nodes: prev.nodes.filter((n) => n.id !== nodeId),
-        edges: prev.edges.filter((e) => e.source !== nodeId && e.target !== nodeId),
-      }));
+      updateDefinition(
+        (prev) => ({
+          ...prev,
+          nodes: prev.nodes.filter((n) => n.id !== nodeId),
+          edges: prev.edges.filter((e) => e.source !== nodeId && e.target !== nodeId),
+        }),
+        { recordHistory: true }
+      );
       if (selectedNodeIdsRef.current.has(nodeId)) {
         const next = new Set(selectedNodeIdsRef.current);
         next.delete(nodeId);
         updateSelectedNodeIds(next.size === 0 ? EMPTY_ID_SET : next);
       }
     },
-    [updateDefinition, updateSelectedNodeIds]
+    [canDeleteNode, showToast, updateDefinition, updateSelectedNodeIds]
+  );
+
+  const handleOpenNodeSettings = useCallback(
+    (nodeId: string, requestedTab: WorkflowInspectorTab = 'inputs') => {
+      selectSingleNode(nodeId);
+      setInspectorRequestedTab(requestedTab);
+      setInspectorTabNonce((n) => n + 1);
+      setRightDrawer('inspector');
+    },
+    [selectSingleNode]
+  );
+
+  const handleOpenEndpointById = useCallback(
+    (endpointId: string) => {
+      const ep = workspaceEndpoints.find((item) => item.id === endpointId);
+      if (ep) openEndpoint(ep);
+    },
+    [workspaceEndpoints, openEndpoint]
+  );
+
+  const handleNodeResizeStart = useCallback(() => {
+    draftSyncRef.current?.setDragging(true);
+  }, []);
+
+  const handleNodeResize = useCallback(
+    (nodeId: string, width: number, height: number) => {
+      updateDefinition((prev) => {
+        const res = applyWorkflowNodeResize(prev.nodes, nodeId, { width, height });
+        return res.changed ? { ...prev, nodes: res.nodes } : prev;
+      });
+    },
+    [updateDefinition]
+  );
+
+  const handleNodeResizeEnd = useCallback(
+    (nodeId: string, width: number, height: number) => {
+      updateDefinition(
+        (prev) => {
+          const res = applyWorkflowNodeResize(prev.nodes, nodeId, { width, height });
+          return res.changed ? { ...prev, nodes: res.nodes } : prev;
+        },
+        { recordHistory: true }
+      );
+      draftSyncRef.current?.setDragging(false);
+    },
+    [updateDefinition]
+  );
+
+  const handleNodeResetSize = useCallback(
+    (nodeId: string) => {
+      updateDefinition(
+        (prev) => {
+          const res = applyWorkflowNodeResize(prev.nodes, nodeId, null);
+          return res.changed ? { ...prev, nodes: res.nodes } : prev;
+        },
+        { recordHistory: true }
+      );
+    },
+    [updateDefinition]
   );
 
   const handleAutoLayout = useCallback(() => {
-    updateDefinition((prev) => ({
-      ...prev,
-      nodes: autoLayoutWorkflowNodes(prev.nodes, prev.edges),
-    }));
-    setTimeout(() => void fitView({ padding: 0.22, duration: 220 }), 30);
-  }, [fitView, updateDefinition]);
+    if (autoLayoutTimerRef.current) clearTimeout(autoLayoutTimerRef.current);
+    setIsAutoLayouting(true);
+    updateDefinition(
+      (prev) => ({
+        ...prev,
+        nodes: autoLayoutWorkflowNodes(prev.nodes, prev.edges, {
+          measuredSizes: measuredRef.current,
+        }),
+      }),
+      { recordHistory: true }
+    );
+    triggerSmoothFitView(40);
+    autoLayoutTimerRef.current = setTimeout(() => {
+      setIsAutoLayouting(false);
+    }, 280);
+  }, [updateDefinition, triggerSmoothFitView]);
+
+  // Drag-and-drop onto canvas (endpoints from Collections sidebar or nodes from Picker)
+  const handleCanvasDragOver = useCallback((e: React.DragEvent) => {
+    if (
+      e.dataTransfer.types.includes('application/api-lab-endpoint') ||
+      e.dataTransfer.types.includes('application/api-lab-workflow-node')
+    ) {
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'copy';
+      setIsDragOverCanvas(true);
+    }
+  }, []);
+
+  const handleCanvasDragLeave = useCallback((e: React.DragEvent) => {
+    if (!e.currentTarget.contains(e.relatedTarget as globalThis.Node | null)) {
+      setIsDragOverCanvas(false);
+    }
+  }, []);
+
+  const handleCanvasDrop = useCallback(
+    (e: React.DragEvent) => {
+      e.preventDefault();
+      setIsDragOverCanvas(false);
+      if (canvasLocked) return;
+
+      const dropPos = screenToFlowPosition({ x: e.clientX, y: e.clientY });
+      const pos = { x: Math.round(dropPos.x - 130), y: Math.round(dropPos.y - 40) };
+
+      const nodeType = e.dataTransfer.getData('application/api-lab-workflow-node') as UtilityWorkflowNodeType;
+      if (nodeType) {
+        handleAddUtilityNode(nodeType, pos);
+        return;
+      }
+
+      const rawEp = e.dataTransfer.getData('application/api-lab-endpoint');
+      if (rawEp) {
+        try {
+          const parsed = JSON.parse(rawEp) as { id?: string };
+          const fullEp = workspaceEndpoints.find((ep) => ep.id === parsed.id);
+          if (fullEp) {
+            handleAddEndpointNode(fullEp, pos);
+          }
+        } catch {
+          // ignore malformed drag data
+        }
+      }
+    },
+    [canvasLocked, screenToFlowPosition, workspaceEndpoints, handleAddUtilityNode, handleAddEndpointNode]
+  );
 
   const handleSave = useCallback(
     async (forceVersion?: number) => {
@@ -692,8 +1186,7 @@ const WorkflowEditorInner: React.FC<{ workflow: Workflow }> = ({ workflow }) => 
         updateOpenWorkflow(res);
         queryClient.setQueryData(['workflow', workflow.id], res);
         queryClient.invalidateQueries({ queryKey: ['workflows', activeWorkspaceId] });
-        setStatusMessage('Saved');
-        setTimeout(() => setStatusMessage(null), 1800);
+        showToast('Saved', 1800);
       } catch (err: any) {
         if (err?.message?.includes('version mismatch')) {
           try {
@@ -719,8 +1212,25 @@ const WorkflowEditorInner: React.FC<{ workflow: Workflow }> = ({ workflow }) => 
       updateOpenWorkflow,
       queryClient,
       activeWorkspaceId,
+      showToast,
     ]
   );
+
+  const handleExportJson = useCallback(() => {
+    const payload = JSON.stringify(
+      { name, description, definition: definitionRef.current },
+      null,
+      2
+    );
+    const blob = new Blob([payload], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${(name || 'workflow').toLowerCase().replace(/[^a-z0-9]+/g, '-')}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    showToast('Exported JSON');
+  }, [name, description, showToast]);
 
   const handleRunOrStop = useCallback(async () => {
     if (runtime.isRunning) {
@@ -728,7 +1238,9 @@ const WorkflowEditorInner: React.FC<{ workflow: Workflow }> = ({ workflow }) => 
       return;
     }
 
-    setConsoleExpanded(true);
+    lastAutoOpenedFailureKeyRef.current = null;
+    setConsoleRequestedStepId(null);
+
     const envMap: Record<string, string> = {};
     for (const v of envVars) envMap[v.key] = v.value;
 
@@ -752,6 +1264,48 @@ const WorkflowEditorInner: React.FC<{ workflow: Workflow }> = ({ workflow }) => 
         envVariables: envMap,
         adapter,
         onFinished: (result) => {
+          const envUpdates = result.environmentUpdates || {};
+          const envKeys = Object.keys(envUpdates);
+          if (envKeys.length > 0) {
+            if (activeEnvironmentId) {
+              void syncEnvironmentVariables({}, envUpdates, activeEnvironmentId, {
+                get: (path) => apiRequest(path),
+                post: (path, body) =>
+                  apiRequest(path, { method: 'POST', body: JSON.stringify(body) }),
+                patch: (path, body) =>
+                  apiRequest(path, { method: 'PATCH', body: JSON.stringify(body) }),
+              })
+                .then((syncRes) => {
+                  queryClient.invalidateQueries({
+                    queryKey: ['variables', activeEnvironmentId],
+                  });
+                  markEnvironmentVarsSynced(
+                    workflow.id,
+                    envKeys,
+                    syncRes.syncedKeys,
+                    activeEnvironmentName
+                  );
+                })
+                .catch((syncErr: any) => {
+                  appendLog(
+                    workflow.id,
+                    'error',
+                    `[Env] Failed to sync environment variable(s) (${envKeys.join(', ')}): ${
+                      syncErr?.message || String(syncErr)
+                    }`
+                  );
+                });
+            } else {
+              appendLog(
+                workflow.id,
+                'warn',
+                `[Env] pm.environment.set updated ${envKeys.join(
+                  ', '
+                )}, but no active environment is selected — changes stayed local to this run.`
+              );
+            }
+          }
+
           void apiRequest(`/workflows/${workflow.id}/runs`, {
             method: 'POST',
             body: JSON.stringify({
@@ -780,13 +1334,11 @@ const WorkflowEditorInner: React.FC<{ workflow: Workflow }> = ({ workflow }) => 
               void refetchRuns();
               queryClient.invalidateQueries({ queryKey: ['workflows', activeWorkspaceId] });
             })
-            .catch(() => {
-              // ignore persistence errors on offline dev runs
-            });
+            .catch(() => {});
         },
       });
     } catch (err: any) {
-      setStatusMessage(err?.message || 'Workflow execution failed');
+      showToast(err?.message || 'Workflow execution failed', 3000);
     }
   }, [
     runtime.isRunning,
@@ -801,35 +1353,99 @@ const WorkflowEditorInner: React.FC<{ workflow: Workflow }> = ({ workflow }) => 
     runMode,
     refetchRuns,
     activeWorkspaceId,
+    activeEnvironmentId,
+    activeEnvironmentName,
+    markEnvironmentVarsSynced,
+    appendLog,
+    showToast,
   ]);
 
-  // Keyboard shortcuts: Ctrl+S save, Ctrl+Enter run/stop
+  // Keyboard shortcuts: Ctrl+S, Ctrl+Enter, Ctrl+Z, Ctrl+Shift+Z / Ctrl+Y, Ctrl+D
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && (e.key === 's' || e.key === 'S') && !e.shiftKey) {
+      const mod = e.ctrlKey || e.metaKey;
+      if (mod && (e.key === 's' || e.key === 'S') && !e.shiftKey) {
         e.preventDefault();
         void handleSave();
-      } else if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+        return;
+      }
+      if (mod && e.key === 'Enter') {
         e.preventDefault();
         void handleRunOrStop();
+        return;
+      }
+      if (isEditableKeyboardTarget(e.target)) return;
+
+      if (mod && (e.key === 'z' || e.key === 'Z')) {
+        e.preventDefault();
+        if (e.shiftKey) handleRedo();
+        else handleUndo();
+      } else if (mod && (e.key === 'y' || e.key === 'Y')) {
+        e.preventDefault();
+        handleRedo();
+      } else if (mod && (e.key === 'd' || e.key === 'D')) {
+        const primaryId = getPrimarySelectedNodeId(
+          selectedNodeIdsRef.current,
+          definitionRef.current.nodes
+        );
+        if (primaryId) {
+          e.preventDefault();
+          handleDuplicateNode(primaryId);
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleSave, handleRunOrStop]);
+  }, [handleSave, handleRunOrStop, handleUndo, handleRedo, handleDuplicateNode]);
 
   const focusNodeOnCanvas = useCallback(
     (nodeId: string) => {
       selectSingleNode(nodeId);
       const target = getNodes().find((n) => n.id === nodeId);
       if (target) {
-        void setCenter(target.position.x + 124, target.position.y + 40, {
+        void setCenter(target.position.x + 150, target.position.y + 80, {
           zoom: 1,
           duration: 220,
         });
       }
     },
     [getNodes, setCenter, selectSingleNode]
+  );
+
+  const canvasContextValue = useMemo<WorkflowCanvasContextValue>(
+    () => ({
+      activeEnvironmentName,
+      workspaceEndpoints,
+      canvasLocked,
+      connectingFrom,
+      canDeleteNode,
+      onDuplicateNode: handleDuplicateNode,
+      onDeleteNode: handleDeleteNode,
+      onUpdateNodeData: handleUpdateNodeData,
+      onOpenNodeSettings: handleOpenNodeSettings,
+      onOpenEndpointTab: handleOpenEndpointById,
+      onNodeResizeStart: handleNodeResizeStart,
+      onNodeResize: handleNodeResize,
+      onNodeResizeEnd: handleNodeResizeEnd,
+      onNodeResetSize: handleNodeResetSize,
+      onChangeRunMode: setRunMode,
+    }),
+    [
+      activeEnvironmentName,
+      workspaceEndpoints,
+      canvasLocked,
+      connectingFrom,
+      canDeleteNode,
+      handleDuplicateNode,
+      handleDeleteNode,
+      handleUpdateNodeData,
+      handleOpenNodeSettings,
+      handleOpenEndpointById,
+      handleNodeResizeStart,
+      handleNodeResize,
+      handleNodeResizeEnd,
+      handleNodeResetSize,
+    ]
   );
 
   const currentDefinitionDigest = useMemo(
@@ -842,293 +1458,611 @@ const WorkflowEditorInner: React.FC<{ workflow: Workflow }> = ({ workflow }) => 
     name !== workflow.name ||
     description !== (workflow.description || '');
 
+  const canUndo = canUndoWorkflowHistory(history);
+  const canRedo = canRedoWorkflowHistory(history);
+  const stopOnFailure = definition.settings?.stop_on_failure !== false;
+
   return (
-    <div className="flex-1 flex flex-col min-h-0 overflow-hidden bg-zinc-950">
-      {/* Monolithic Workflow Command Bar */}
-      <div className="h-10 px-3 border-b border-zinc-800/80 bg-zinc-950 flex items-center justify-between gap-2 flex-shrink-0 select-none">
-        {/* Left: Editable Name + Version + Status */}
-        <div className="flex items-center gap-2 min-w-0">
-          {isEditingName ? (
-            <input
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              onBlur={() => setIsEditingName(false)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' || e.key === 'Escape') setIsEditingName(false);
-              }}
-              autoFocus
-              className="bg-zinc-900 border border-zinc-700 rounded px-2 py-0.5 text-xs font-semibold text-zinc-100 focus:outline-none w-52"
-            />
-          ) : (
-            <button
-              type="button"
-              onClick={() => setIsEditingName(true)}
-              className="text-xs font-semibold text-zinc-100 hover:text-primary truncate max-w-[220px] transition"
-              title="Click to rename workflow"
-            >
-              {name}
-            </button>
-          )}
-          <span className="text-[10px] font-mono text-zinc-500 tabular-nums">
-            v{currentVersion}
-          </span>
-          {statusMessage && (
-            <span className="text-[11px] font-mono text-amber-400 truncate max-w-[240px]">
-              · {statusMessage}
-            </span>
-          )}
-        </div>
-
-        {/* Center/Right: Mode Toggle, Run/Stop CTA, Add Node, Files, Save */}
-        <div className="flex items-center gap-1.5 flex-shrink-0">
-          {/* Test Run vs Live Listen Mode Switch */}
-          <div className="flex items-center rounded border border-zinc-800 bg-zinc-900 p-0.5 text-[11px]">
-            <button
-              type="button"
-              disabled={runtime.isRunning}
-              onClick={() => setRunMode('test')}
-              className={`px-2 py-0.5 rounded-[3px] font-medium transition ${
-                runMode === 'test'
-                  ? 'bg-zinc-800 text-zinc-100'
-                  : 'text-zinc-400 hover:text-zinc-200'
-              }`}
-              title="Automation Test Mode: runs DAG & waits for configured stream/FIX expectations"
-            >
-              Test Run
-            </button>
-            <button
-              type="button"
-              disabled={runtime.isRunning}
-              onClick={() => setRunMode('live')}
-              className={`px-2 py-0.5 rounded-[3px] font-medium flex items-center gap-1 transition ${
-                runMode === 'live'
-                  ? 'bg-zinc-800 text-sky-300'
-                  : 'text-zinc-400 hover:text-zinc-200'
-              }`}
-              title="Live Reactive Mode: keeps gRPC Stream / FIX Market Data connected indefinitely"
-            >
-              <Radio size={10} />
-              <span>Live</span>
-            </button>
-          </div>
-
-          {/* Primary Run / Stop Monolithic Action */}
-          <button
-            type="button"
-            onClick={() => void handleRunOrStop()}
-            className={`h-7 px-3 rounded text-xs font-semibold flex items-center gap-1.5 transition ${
-              runtime.isRunning
-                ? 'bg-red-600 hover:bg-red-500 text-white'
-                : 'bg-primary hover:bg-primary-hover text-zinc-950'
-            }`}
-            title="Run or Stop Workflow (Ctrl+Enter)"
-          >
-            {runtime.isRunning ? (
-              <>
-                <Square size={11} />
-                <span>Stop</span>
-              </>
+    <WorkflowCanvasProvider value={canvasContextValue}>
+      <div className="flex-1 flex flex-col min-h-0 overflow-hidden bg-zinc-950">
+        {/* Slim Top Workflow Header (matching reference images 1 & 2) */}
+        <div className="h-9 px-3 border-b border-zinc-800/80 bg-zinc-950 flex items-center justify-between gap-2 flex-shrink-0 select-none">
+          <div className="flex items-center gap-2 min-w-0">
+            {isEditingName ? (
+              <input
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                onBlur={() => setIsEditingName(false)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === 'Escape') setIsEditingName(false);
+                }}
+                autoFocus
+                className="bg-zinc-900 border border-zinc-700 rounded-[4px] px-2 py-0.5 text-xs font-semibold text-zinc-100 focus:outline-none w-56"
+              />
             ) : (
-              <>
-                <Play size={11} />
-                <span>{runMode === 'live' ? 'Start Live' : 'Run Test'}</span>
-              </>
+              <button
+                type="button"
+                onClick={() => setIsEditingName(true)}
+                className="text-xs font-semibold text-zinc-100 hover:text-primary truncate max-w-[260px] transition-colors"
+                title="Click to rename workflow"
+              >
+                {name}
+              </button>
             )}
-          </button>
-
-          <div className="h-4 w-px bg-zinc-800 mx-0.5" />
-
-          <button
-            type="button"
-            onClick={() => setPickerOpen(true)}
-            className="h-7 px-2.5 rounded text-xs font-medium bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-200 flex items-center gap-1 transition"
-          >
-            <Plus size={12} className="text-primary" />
-            <span>Add Node</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setFilesDrawerOpen((prev) => !prev)}
-            className={`h-7 px-2.5 rounded text-xs font-medium border flex items-center gap-1.5 transition ${
-              filesDrawerOpen
-                ? 'bg-zinc-800 border-zinc-700 text-zinc-100'
-                : 'bg-zinc-900 hover:bg-zinc-800 border-zinc-800 text-zinc-300'
-            }`}
-            title="Manage PostgreSQL-stored workflow files (<= 512 KB)"
-          >
-            <Paperclip size={12} className="text-secondary" />
-            <span>Files</span>
-            <span className="text-[10px] font-mono text-zinc-400 tabular-nums">
-              ({workflowFiles.length})
+            <span className="text-[10px] font-mono text-zinc-500 tabular-nums">
+              v{currentVersion}
             </span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => void handleSave()}
-            disabled={saving}
-            className={`h-7 px-2.5 rounded text-xs font-medium border flex items-center gap-1 transition ${
-              dirty
-                ? 'bg-zinc-800 hover:bg-zinc-750 border-primary/60 text-zinc-100'
-                : 'bg-zinc-900 hover:bg-zinc-800 border-zinc-800 text-zinc-300'
-            }`}
-            title="Save Workflow (Ctrl+S)"
-          >
-            <Save size={12} />
-            <span>{saving ? 'Saving...' : 'Save'}</span>
-          </button>
-        </div>
-      </div>
-
-      {/* Optimistic Lock Conflict Banner */}
-      {conflictRemote && (
-        <div className="px-3 py-1.5 bg-amber-950/50 border-b border-amber-800/60 flex items-center justify-between text-xs text-amber-200 flex-shrink-0">
-          <div className="flex items-center gap-2">
-            <AlertTriangle size={13} className="text-amber-400" />
-            <span>
-              Remote server has workflow v{conflictRemote.version}. Overwrite server version or reload latest?
-            </span>
+            {dirty && (
+              <span
+                className="w-1.5 h-1.5 rounded-full bg-amber-400 flex-shrink-0"
+                title="Unsaved changes"
+              />
+            )}
+            {statusMessage && (
+              <span className="text-[11px] font-mono text-primary truncate max-w-[260px]">
+                · {statusMessage}
+              </span>
+            )}
           </div>
-          <div className="flex items-center gap-2">
+
+          <div className="flex items-center gap-1.5 flex-shrink-0">
             <button
               type="button"
-              onClick={() => {
-                const normalized = normalizeWorkflowDefinition(
-                  conflictRemote.definition,
-                  createDefaultWorkflowDefinition
-                );
-                draftSyncRef.current?.markSaved(normalized);
-                updateDefinition(normalized);
-                setName(conflictRemote.name);
-                setDescription(conflictRemote.description || '');
-                setCurrentVersion(conflictRemote.version);
-                currentVersionRef.current = conflictRemote.version;
-                updateOpenWorkflow(conflictRemote);
-                clearWorkflowDraft(workflow.id);
-                setConflictRemote(null);
-              }}
-              className="px-2 py-0.5 rounded bg-zinc-900 border border-zinc-700 text-zinc-200 hover:bg-zinc-800"
+              onClick={() => void handleSave()}
+              disabled={saving}
+              className={`h-6 px-2.5 rounded-[4px] text-[11px] font-medium border flex items-center gap-1 transition-colors ${
+                dirty
+                  ? 'bg-zinc-900 hover:bg-zinc-850 border-primary/60 text-zinc-100'
+                  : 'bg-transparent hover:bg-zinc-900 border-zinc-800 text-zinc-400 hover:text-zinc-200'
+              }`}
+              title="Save Workflow (Ctrl+S)"
             >
-              Reload Server v{conflictRemote.version}
+              <Save size={11} />
+              <span>{saving ? 'Saving...' : 'Save'}</span>
             </button>
+
             <button
+              ref={overflowBtnRef}
               type="button"
-              onClick={() => void handleSave(conflictRemote.version)}
-              className="px-2 py-0.5 rounded bg-amber-600 hover:bg-amber-500 text-zinc-950 font-semibold"
+              onClick={() => setOverflowMenuOpen((prev) => !prev)}
+              className="w-7 h-6 rounded-[4px] flex items-center justify-center text-zinc-400 hover:text-zinc-100 hover:bg-zinc-900 transition-colors"
+              title="Workflow actions"
+              aria-label="Workflow actions"
             >
-              Force Overwrite
+              <MoreHorizontal size={15} />
             </button>
           </div>
         </div>
-      )}
 
-      {/* Main Split: Canvas + Contextual Right Panel */}
-      <div className="flex-1 flex min-h-0 overflow-hidden">
-        {/* React Flow Interactive Dotted Canvas */}
-        <div className="flex-1 relative min-w-0 min-h-0">
-          <ReactFlow
-            className="api-lab-workflow-flow"
-            nodes={rfNodes}
-            edges={rfEdges}
-            nodeTypes={NODE_TYPES}
-            edgeTypes={EDGE_TYPES}
-            onNodesChange={onNodesChange}
-            onEdgesChange={onEdgesChange}
-            onConnect={onConnect}
-            onNodeDragStart={handleDragStart}
-            onNodeDragStop={handleDragStop}
-            onSelectionDragStart={handleDragStart}
-            onSelectionDragStop={handleDragStop}
-            onPaneClick={handlePaneClick}
-            nodesDraggable={!canvasLocked}
-            nodesConnectable={!canvasLocked}
-            elementsSelectable
-            fitView
-            fitViewOptions={FIT_VIEW_OPTIONS}
-            minZoom={0.25}
-            maxZoom={2}
-            proOptions={PRO_OPTIONS}
-            deleteKeyCode={DELETE_KEY_CODE}
-          >
-            <Background
-              variant={BackgroundVariant.Dots}
-              gap={18}
-              size={1.2}
-              color="rgb(var(--color-zinc-750))"
-            />
-            <MiniMap
-              nodeColor={minimapNodeColor}
-              maskColor="rgb(var(--color-zinc-950) / 0.72)"
-              style={MINIMAP_STYLE}
-              pannable
-              zoomable
-            />
-          </ReactFlow>
-
-          {/* Bottom-Left Vertical Control Rail */}
-          <WorkflowCanvasControls
-            locked={canvasLocked}
-            onToggleLock={handleToggleLock}
-            onAutoLayout={handleAutoLayout}
-          />
-
-          {/* Bottom-Right Compact Shortcut Hint Strip */}
-          <div className="absolute bottom-2.5 right-3 z-10 px-2.5 py-1 rounded-[4px] bg-zinc-900/95 border border-zinc-800 text-[10px] font-mono text-zinc-400 select-none pointer-events-none">
-            Drag ports to link · Del to remove · Ctrl+Enter to run
-          </div>
-        </div>
-
-        {/* Right Panel: Files Drawer OR Contextual Node Inspector */}
-        {filesDrawerOpen ? (
-          <WorkflowFilesDrawer
-            workflowId={workflow.id}
-            files={workflowFiles}
-            onClose={() => setFilesDrawerOpen(false)}
-            onFilesChanged={() => {
-              void refetchFiles();
-              queryClient.invalidateQueries({ queryKey: ['workflows', activeWorkspaceId] });
+        {/* Overflow Menu Portal */}
+        <FloatingPortal
+          isOpen={overflowMenuOpen}
+          anchorRef={overflowBtnRef}
+          ignoreRefs={[overflowBtnRef]}
+          onClose={() => setOverflowMenuOpen(false)}
+          width={196}
+          offset={6}
+          align="right"
+          role="menu"
+          className="bg-zinc-900 border border-zinc-800 rounded-[5px] shadow-xl py-1 text-xs select-none"
+        >
+          <button
+            type="button"
+            onClick={() => {
+              setOverflowMenuOpen(false);
+              setIsEditingName(true);
             }}
-            onAddFileNode={handleAddFileAssetNode}
-          />
-        ) : (
-          <WorkflowInspectorPanel
-            workflowDescription={description}
-            definition={definition}
-            selectedNode={selectedNode}
-            liveState={selectedNode ? runtime.nodeStates[selectedNode.id] : undefined}
-            workspaceEndpoints={workspaceEndpoints}
-            workflowFiles={workflowFiles}
-            activeVariables={activeVariables}
-            onUpdateDescription={setDescription}
-            onUpdateDefinition={updateDefinition}
-            onUpdateNodeData={handleUpdateNodeData}
-            onDeleteNode={handleDeleteNode}
-            onOpenEndpointInTab={(ep) => openEndpoint(ep)}
-            onOpenFilesDrawer={() => setFilesDrawerOpen(true)}
+            className="w-full px-3 py-1.5 text-left text-zinc-200 hover:bg-zinc-800 flex items-center gap-2"
+          >
+            <Type size={12} className="text-zinc-400" />
+            <span>Rename Workflow</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setOverflowMenuOpen(false);
+              setCollectionImportOpen(true);
+            }}
+            className="w-full px-3 py-1.5 text-left text-zinc-200 hover:bg-zinc-800 flex items-center gap-2"
+          >
+            <GitFork size={12} className="text-emerald-400" />
+            <span>Import from Collection</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setOverflowMenuOpen(false);
+              setRightDrawer((curr) => (curr === 'files' ? 'none' : 'files'));
+            }}
+            className="w-full px-3 py-1.5 text-left text-zinc-200 hover:bg-zinc-800 flex items-center justify-between"
+          >
+            <span className="flex items-center gap-2">
+              <Paperclip size={12} className="text-secondary" />
+              <span>Stored Files</span>
+            </span>
+            <span className="text-[10px] font-mono text-zinc-400">{workflowFiles.length}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setOverflowMenuOpen(false);
+              handleExportJson();
+            }}
+            className="w-full px-3 py-1.5 text-left text-zinc-200 hover:bg-zinc-800 flex items-center gap-2"
+          >
+            <Download size={12} className="text-zinc-400" />
+            <span>Export JSON</span>
+          </button>
+        </FloatingPortal>
+
+        {/* Optimistic Lock Conflict Banner */}
+        {conflictRemote && (
+          <div className="px-3 py-1.5 bg-amber-950/50 border-b border-amber-800/60 flex items-center justify-between text-xs text-amber-200 flex-shrink-0">
+            <div className="flex items-center gap-2">
+              <AlertTriangle size={13} className="text-amber-400" />
+              <span>
+                Remote server has workflow v{conflictRemote.version}. Overwrite server version or
+                reload latest?
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  const normalized = normalizeWorkflowDefinition(
+                    conflictRemote.definition,
+                    createDefaultWorkflowDefinition
+                  );
+                  draftSyncRef.current?.markSaved(normalized);
+                  updateDefinition(normalized);
+                  const nextHist = resetWorkflowHistory(normalized);
+                  historyRef.current = nextHist;
+                  setHistory(nextHist);
+                  setName(conflictRemote.name);
+                  setDescription(conflictRemote.description || '');
+                  setCurrentVersion(conflictRemote.version);
+                  currentVersionRef.current = conflictRemote.version;
+                  updateOpenWorkflow(conflictRemote);
+                  clearWorkflowDraft(workflow.id);
+                  setConflictRemote(null);
+                }}
+                className="px-2 py-0.5 rounded-[4px] bg-zinc-900 border border-zinc-700 text-zinc-200 hover:bg-zinc-800"
+              >
+                Reload Server v{conflictRemote.version}
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleSave(conflictRemote.version)}
+                className="px-2 py-0.5 rounded-[4px] bg-amber-600 hover:bg-amber-500 text-zinc-950 font-semibold"
+              >
+                Force Overwrite
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Main Split: Full-Viewport Dotted Canvas + Optional Contextual Slide-Over Right Drawer */}
+        <div className="flex-1 flex min-h-0 overflow-hidden">
+          <div
+            onDragOver={handleCanvasDragOver}
+            onDragLeave={handleCanvasDragLeave}
+            onDrop={handleCanvasDrop}
+            className={`flex-1 relative min-w-0 min-h-0 transition-shadow ${
+              isDragOverCanvas ? 'ring-2 ring-inset ring-primary/60' : ''
+            }`}
+          >
+            <ReactFlow
+              className={`api-lab-workflow-flow ${isAutoLayouting ? 'is-auto-layouting' : ''} ${
+                connectingFrom ? 'is-connecting' : ''
+              }`}
+              nodes={rfNodes}
+              edges={rfEdges}
+              nodeTypes={NODE_TYPES}
+              edgeTypes={EDGE_TYPES}
+              onNodesChange={onNodesChange}
+              onEdgesChange={onEdgesChange}
+              onConnect={onConnect}
+              onConnectStart={onConnectStart}
+              onConnectEnd={onConnectEnd}
+              onNodeDragStart={handleDragStart}
+              onNodeDragStop={handleDragStop}
+              onSelectionDragStart={handleDragStart}
+              onSelectionDragStop={handleDragStop}
+              onPaneClick={handlePaneClick}
+              nodesDraggable={!canvasLocked}
+              nodesConnectable={!canvasLocked}
+              elementsSelectable
+              fitView
+              fitViewOptions={FIT_VIEW_OPTIONS}
+              minZoom={0.25}
+              maxZoom={2}
+              proOptions={PRO_OPTIONS}
+              deleteKeyCode={DELETE_KEY_CODE}
+            >
+              <Background
+                variant={BackgroundVariant.Dots}
+                gap={18}
+                size={1.2}
+                color="rgb(var(--color-zinc-750))"
+              />
+              <MiniMap
+                nodeColor={minimapNodeColor}
+                maskColor="rgb(var(--color-zinc-950) / 0.72)"
+                style={MINIMAP_STYLE}
+                pannable
+                zoomable
+              />
+            </ReactFlow>
+
+            {/* Top-Right Floating Vertical Utility Rail (matching reference images 1 & 2) */}
+            <div className="absolute top-3 right-3 z-10 flex flex-col bg-zinc-900/95 border border-zinc-800 rounded-[6px] p-1 gap-0.5 shadow-lg select-none">
+              <button
+                type="button"
+                onClick={() => {
+                  selectSingleNode(null);
+                  setRightDrawer((curr) => (curr === 'settings' ? 'none' : 'settings'));
+                }}
+                className={`w-7 h-7 rounded-[4px] flex items-center justify-center transition-colors ${
+                  rightDrawer === 'settings'
+                    ? 'bg-zinc-800 text-primary'
+                    : 'text-zinc-400 hover:text-zinc-100 hover:bg-zinc-850'
+                }`}
+                title="Workflow Settings & Variables"
+                aria-label="Workflow Settings"
+              >
+                <Settings size={14} />
+              </button>
+
+              <button
+                type="button"
+                onClick={() =>
+                  setRightDrawer((curr) => (curr === 'inspector' ? 'none' : 'inspector'))
+                }
+                className={`w-7 h-7 rounded-[4px] flex items-center justify-center transition-colors ${
+                  rightDrawer === 'inspector'
+                    ? 'bg-zinc-800 text-primary'
+                    : 'text-zinc-400 hover:text-zinc-100 hover:bg-zinc-850'
+                }`}
+                title="Toggle Node Inspector Drawer"
+                aria-label="Toggle Node Inspector"
+              >
+                <PanelRight size={14} />
+              </button>
+
+              <button
+                type="button"
+                onClick={handleAutoLayout}
+                className="w-7 h-7 rounded-[4px] flex items-center justify-center text-zinc-400 hover:text-zinc-100 hover:bg-zinc-850 transition-colors"
+                title="Auto-Arrange Flow"
+                aria-label="Auto-Arrange Flow"
+              >
+                <GitFork size={14} />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setRightDrawer((curr) => (curr === 'files' ? 'none' : 'files'))}
+                className={`relative w-7 h-7 rounded-[4px] flex items-center justify-center transition-colors ${
+                  rightDrawer === 'files'
+                    ? 'bg-zinc-800 text-primary'
+                    : 'text-zinc-400 hover:text-zinc-100 hover:bg-zinc-850'
+                }`}
+                title={`Workflow Stored Files (${workflowFiles.length})`}
+                aria-label="Workflow Stored Files"
+              >
+                <Paperclip size={14} />
+                {workflowFiles.length > 0 && (
+                  <span className="absolute -top-0.5 -right-0.5 min-w-[13px] h-[13px] px-0.5 rounded-full bg-secondary text-zinc-950 text-[8px] font-mono font-bold flex items-center justify-center">
+                    {workflowFiles.length}
+                  </span>
+                )}
+              </button>
+            </div>
+
+            {/* Bottom-Center Floating Action Dock (matching reference images 1 & 2) */}
+            <div className="absolute bottom-3 left-1/2 -translate-x-1/2 z-10 flex items-center gap-1 px-1.5 py-1 rounded-[6px] bg-zinc-900/95 border border-zinc-800 shadow-xl select-none">
+              <button
+                type="button"
+                disabled={!canUndo}
+                onClick={handleUndo}
+                className="w-7 h-7 rounded-[4px] flex items-center justify-center text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 disabled:opacity-35 disabled:hover:bg-transparent transition-colors"
+                title="Undo (Ctrl+Z)"
+                aria-label="Undo"
+              >
+                <Undo2 size={13} />
+              </button>
+              <button
+                type="button"
+                disabled={!canRedo}
+                onClick={handleRedo}
+                className="w-7 h-7 rounded-[4px] flex items-center justify-center text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 disabled:opacity-35 disabled:hover:bg-transparent transition-colors"
+                title="Redo (Ctrl+Shift+Z)"
+                aria-label="Redo"
+              >
+                <Redo2 size={13} />
+              </button>
+
+              <div className="w-px h-4 bg-zinc-800 mx-0.5" />
+
+              <button
+                type="button"
+                onClick={() => void fitView({ padding: 0.22, maxZoom: 1.05, duration: 220 })}
+                className="w-7 h-7 rounded-[4px] flex items-center justify-center text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 transition-colors"
+                title="Fit Workflow to View"
+                aria-label="Fit Workflow to View"
+              >
+                <Maximize2 size={13} />
+              </button>
+              <button
+                type="button"
+                onClick={handleAutoLayout}
+                className="w-7 h-7 rounded-[4px] flex items-center justify-center text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 transition-colors"
+                title="Auto-Arrange Nodes"
+                aria-label="Auto-Arrange Nodes"
+              >
+                <LayoutGrid size={13} />
+              </button>
+
+              <div className="w-px h-4 bg-zinc-800 mx-0.5" />
+
+              {/* Primary Theme-Colored Split Run / Stop Button */}
+              <div className="flex items-center rounded-[4px] overflow-hidden">
+                <button
+                  type="button"
+                  onClick={() => void handleRunOrStop()}
+                  className={`h-7 px-3 text-xs font-semibold flex items-center gap-1.5 transition-colors ${
+                    runtime.isRunning
+                      ? 'bg-red-600 hover:bg-red-500 text-white'
+                      : 'bg-primary hover:bg-primary-hover text-zinc-950'
+                  }`}
+                  title="Run or Stop Workflow (Ctrl+Enter)"
+                >
+                  {runtime.isRunning ? (
+                    <>
+                      <Square size={11} />
+                      <span>Stop</span>
+                    </>
+                  ) : (
+                    <>
+                      <Play size={11} />
+                      <span>{runMode === 'live' ? 'Live' : 'Run'}</span>
+                    </>
+                  )}
+                </button>
+                <button
+                  ref={runMenuBtnRef}
+                  type="button"
+                  disabled={runtime.isRunning}
+                  onClick={() => setRunMenuOpen((prev) => !prev)}
+                  className={`h-7 px-1.5 border-l transition-colors disabled:opacity-50 ${
+                    runtime.isRunning
+                      ? 'bg-red-600 border-red-700 text-white'
+                      : 'bg-primary hover:bg-primary-hover border-zinc-950/20 text-zinc-950'
+                  }`}
+                  title="Run mode options"
+                  aria-label="Run mode options"
+                >
+                  <ChevronUp size={12} />
+                </button>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setConsoleExpanded((prev) => !prev)}
+                className={`relative w-7 h-7 rounded-[4px] flex items-center justify-center transition-colors ${
+                  consoleExpanded
+                    ? 'bg-zinc-800 text-zinc-100'
+                    : 'text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800'
+                }`}
+                title="Execution Console & Run History"
+                aria-label="Execution Console & Run History"
+              >
+                <History size={13} />
+                {runtime.status !== 'idle' && (
+                  <span
+                    className={`absolute top-1 right-1 w-1.5 h-1.5 rounded-full ${
+                      runtime.isRunning
+                        ? 'bg-sky-400 animate-pulse'
+                        : runtime.status === 'passed'
+                        ? 'bg-emerald-400'
+                        : 'bg-red-400'
+                    }`}
+                  />
+                )}
+              </button>
+
+              <div className="w-px h-4 bg-zinc-800 mx-0.5" />
+
+              <button
+                type="button"
+                onClick={() => {
+                  setPendingAutoConnect(null);
+                  setPickerOpen(true);
+                }}
+                className="h-7 px-2.5 rounded-[4px] text-xs font-medium text-zinc-200 hover:text-zinc-100 hover:bg-zinc-800 flex items-center gap-1 transition-colors"
+                title="Add Node or Workspace Endpoint"
+              >
+                <Plus size={13} />
+                <span>Node</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleAddUtilityNode('note')}
+                className="w-7 h-7 rounded-[4px] flex items-center justify-center text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 transition-colors"
+                title="Add Text Note Node"
+                aria-label="Add Text Note Node"
+              >
+                <Type size={13} />
+              </button>
+            </div>
+
+            {/* Run Mode Upward Popover */}
+            <FloatingPortal
+              isOpen={runMenuOpen}
+              anchorRef={runMenuBtnRef}
+              ignoreRefs={[runMenuBtnRef]}
+              onClose={() => setRunMenuOpen(false)}
+              width={220}
+              offset={8}
+              align="right"
+              preferredPlacement="top"
+              role="menu"
+              className="bg-zinc-900 border border-zinc-800 rounded-[5px] shadow-xl p-1.5 text-xs select-none space-y-1"
+            >
+              <button
+                type="button"
+                onClick={() => {
+                  setRunMode('test');
+                  setRunMenuOpen(false);
+                }}
+                className={`w-full px-2.5 py-1.5 rounded-[4px] text-left flex items-center justify-between transition-colors ${
+                  runMode === 'test'
+                    ? 'bg-zinc-800 text-zinc-100 font-medium'
+                    : 'text-zinc-300 hover:bg-zinc-850'
+                }`}
+              >
+                <span className="flex items-center gap-2">
+                  <Play size={11} className="text-primary" />
+                  <span>Test Run (DAG)</span>
+                </span>
+                {runMode === 'test' && <span className="w-1.5 h-1.5 rounded-full bg-primary" />}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setRunMode('live');
+                  setRunMenuOpen(false);
+                }}
+                className={`w-full px-2.5 py-1.5 rounded-[4px] text-left flex items-center justify-between transition-colors ${
+                  runMode === 'live'
+                    ? 'bg-zinc-800 text-sky-300 font-medium'
+                    : 'text-zinc-300 hover:bg-zinc-850'
+                }`}
+              >
+                <span className="flex items-center gap-2">
+                  <Radio size={11} className="text-sky-400" />
+                  <span>Live Listen (Stream / FIX)</span>
+                </span>
+                {runMode === 'live' && <span className="w-1.5 h-1.5 rounded-full bg-sky-400" />}
+              </button>
+              <div className="h-px bg-zinc-800 my-1" />
+              <label className="px-2.5 py-1 flex items-center justify-between gap-2 text-[11px] text-zinc-300 cursor-pointer">
+                <span>Stop on first failure</span>
+                <input
+                  type="checkbox"
+                  checked={stopOnFailure}
+                  onChange={(e) =>
+                    updateDefinition(
+                      (prev) => ({
+                        ...prev,
+                        settings: { ...prev.settings, stop_on_failure: e.target.checked },
+                      }),
+                      { recordHistory: true }
+                    )
+                  }
+                  className="rounded border-zinc-700 bg-zinc-950 accent-amber-500"
+                />
+              </label>
+            </FloatingPortal>
+
+            {/* Integrated Zoom Controls over Minimap Corner */}
+            <MinimapZoomOverlay locked={canvasLocked} onToggleLock={handleToggleLock} />
+          </div>
+
+          {/* Contextual Right Slide-Over Drawer (Hidden by default) */}
+          {rightDrawer === 'files' && (
+            <WorkflowFilesDrawer
+              workflowId={workflow.id}
+              files={workflowFiles}
+              onClose={() => setRightDrawer('none')}
+              onFilesChanged={() => {
+                void refetchFiles();
+                queryClient.invalidateQueries({ queryKey: ['workflows', activeWorkspaceId] });
+              }}
+              onAddFileNode={handleAddFileAssetNode}
+            />
+          )}
+
+          {(rightDrawer === 'inspector' || rightDrawer === 'settings') && (
+            <WorkflowInspectorPanel
+              workflowDescription={description}
+              definition={definition}
+              selectedNode={rightDrawer === 'settings' ? null : selectedNode}
+              requestedTab={inspectorRequestedTab}
+              requestedTabNonce={inspectorTabNonce}
+              liveState={
+                rightDrawer === 'inspector' && selectedNode
+                  ? runtime.nodeStates[selectedNode.id]
+                  : undefined
+              }
+              upstreamLiveOutput={
+                rightDrawer === 'inspector' && selectedNode ? upstreamLiveOutput : undefined
+              }
+              workspaceEndpoints={workspaceEndpoints}
+              workflowFiles={workflowFiles}
+              activeVariables={activeVariables}
+              onClose={() => setRightDrawer('none')}
+              onUpdateDescription={setDescription}
+              onUpdateDefinition={(updater) => updateDefinition(updater, { recordHistory: true })}
+              onUpdateNodeData={handleUpdateNodeData}
+              onDuplicateNode={handleDuplicateNode}
+              onDeleteNode={handleDeleteNode}
+              onOpenEndpointInTab={(ep) => openEndpoint(ep)}
+              onOpenFilesDrawer={() => setRightDrawer('files')}
+            />
+          )}
+        </div>
+
+        {/* Collapsible Execution & Run History Console (Opened via Dock History button or auto-opened on failure) */}
+        {consoleExpanded && (
+          <WorkflowExecutionConsole
+            runtime={runtime}
+            runHistory={runHistory}
+            activeEnvironmentName={activeEnvironmentName}
+            isExpanded={consoleExpanded}
+            requestedTab={consoleRequestedTab}
+            requestedStepId={consoleRequestedStepId}
+            requestNonce={consoleRequestNonce}
+            onToggleExpand={() => setConsoleExpanded((prev) => !prev)}
+            onClear={() => {
+              lastAutoOpenedFailureKeyRef.current = null;
+              setConsoleRequestedStepId(null);
+              clearRun(workflow.id);
+            }}
+            onSelectNode={focusNodeOnCanvas}
           />
         )}
+
+        {/* Node & Endpoint Picker Modal */}
+        <WorkflowNodePickerModal
+          isOpen={pickerOpen}
+          workspaceEndpoints={workspaceEndpoints}
+          subtitle={pendingAutoConnect ? 'Auto-connects to flow' : undefined}
+          onClose={() => {
+            setPickerOpen(false);
+            setPendingAutoConnect(null);
+          }}
+          onPickEndpoint={(ep) => handleAddEndpointNode(ep)}
+          onPickUtility={(type) => handleAddUtilityNode(type)}
+        />
+
+        {/* Create from Collection Modal */}
+        <WorkflowCollectionImportModal
+          isOpen={collectionImportOpen}
+          collections={collections}
+          workspaceEndpoints={workspaceEndpoints}
+          onClose={() => setCollectionImportOpen(false)}
+          onImport={(endpoints, appendDisplay) => {
+            const nextDef = buildCollectionWorkflow(definitionRef.current, endpoints, {
+              appendDisplay,
+            });
+            updateDefinition(nextDef, { recordHistory: true });
+            triggerSmoothFitView(60);
+          }}
+        />
       </div>
-
-      {/* Bottom Automation Test & Execution Console */}
-      <WorkflowExecutionConsole
-        runtime={runtime}
-        runHistory={runHistory}
-        isExpanded={consoleExpanded}
-        onToggleExpand={() => setConsoleExpanded((prev) => !prev)}
-        onClear={() => clearRun(workflow.id)}
-        onSelectNode={focusNodeOnCanvas}
-      />
-
-      {/* Same-Workspace Node Picker Modal */}
-      <WorkflowNodePickerModal
-        isOpen={pickerOpen}
-        workspaceEndpoints={workspaceEndpoints}
-        onClose={() => setPickerOpen(false)}
-        onPickEndpoint={handleAddEndpointNode}
-        onPickUtility={handleAddUtilityNode}
-      />
-    </div>
+    </WorkflowCanvasProvider>
   );
 };
 

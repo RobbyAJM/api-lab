@@ -27,6 +27,8 @@ export interface WorkflowAssertionEvaluation {
   results: WorkflowAssertionResult[];
   logs: string[];
   updatedVariables: Record<string, string>;
+  environmentUpdates?: Record<string, string>;
+  localUpdates?: Record<string, string>;
 }
 
 function valueTypeName(val: any): string {
@@ -261,6 +263,8 @@ export async function evaluateAssertions(
   );
   const logs: string[] = [];
   let updatedVariables: Record<string, string> = { ...ctx.variables };
+  const environmentUpdates: Record<string, string> = {};
+  const localUpdates: Record<string, string> = {};
 
   const script = options?.script?.trim();
   if (script) {
@@ -294,6 +298,12 @@ export async function evaluateAssertions(
         updatedVariables[k] = v;
       }
     }
+    if (hookRes.environmentUpdates) {
+      Object.assign(environmentUpdates, hookRes.environmentUpdates);
+    }
+    if (hookRes.localUpdates) {
+      Object.assign(localUpdates, hookRes.localUpdates);
+    }
 
     if (hookRes.error) {
       results.push({
@@ -307,13 +317,17 @@ export async function evaluateAssertions(
     }
 
     hookRes.tests.forEach((t: HookTestResult, idx: number) => {
+      if (t.status === 'warn') {
+        logs.push(`[WARN] "${t.name}" had no assertions (${t.warning || 'skipped'})`);
+        return;
+      }
       results.push({
         id: `script_test_${idx}`,
         name: t.name,
         target: 'pm.test',
         operator: 'script',
         passed: t.passed,
-        error: t.error || t.warning,
+        error: t.error,
       });
     });
   }
@@ -331,5 +345,7 @@ export async function evaluateAssertions(
     results,
     logs,
     updatedVariables,
+    environmentUpdates,
+    localUpdates,
   };
 }
