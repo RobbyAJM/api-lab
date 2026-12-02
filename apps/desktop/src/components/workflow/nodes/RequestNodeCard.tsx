@@ -8,15 +8,13 @@ import {
   ExternalLink,
   Globe,
   Paperclip,
-  Plus,
   Radio,
   Send,
-  Sliders,
   XCircle,
 } from 'lucide-react';
 import { getHttpMethodColor } from '../../../utils/httpMethodUtils';
 import { countNodeOverrides } from '../../../utils/workflowRequestBuilders';
-import { getNodePortLayout } from '../../../utils/workflowSchema';
+import { doesWorkflowNodeUseFile, getNodePortLayout } from '../../../utils/workflowSchema';
 import { useWorkflowCanvasActions } from '../WorkflowCanvasContext';
 import type { WorkflowCanvasNodeData } from '../WorkflowNodeCard';
 import { WorkflowNodeFrame } from '../WorkflowNodeFrame';
@@ -44,11 +42,23 @@ export const RequestNodeCard: React.FC<RequestNodeCardProps> = ({
   const {
     activeEnvironmentName,
     workspaceEndpoints,
+    fileConnectedNodeIds,
+    connectingFrom,
     onOpenNodeSettings,
     onOpenEndpointTab,
   } = useWorkflowCanvasActions();
 
   const ports = getNodePortLayout(nodeType);
+  const showFilePort =
+    nodeType === 'http_request' &&
+    doesWorkflowNodeUseFile(data, {
+      hasConnectedFileEdge: fileConnectedNodeIds.has(id),
+      isDraggingFileConnection:
+        connectingFrom?.handleType === 'source' && connectingFrom.handleId === 'file',
+    });
+  const visibleInputs = showFilePort
+    ? ports.inputs
+    : ports.inputs.filter((port) => port.id !== 'file');
   const live = data.liveState;
 
   const boundEndpoint = data.endpoint_id
@@ -112,7 +122,7 @@ export const RequestNodeCard: React.FC<RequestNodeCardProps> = ({
       <Radio size={13} className="text-amber-400" />
     );
 
-  const maxPortRows = Math.max(ports.inputs.length, ports.outputs.length);
+  const maxPortRows = Math.max(visibleInputs.length, ports.outputs.length);
 
   return (
     <WorkflowNodeFrame
@@ -123,6 +133,7 @@ export const RequestNodeCard: React.FC<RequestNodeCardProps> = ({
       height={height}
       liveState={live}
       isMissingEndpoint={data.isMissingEndpoint}
+      settingsCount={overrideCount}
     >
       {/* Header Row */}
       <div className="h-9 px-3 border-b border-zinc-800/80 flex items-center justify-between gap-2 flex-shrink-0">
@@ -215,7 +226,7 @@ export const RequestNodeCard: React.FC<RequestNodeCardProps> = ({
       {/* Row-Aligned Named Port Section */}
       <div className="py-1.5 flex-1 flex flex-col justify-center gap-1 min-h-[52px]">
         {Array.from({ length: maxPortRows }).map((_, idx) => {
-          const inPort = ports.inputs[idx];
+          const inPort = visibleInputs[idx];
           const outPort = ports.outputs[idx];
           const isPassOutput =
             outPort?.id === 'success' || outPort?.id === 'on_logon';
@@ -291,7 +302,7 @@ export const RequestNodeCard: React.FC<RequestNodeCardProps> = ({
       </div>
 
       {/* Variables & Environment Metadata Row */}
-      <div className="px-3 h-7 border-t border-zinc-800/80 flex items-center justify-between gap-2 text-[10px] flex-shrink-0">
+      <div className="px-3 h-7 border-t border-zinc-800/80 rounded-b-[5px] flex items-center justify-between gap-2 text-[10px] flex-shrink-0">
         <button
           type="button"
           onClick={(e) => {
@@ -318,26 +329,6 @@ export const RequestNodeCard: React.FC<RequestNodeCardProps> = ({
           </span>
         </div>
       </div>
-
-      {/* Additional Settings / Overrides Footer */}
-      <button
-        type="button"
-        onClick={(e) => {
-          e.stopPropagation();
-          onOpenNodeSettings(id, 'inputs');
-        }}
-        className={`nodrag w-full h-8 px-3 border-t border-zinc-800/80 rounded-b-[5px] flex items-center justify-between text-[11px] transition-colors flex-shrink-0 ${
-          overrideCount > 0
-            ? 'text-primary bg-primary/5 hover:bg-primary/10'
-            : 'text-zinc-400 hover:text-zinc-100 hover:bg-zinc-850/60'
-        }`}
-        title="Override request body, headers, params, auth, or pre/post scripts"
-      >
-        <span className="inline-flex items-center gap-1.5">
-          {overrideCount > 0 ? <Sliders size={11} /> : <Plus size={12} />}
-          <span>Additional settings ({overrideCount})</span>
-        </span>
-      </button>
     </WorkflowNodeFrame>
   );
 };

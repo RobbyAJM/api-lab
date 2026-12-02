@@ -6,9 +6,13 @@ import {
   ResizeControlVariant,
 } from '@xyflow/react';
 import type { WorkflowNodeType } from '@api-lab/api-types';
-import { Copy, Trash2 } from 'lucide-react';
+import { Copy, Settings, Trash2 } from 'lucide-react';
 import type { WorkflowNodeLiveState } from '../../store/useWorkflowRunStore';
-import { getNodeSizeBounds } from '../../utils/workflowSchema';
+import {
+  getDefaultSettingsTabForNodeType,
+  getNodeSizeBounds,
+  isConfigurableWorkflowNodeType,
+} from '../../utils/workflowSchema';
 import { useWorkflowCanvasActions } from './WorkflowCanvasContext';
 
 interface WorkflowNodeFrameProps {
@@ -19,6 +23,7 @@ interface WorkflowNodeFrameProps {
   height?: number;
   liveState?: WorkflowNodeLiveState;
   isMissingEndpoint?: boolean;
+  settingsCount?: number;
   className?: string;
   children: React.ReactNode;
 }
@@ -44,6 +49,7 @@ export const WorkflowNodeFrame: React.FC<WorkflowNodeFrameProps> = ({
   height,
   liveState,
   isMissingEndpoint,
+  settingsCount,
   className = '',
   children,
 }) => {
@@ -52,6 +58,7 @@ export const WorkflowNodeFrame: React.FC<WorkflowNodeFrameProps> = ({
     canDeleteNode,
     onDuplicateNode,
     onDeleteNode,
+    onOpenNodeSettings,
     onNodeResizeStart,
     onNodeResize,
     onNodeResizeEnd,
@@ -87,6 +94,9 @@ export const WorkflowNodeFrame: React.FC<WorkflowNodeFrameProps> = ({
 
   const bounds = getNodeSizeBounds(nodeType);
   const deletable = canDeleteNode(nodeId, nodeType);
+  const configurable = isConfigurableWorkflowNodeType(nodeType);
+  const defaultSettingsTab = getDefaultSettingsTabForNodeType(nodeType);
+  const hasActiveSettings = typeof settingsCount === 'number' && settingsCount > 0;
   const toolbarVisible = (selected || hovered) && !resizing;
 
   const statusBorderClass = selected
@@ -136,6 +146,35 @@ export const WorkflowNodeFrame: React.FC<WorkflowNodeFrameProps> = ({
           onMouseLeave={handleLeave}
           className="workflow-toolbar-enter nodrag nopan flex items-center gap-0.5 px-1 py-0.5 rounded-[5px] bg-zinc-900 border border-zinc-750 shadow-lg"
         >
+          {configurable && (
+            <>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onOpenNodeSettings(nodeId, defaultSettingsTab);
+                }}
+                className={`flex items-center gap-1 px-1.5 py-1 rounded-[4px] text-[11px] font-medium transition-colors ${
+                  hasActiveSettings
+                    ? 'text-primary hover:bg-primary/10'
+                    : 'text-zinc-300 hover:text-zinc-100 hover:bg-zinc-800'
+                }`}
+                title={
+                  hasActiveSettings
+                    ? `Configure node settings (${settingsCount} active override${settingsCount === 1 ? '' : 's'})`
+                    : 'Configure node settings'
+                }
+                aria-label="Node settings"
+              >
+                <Settings size={12} />
+                <span>Setting</span>
+                {hasActiveSettings && (
+                  <span className="text-[10px] font-mono tabular-nums">({settingsCount})</span>
+                )}
+              </button>
+              <div className="w-px h-3.5 bg-zinc-800" />
+            </>
+          )}
           <button
             type="button"
             onClick={(e) => {
@@ -159,7 +198,7 @@ export const WorkflowNodeFrame: React.FC<WorkflowNodeFrameProps> = ({
             }}
             className={`flex items-center gap-1 px-1.5 py-1 rounded-[4px] text-[11px] font-medium transition-colors ${
               deletable
-                ? 'text-zinc-300 hover:text-red-400 hover:bg-red-950/40'
+                ? 'text-zinc-300 hover:text-semantic-error hover:bg-semantic-error/10'
                 : 'text-zinc-600 cursor-not-allowed'
             }`}
             title={

@@ -17,6 +17,7 @@ export interface ActiveConnectionDrag {
 export interface WorkflowCanvasContextValue {
   activeEnvironmentName: string | null;
   workspaceEndpoints: WorkspaceEndpointSummary[];
+  fileConnectedNodeIds: ReadonlySet<string>;
   canvasLocked: boolean;
   connectingFrom: ActiveConnectionDrag | null;
   canDeleteNode: (nodeId: string, nodeType: WorkflowNodeType) => boolean;
@@ -34,9 +35,12 @@ export interface WorkflowCanvasContextValue {
 
 const noop = () => {};
 
+const EMPTY_FILE_NODE_IDS: ReadonlySet<string> = new Set();
+
 const defaultContext: WorkflowCanvasContextValue = {
   activeEnvironmentName: null,
   workspaceEndpoints: [],
+  fileConnectedNodeIds: EMPTY_FILE_NODE_IDS,
   canvasLocked: false,
   connectingFrom: null,
   canDeleteNode: () => true,

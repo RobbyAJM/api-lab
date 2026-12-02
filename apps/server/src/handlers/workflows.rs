@@ -440,7 +440,7 @@ pub async fn list_workflows(
                    u.name AS triggered_by_name
             FROM workflow_runs r
             LEFT JOIN users u ON r.triggered_by = u.id
-            WHERE r.workflow_id = w.id
+            WHERE r.workflow_id = w.id AND r.deleted_at IS NULL
             ORDER BY r.started_at DESC
             LIMIT 1
         ) lr ON true
@@ -1064,7 +1064,7 @@ pub async fn list_workflow_runs(
                r.summary, r.started_at, r.finished_at
         FROM workflow_runs r
         LEFT JOIN users u ON r.triggered_by = u.id
-        WHERE r.workflow_id = $1
+        WHERE r.workflow_id = $1 AND r.deleted_at IS NULL
         ORDER BY r.started_at DESC
         LIMIT $2
         "#,
@@ -1184,14 +1184,18 @@ pub async fn create_workflow_run(
     .await
     .map_err(ApiError::Database)?;
 
-    // Prune older runs beyond MAX_RUNS_PER_WORKFLOW to keep PostgreSQL compact
+    // Soft-archive older active runs beyond MAX_RUNS_PER_WORKFLOW so all runs remain auditable in DB
     let _ = sqlx::query(
         r#"
-        DELETE FROM workflow_runs
+        UPDATE workflow_runs
+        SET deleted_at = NOW(),
+            deleted_by = NULL,
+            delete_reason = 'pruned'
         WHERE workflow_id = $1
+          AND deleted_at IS NULL
           AND id NOT IN (
               SELECT id FROM workflow_runs
-              WHERE workflow_id = $1
+              WHERE workflow_id = $1 AND deleted_at IS NULL
               ORDER BY started_at DESC
               LIMIT $2
           )
@@ -1228,12 +1232,21 @@ pub async fn delete_workflow_run(
     let ws_id = get_workspace_id_for_workflow(&state.pool, workflow_id).await?;
     let _ = get_workspace_role(&state.pool, ws_id, auth.user.id).await?;
 
-    let result = sqlx::query("DELETE FROM workflow_runs WHERE id = $1 AND workflow_id = $2")
-        .bind(run_id)
-        .bind(workflow_id)
-        .execute(&state.pool)
-        .await
-        .map_err(ApiError::Database)?;
+    let result = sqlx::query(
+        r#"
+        UPDATE workflow_runs
+        SET deleted_at = NOW(),
+            deleted_by = $3,
+            delete_reason = 'deleted'
+        WHERE id = $1 AND workflow_id = $2 AND deleted_at IS NULL
+        "#,
+    )
+    .bind(run_id)
+    .bind(workflow_id)
+    .bind(auth.user.id)
+    .execute(&state.pool)
+    .await
+    .map_err(ApiError::Database)?;
 
     if result.rows_affected() == 0 {
         return Err(ApiError::NotFound("workflow run not found".into()));
@@ -1257,11 +1270,20 @@ pub async fn clear_workflow_runs(
     let ws_id = get_workspace_id_for_workflow(&state.pool, workflow_id).await?;
     let _ = get_workspace_role(&state.pool, ws_id, auth.user.id).await?;
 
-    let result = sqlx::query("DELETE FROM workflow_runs WHERE workflow_id = $1")
-        .bind(workflow_id)
-        .execute(&state.pool)
-        .await
-        .map_err(ApiError::Database)?;
+    let result = sqlx::query(
+        r#"
+        UPDATE workflow_runs
+        SET deleted_at = NOW(),
+            deleted_by = $2,
+            delete_reason = 'cleared'
+        WHERE workflow_id = $1 AND deleted_at IS NULL
+        "#,
+    )
+    .bind(workflow_id)
+    .bind(auth.user.id)
+    .execute(&state.pool)
+    .await
+    .map_err(ApiError::Database)?;
 
     let _ = state.tx_ws.send(WsSyncEvent {
         workspace_id: ws_id,

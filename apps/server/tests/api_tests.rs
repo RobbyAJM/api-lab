@@ -12,7 +12,7 @@ use tokio::sync::broadcast;
 use tower::ServiceExt;
 use uuid::Uuid;
 
-async fn setup_app() -> axum::Router {
+async fn setup_app_with_pool() -> (axum::Router, sqlx::PgPool) {
     dotenvy::dotenv().ok();
 
     let db_url = std::env::var("DATABASE_URL")
@@ -36,14 +36,18 @@ async fn setup_app() -> axum::Router {
     let presence = Arc::new(tokio::sync::RwLock::new(std::collections::HashMap::new()));
 
     let state = Arc::new(AppState {
-        pool,
+        pool: pool.clone(),
         encryption_key,
         tx_ws,
         tx_presence,
         presence,
     });
 
-    create_router(state)
+    (create_router(state), pool)
+}
+
+async fn setup_app() -> axum::Router {
+    setup_app_with_pool().await.0
 }
 
 async fn parse_body<T: serde::de::DeserializeOwned>(body: Body) -> T {
@@ -1393,7 +1397,7 @@ async fn test_join_workspace_via_invitation_token() {
 
 #[tokio::test]
 async fn test_workflows_crud_same_workspace_and_blob_files() {
-    let app = setup_app().await;
+    let (app, pool) = setup_app_with_pool().await;
 
     // Register user with Workspace A
     let email = format!("wf_owner_{}@example.com", Uuid::new_v4());
@@ -1785,7 +1789,7 @@ async fn test_workflows_crud_same_workspace_and_blob_files() {
     assert!(found.last_run_is_draft);
     assert_eq!(found.last_run_by_name.as_deref(), Some("Workflow Owner"));
 
-    // 11. Delete single run & clear remaining runs
+    // 11. Soft-delete single run & soft-clear remaining runs (rows remain auditable in PostgreSQL)
     let del_run_req = Request::builder()
         .method("DELETE")
         .uri(format!("/api/v1/workflows/{wf_id}/runs/{}", run_2.id))
@@ -1795,6 +1799,28 @@ async fn test_workflows_crud_same_workspace_and_blob_files() {
     let res = app.clone().oneshot(del_run_req).await.unwrap();
     assert_eq!(res.status(), StatusCode::OK);
 
+    // Deleting the same run a second time returns 404 and preserves original audit fields
+    let del_run_again = Request::builder()
+        .method("DELETE")
+        .uri(format!("/api/v1/workflows/{wf_id}/runs/{}", run_2.id))
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .body(Body::empty())
+        .unwrap();
+    let res = app.clone().oneshot(del_run_again).await.unwrap();
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+
+    // Summary now falls back to run_1 (passed) since run_2 is soft-deleted
+    let list_wf_mid = Request::builder()
+        .method("GET")
+        .uri(format!("/api/v1/workspaces/{ws_a}/workflows"))
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .body(Body::empty())
+        .unwrap();
+    let list_mid: Vec<WorkflowSummary> =
+        parse_body(app.clone().oneshot(list_wf_mid).await.unwrap().into_body()).await;
+    let found_mid = list_mid.iter().find(|w| w.id == wf_id).unwrap();
+    assert_eq!(found_mid.last_run_status.as_deref(), Some("passed"));
+
     let clear_runs_req = Request::builder()
         .method("DELETE")
         .uri(format!("/api/v1/workflows/{wf_id}/runs"))
@@ -1803,6 +1829,8 @@ async fn test_workflows_crud_same_workspace_and_blob_files() {
         .unwrap();
     let res = app.clone().oneshot(clear_runs_req).await.unwrap();
     assert_eq!(res.status(), StatusCode::OK);
+    let clear_body: Value = parse_body(res.into_body()).await;
+    assert_eq!(clear_body["deleted"].as_u64(), Some(1));
 
     let list_runs_after = Request::builder()
         .method("GET")
@@ -1813,6 +1841,37 @@ async fn test_workflows_crud_same_workspace_and_blob_files() {
     let runs_after: Vec<rust_core::models::WorkflowRun> =
         parse_body(app.clone().oneshot(list_runs_after).await.unwrap().into_body()).await;
     assert!(runs_after.is_empty());
+
+    // Summary last_run_status is now None when all runs are soft-deleted
+    let list_wf_after = Request::builder()
+        .method("GET")
+        .uri(format!("/api/v1/workspaces/{ws_a}/workflows"))
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .body(Body::empty())
+        .unwrap();
+    let list_after: Vec<WorkflowSummary> =
+        parse_body(app.clone().oneshot(list_wf_after).await.unwrap().into_body()).await;
+    let found_after = list_after.iter().find(|w| w.id == wf_id).unwrap();
+    assert_eq!(found_after.last_run_status, None);
+
+    // Audit directly in PostgreSQL: both runs still exist with deleted_at, deleted_by, and distinct delete_reason
+    let audit_rows: Vec<(Uuid, Option<chrono::DateTime<chrono::Utc>>, Option<Uuid>, Option<String>)> =
+        sqlx::query_as(
+            "SELECT id, deleted_at, deleted_by, delete_reason FROM workflow_runs WHERE workflow_id = $1",
+        )
+        .bind(wf_id)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert_eq!(audit_rows.len(), 2);
+    let audit_run_2 = audit_rows.iter().find(|r| r.0 == run_2.id).unwrap();
+    assert!(audit_run_2.1.is_some());
+    assert_eq!(audit_run_2.2, Some(auth.user.id));
+    assert_eq!(audit_run_2.3.as_deref(), Some("deleted"));
+    let audit_run_1 = audit_rows.iter().find(|r| r.0 == run_1.id).unwrap();
+    assert!(audit_run_1.1.is_some());
+    assert_eq!(audit_run_1.2, Some(auth.user.id));
+    assert_eq!(audit_run_1.3.as_deref(), Some("cleared"));
 
     // 12. Verify folder_path & collection_type classification on workspace endpoints
     let swagger_root_req = Request::builder()

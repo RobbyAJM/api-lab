@@ -43,35 +43,35 @@ export const WORKFLOW_NODE_SIZE_BOUNDS: Record<WorkflowNodeType, WorkflowNodeSiz
   http_request: {
     defaultWidth: 304,
     minWidth: 264,
-    minHeight: 196,
+    minHeight: 176,
     maxWidth: 680,
     maxHeight: 620,
   },
   grpc_unary: {
     defaultWidth: 304,
     minWidth: 264,
-    minHeight: 196,
+    minHeight: 176,
     maxWidth: 680,
     maxHeight: 620,
   },
   grpc_stream: {
     defaultWidth: 304,
     minWidth: 264,
-    minHeight: 204,
+    minHeight: 184,
     maxWidth: 680,
     maxHeight: 620,
   },
   fix_session: {
     defaultWidth: 304,
     minWidth: 264,
-    minHeight: 204,
+    minHeight: 184,
     maxWidth: 680,
     maxHeight: 620,
   },
   fix_send: {
     defaultWidth: 288,
     minWidth: 252,
-    minHeight: 170,
+    minHeight: 156,
     maxWidth: 640,
     maxHeight: 540,
   },
@@ -87,7 +87,7 @@ export const WORKFLOW_NODE_SIZE_BOUNDS: Record<WorkflowNodeType, WorkflowNodeSiz
     defaultWidth: 320,
     defaultHeight: 224,
     minWidth: 256,
-    minHeight: 176,
+    minHeight: 156,
     maxWidth: 880,
     maxHeight: 780,
   },
@@ -131,6 +131,62 @@ export const WORKFLOW_NODE_SIZE_BOUNDS: Record<WorkflowNodeType, WorkflowNodeSiz
 
 export function getNodeSizeBounds(type: WorkflowNodeType): WorkflowNodeSizeBounds {
   return WORKFLOW_NODE_SIZE_BOUNDS[type] || WORKFLOW_NODE_SIZE_BOUNDS.http_request;
+}
+
+/**
+ * Returns true when a workflow node type supports inspector configuration via the toolbar `Setting` action.
+ */
+export function isConfigurableWorkflowNodeType(type: WorkflowNodeType): boolean {
+  return type !== 'note';
+}
+
+/**
+ * Picks the most relevant Inspector tab to open when clicking `Setting` on a workflow node toolbar.
+ */
+export function getDefaultSettingsTabForNodeType(
+  type: WorkflowNodeType
+): 'config' | 'inputs' | 'assert' {
+  switch (type) {
+    case 'http_request':
+    case 'grpc_unary':
+    case 'grpc_stream':
+    case 'fix_session':
+      return 'inputs';
+    case 'assert':
+    case 'condition':
+      return 'assert';
+    default:
+      return 'config';
+  }
+}
+
+/**
+ * Determines whether a request node actively uses a file from workflow stored files
+ * (via binary_file_id, enabled multipart file binding, a connected File Asset edge,
+ * or while the user is actively dragging a wire from a File Asset output port).
+ */
+export function doesWorkflowNodeUseFile(
+  data: Pick<WorkflowNodeData, 'binary_file_id' | 'multipart_bindings'>,
+  options?: {
+    hasConnectedFileEdge?: boolean;
+    isDraggingFileConnection?: boolean;
+  }
+): boolean {
+  if (options?.hasConnectedFileEdge || options?.isDraggingFileConnection) {
+    return true;
+  }
+  if (typeof data.binary_file_id === 'string' && data.binary_file_id.trim().length > 0) {
+    return true;
+  }
+  if (Array.isArray(data.multipart_bindings)) {
+    return data.multipart_bindings.some(
+      (binding) =>
+        binding.enabled !== false &&
+        typeof binding.workflow_file_id === 'string' &&
+        binding.workflow_file_id.trim().length > 0
+    );
+  }
+  return false;
 }
 
 export function clampNodeSize(

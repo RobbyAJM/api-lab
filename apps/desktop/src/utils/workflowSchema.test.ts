@@ -7,11 +7,14 @@ import {
   createDefaultWorkflowDefinition,
   createNodeForEndpoint,
   createUtilityNode,
+  doesWorkflowNodeUseFile,
   duplicateWorkflowNode,
   findMissingEndpointNodeIds,
   formatFileSize,
+  getDefaultSettingsTabForNodeType,
   getNodePortLayout,
   getWorkflowProtocols,
+  isConfigurableWorkflowNodeType,
   isWorkflowDirty,
   isWorkflowEmpty,
   validateWorkflowConnection,
@@ -208,5 +211,42 @@ describe('workflowSchema', () => {
     // Mutating duplicate does not mutate original
     dup.data.override_headers![0][1] = 'mutated';
     assert.equal(sourceHttp.data.override_headers![0][1], '1');
+  });
+
+  it('determines configurable node types, default settings tab, and workflow file usage accurately', () => {
+    assert.equal(isConfigurableWorkflowNodeType('http_request'), true);
+    assert.equal(isConfigurableWorkflowNodeType('condition'), true);
+    assert.equal(isConfigurableWorkflowNodeType('display'), true);
+    assert.equal(isConfigurableWorkflowNodeType('note'), false);
+
+    assert.equal(getDefaultSettingsTabForNodeType('http_request'), 'inputs');
+    assert.equal(getDefaultSettingsTabForNodeType('grpc_unary'), 'inputs');
+    assert.equal(getDefaultSettingsTabForNodeType('condition'), 'assert');
+    assert.equal(getDefaultSettingsTabForNodeType('assert'), 'assert');
+    assert.equal(getDefaultSettingsTabForNodeType('display'), 'config');
+    assert.equal(getDefaultSettingsTabForNodeType('transform'), 'config');
+
+    // No file configured or connected -> File row hidden
+    assert.equal(doesWorkflowNodeUseFile({}), false);
+    assert.equal(
+      doesWorkflowNodeUseFile({
+        multipart_bindings: [
+          { field_name: 'note', text_value: 'plain text', enabled: true },
+          { field_name: 'disabled_file', workflow_file_id: 'f1', enabled: false },
+        ],
+      }),
+      false
+    );
+
+    // Binary file, enabled multipart workflow file, connected file edge, or active file drag -> File row shown
+    assert.equal(doesWorkflowNodeUseFile({ binary_file_id: 'file-123' }), true);
+    assert.equal(
+      doesWorkflowNodeUseFile({
+        multipart_bindings: [{ field_name: 'avatar', workflow_file_id: 'file-456', enabled: true }],
+      }),
+      true
+    );
+    assert.equal(doesWorkflowNodeUseFile({}, { hasConnectedFileEdge: true }), true);
+    assert.equal(doesWorkflowNodeUseFile({}, { isDraggingFileConnection: true }), true);
   });
 });

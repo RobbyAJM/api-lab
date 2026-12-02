@@ -294,6 +294,7 @@ const WorkflowEditorInner: React.FC<{ workflow: Workflow }> = ({ workflow }) => 
   const prevRfNodesRef = useRef<ProjectedCanvasNode[] | undefined>(undefined);
   const prevRfEdgesRef = useRef<ProjectedCanvasEdge[] | undefined>(undefined);
   const prevMissingEndpointIdsRef = useRef<ReadonlySet<string>>(EMPTY_ID_SET);
+  const prevFileConnectedNodeIdsRef = useRef<ReadonlySet<string>>(EMPTY_ID_SET);
   const connectingFromRef = useRef<ActiveConnectionDrag | null>(null);
   const autoLayoutTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -546,6 +547,20 @@ const WorkflowEditorInner: React.FC<{ workflow: Workflow }> = ({ workflow }) => 
     prevMissingEndpointIdsRef.current = next;
     return next;
   }, [definition, workspaceEndpoints]);
+
+  const fileConnectedNodeIds = useMemo(() => {
+    const next = new Set<string>();
+    for (const edge of definition.edges) {
+      if (edge.targetHandle === 'file') {
+        next.add(edge.target);
+      }
+    }
+    if (areStringSetsEqual(prevFileConnectedNodeIdsRef.current, next)) {
+      return prevFileConnectedNodeIdsRef.current;
+    }
+    prevFileConnectedNodeIdsRef.current = next;
+    return next;
+  }, [definition.edges]);
 
   const primarySelectedNodeId = useMemo(
     () => getPrimarySelectedNodeId(selectedNodeIds, definition.nodes),
@@ -1439,6 +1454,7 @@ const WorkflowEditorInner: React.FC<{ workflow: Workflow }> = ({ workflow }) => 
     () => ({
       activeEnvironmentName,
       workspaceEndpoints,
+      fileConnectedNodeIds,
       canvasLocked,
       connectingFrom,
       canDeleteNode,
@@ -1456,6 +1472,7 @@ const WorkflowEditorInner: React.FC<{ workflow: Workflow }> = ({ workflow }) => 
     [
       activeEnvironmentName,
       workspaceEndpoints,
+      fileConnectedNodeIds,
       canvasLocked,
       connectingFrom,
       canDeleteNode,

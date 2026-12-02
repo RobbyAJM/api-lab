@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { Handle, Position } from '@xyflow/react';
 import type { WorkflowDisplayFormat, WorkflowNode } from '@api-lab/api-types';
-import { Check, ChevronDown, Copy, Info, Monitor, Plus } from 'lucide-react';
+import { Check, ChevronDown, Copy, Info, Monitor } from 'lucide-react';
 import { countNodeOverrides } from '../../../utils/workflowRequestBuilders';
 import { useWorkflowCanvasActions } from '../WorkflowCanvasContext';
 import type { WorkflowCanvasNodeData } from '../WorkflowNodeCard';
@@ -22,7 +22,7 @@ export const DisplayNodeCard: React.FC<DisplayNodeCardProps> = ({
   width,
   height,
 }) => {
-  const { onUpdateNodeData, onOpenNodeSettings } = useWorkflowCanvasActions();
+  const { onUpdateNodeData } = useWorkflowCanvasActions();
   const [copied, setCopied] = useState(false);
 
   const format: WorkflowDisplayFormat = data.display_format || 'auto';
@@ -97,6 +97,7 @@ export const DisplayNodeCard: React.FC<DisplayNodeCardProps> = ({
       width={width}
       height={height}
       liveState={live}
+      settingsCount={settingsCount}
     >
       {/* Header Row */}
       <div className="h-9 px-3 border-b border-zinc-800/80 flex items-center justify-between gap-2 flex-shrink-0">
@@ -181,7 +182,7 @@ export const DisplayNodeCard: React.FC<DisplayNodeCardProps> = ({
       </div>
 
       {/* Live Output Viewport */}
-      <div className="nodrag nowheel flex-1 min-h-[72px] overflow-auto px-3 py-2 bg-zinc-950/60 select-text">
+      <div className="nodrag nowheel flex-1 min-h-[72px] overflow-auto px-3 py-2 bg-zinc-950/60 rounded-b-[5px] select-text">
         {!live || live.status === 'idle' ? (
           <div className="h-full flex items-center justify-center text-[11px] text-zinc-500 text-center px-2">
             Run workflow to display live results
@@ -232,19 +233,6 @@ export const DisplayNodeCard: React.FC<DisplayNodeCardProps> = ({
           </pre>
         )}
       </div>
-
-      {/* Footer */}
-      <button
-        type="button"
-        onClick={(e) => {
-          e.stopPropagation();
-          onOpenNodeSettings(id, 'config');
-        }}
-        className="nodrag w-full h-8 px-3 border-t border-zinc-800/80 rounded-b-[5px] flex items-center gap-1.5 text-[11px] text-zinc-400 hover:text-zinc-100 hover:bg-zinc-850/60 transition-colors flex-shrink-0"
-      >
-        <Plus size={12} />
-        <span>Additional settings ({settingsCount})</span>
-      </button>
     </WorkflowNodeFrame>
   );
 };
