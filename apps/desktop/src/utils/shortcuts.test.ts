@@ -508,3 +508,48 @@ test('searchUnifiedCommandPalette: sorts items descending by latest action times
   assert.equal(epResults[0].endpoint.id, 'ep1');
   assert.equal(epResults[1].endpoint.id, 'ep2');
 });
+
+test('searchEndpointsForCommandPalette: resolves parent folder hierarchy, collection type, and matches folder queries', () => {
+  const collections: Collection[] = [
+    { id: 'c1', workspace_id: 'w1', name: 'NuTrade HTTP', sort_order: 0, created_at: '', updated_at: '' },
+  ];
+  const endpoints = [
+    {
+      id: 'ep_mgr',
+      collection_id: 'c1',
+      collection_name: 'NuTrade HTTP',
+      collection_type: 'swagger' as const,
+      folder_id: 'f2',
+      folder_path: ['Manager', 'Sessions'],
+      name: 'RevokeAll',
+      protocol: 'http' as const,
+      config: { method: 'POST', url: 'http://localhost/manager/api/v1/sessions/revoke-all' },
+      sort_order: 0,
+      version: 1,
+      created_at: '',
+      updated_at: '',
+    },
+    {
+      id: 'ep_cli',
+      collection_id: 'c1',
+      collection_name: 'NuTrade HTTP',
+      collection_type: 'normal' as const,
+      folder_id: 'f3',
+      folder_path: ['Client', 'Profile'],
+      name: 'RevokeAll',
+      protocol: 'http' as const,
+      config: { method: 'POST', url: 'http://localhost/client/api/v1/profile/revoke-all' },
+      sort_order: 1,
+      version: 1,
+      created_at: '',
+      updated_at: '',
+    },
+  ];
+
+  const results = searchEndpointsForCommandPalette(endpoints, collections, 'sessions revokeall');
+  assert.equal(results.length, 1);
+  assert.equal(results[0].endpoint.id, 'ep_mgr');
+  assert.deepEqual(results[0].folderPath, ['Manager', 'Sessions']);
+  assert.equal(results[0].breadcrumb, 'NuTrade HTTP / Manager / Sessions');
+  assert.equal(results[0].collectionType, 'swagger');
+});

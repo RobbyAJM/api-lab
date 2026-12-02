@@ -1,5 +1,6 @@
 export type Role = 'admin' | 'developer';
 export type Protocol = 'http' | 'grpc' | 'fix';
+export type CollectionType = 'normal' | 'grpc' | 'swagger';
 export type InvitationStatus = 'pending' | 'accepted' | 'revoked';
 
 export interface UserSummary {
@@ -615,8 +616,55 @@ export interface WorkflowSummary {
   file_count: number;
   last_run_status?: WorkflowRunStatus | null;
   last_run_at?: string | null;
+  last_run_version?: number | null;
+  last_run_is_draft?: boolean;
+  last_run_by_name?: string | null;
   created_at: string;
   updated_at: string;
+}
+
+export interface WorkflowRunUser {
+  id: string;
+  name: string;
+  email: string;
+  avatar: string;
+}
+
+export interface WorkflowRunStepSummary {
+  nodeId: string;
+  nodeLabel: string;
+  nodeType?: WorkflowNodeType;
+  protocol?: Protocol;
+  status: string;
+  statusCodeLabel?: string;
+  targetLabel?: string;
+  durationMs: number;
+  error?: string;
+  assertionsPassed: number;
+  assertionsFailed: number;
+  failedAssertions?: string[];
+  triggerIndex?: number;
+}
+
+export interface WorkflowRunSummaryMeta {
+  protocols?: Protocol[];
+  nodeCount?: number;
+  edgeCount?: number;
+  passedSteps?: number;
+  failedSteps?: number;
+  skippedSteps?: number;
+  stopOnFailure?: boolean;
+  envSyncedKeys?: string[];
+  triggerCount?: number;
+  firstErrorNodeId?: string;
+  firstErrorNodeLabel?: string;
+  firstErrorMessage?: string;
+}
+
+export interface WorkflowRunSummaryPayload {
+  steps?: WorkflowRunStepSummary[];
+  meta?: WorkflowRunSummaryMeta;
+  [key: string]: any;
 }
 
 export interface WorkflowRun {
@@ -624,17 +672,25 @@ export interface WorkflowRun {
   workflow_id: string;
   workspace_id: string;
   triggered_by?: string | null;
+  triggered_by_user?: WorkflowRunUser | null;
+  workflow_version?: number | null;
+  workflow_is_draft?: boolean;
+  environment_id?: string | null;
+  environment_name?: string | null;
+  client_version?: string | null;
   mode: WorkflowRunMode;
   status: WorkflowRunStatus;
   total_steps: number;
   passed_assertions: number;
   failed_assertions: number;
   duration_ms: number;
-  summary: Record<string, any>;
+  summary: WorkflowRunSummaryPayload;
   started_at: string;
   finished_at?: string | null;
 }
 
 export interface WorkspaceEndpointSummary extends Endpoint {
   collection_name: string;
+  collection_type?: CollectionType;
+  folder_path?: string[];
 }

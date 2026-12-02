@@ -20,6 +20,7 @@ import { ConfirmDeleteModal } from '../common/ConfirmDeleteModal';
 import { FloatingPortal } from '../common/FloatingPortal';
 import { Skeleton } from '../common/Skeleton';
 import { closeAllContextMenus, CONTEXT_MENU_CLOSE_EVENT } from '../../utils/contextMenu';
+import { formatRelativeRunTime } from '../../utils/workflowRunHistory';
 
 export const WorkflowSidebarPanel: React.FC<{
   isScrolling: boolean;
@@ -294,12 +295,46 @@ export const WorkflowSidebarPanel: React.FC<{
               : wf.last_run_status;
 
             const statusDotClass = isRunning
-              ? 'bg-emerald-400 animate-pulse'
+              ? 'bg-semantic-success animate-pulse'
               : effectiveStatus === 'passed'
-              ? 'bg-emerald-500'
+              ? 'bg-semantic-success'
               : effectiveStatus === 'failed' || effectiveStatus === 'error'
-              ? 'bg-red-500'
+              ? 'bg-semantic-error'
               : 'bg-zinc-600';
+
+            const lastRunTooltipParts: string[] = [];
+            if (isRunning) {
+              lastRunTooltipParts.push('Running / Listening');
+            } else if (effectiveStatus) {
+              lastRunTooltipParts.push(`Last run: ${effectiveStatus.toUpperCase()}`);
+              if (wf.last_run_version) {
+                lastRunTooltipParts.push(
+                  `v${wf.last_run_version}${wf.last_run_is_draft ? ' (draft)' : ''}`
+                );
+              }
+              if (wf.last_run_by_name) {
+                lastRunTooltipParts.push(`by ${wf.last_run_by_name}`);
+              }
+              if (wf.last_run_at) {
+                lastRunTooltipParts.push(new Date(wf.last_run_at).toLocaleString());
+              }
+            } else {
+              lastRunTooltipParts.push('Idle');
+            }
+            const lastRunTooltip = lastRunTooltipParts.join(' · ');
+
+            const compactLastRunLabel =
+              !isRunning && (wf.last_run_version || wf.last_run_by_name)
+                ? [
+                    wf.last_run_version
+                      ? `v${wf.last_run_version}${wf.last_run_is_draft ? '*' : ''}`
+                      : null,
+                    wf.last_run_by_name ? wf.last_run_by_name.split(/\s+/)[0] : null,
+                    wf.last_run_at ? formatRelativeRunTime(wf.last_run_at) : null,
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')
+                : null;
 
             return (
               <div
@@ -365,7 +400,7 @@ export const WorkflowSidebarPanel: React.FC<{
                       <div className="flex items-center gap-1.5 min-w-0">
                         <span
                           className={`w-1.5 h-1.5 rounded-full flex-shrink-0 ${statusDotClass}`}
-                          title={isRunning ? 'Running / Listening' : effectiveStatus || 'Idle'}
+                          title={lastRunTooltip}
                         />
                         <span className="text-xs font-medium truncate">{wf.name}</span>
                       </div>
@@ -375,7 +410,7 @@ export const WorkflowSidebarPanel: React.FC<{
                     </div>
 
                     <div className="flex items-center justify-between gap-1.5 mt-1 pl-3">
-                      <div className="flex items-center gap-1 flex-wrap">
+                      <div className="flex items-center gap-1 flex-wrap min-w-0">
                         {wf.protocols.length === 0 ? (
                           <span className="text-[9px] font-mono text-zinc-500">EMPTY</span>
                         ) : (
@@ -384,20 +419,28 @@ export const WorkflowSidebarPanel: React.FC<{
                               key={proto}
                               className={`text-[9px] font-mono uppercase px-1 rounded border ${
                                 proto === 'http'
-                                  ? 'text-emerald-400 border-emerald-900/60 bg-emerald-950/30'
+                                  ? 'text-semantic-success border-semantic-success/35 bg-semantic-success/10'
                                   : proto === 'grpc'
-                                  ? 'text-amber-400 border-amber-900/60 bg-amber-950/30'
-                                  : 'text-blue-300 border-blue-900/60 bg-blue-950/30'
+                                  ? 'text-secondary border-secondary/35 bg-secondary/10'
+                                  : 'text-semantic-info border-semantic-info/35 bg-semantic-info/10'
                               }`}
                             >
                               {proto}
                             </span>
                           ))
                         )}
+                        {compactLastRunLabel && (
+                          <span
+                            className="text-[9px] font-mono text-zinc-500 truncate max-w-[120px] ml-0.5"
+                            title={lastRunTooltip}
+                          >
+                            {compactLastRunLabel}
+                          </span>
+                        )}
                       </div>
                       {wf.file_count > 0 && (
                         <span
-                          className="flex items-center gap-0.5 text-[10px] font-mono text-zinc-500 tabular-nums"
+                          className="flex items-center gap-0.5 text-[10px] font-mono text-zinc-500 tabular-nums flex-shrink-0"
                           title={`${wf.file_count} stored file${wf.file_count === 1 ? '' : 's'}`}
                         >
                           <Paperclip size={10} />

@@ -7,12 +7,14 @@ use axum::Json;
 use chrono::{DateTime, Utc};
 use rust_core::dto::{
     default_workflow_definition, extract_referenced_endpoint_ids, extract_referenced_file_ids,
-    remap_definition_file_ids, validate_workflow_file_size, CreateWorkflowDto,
-    CreateWorkflowRunDto, UpdateWorkflowDto, WorkflowDetailResponse, WorkflowSummary,
-    WorkspaceEndpointSummary, WsSyncEvent, MAX_FILES_PER_WORKFLOW, MAX_RUNS_PER_WORKFLOW,
-    MAX_WORKFLOW_FILE_BYTES,
+    is_grpc_folder_node, is_swagger_folder_node, normalize_optional_run_label,
+    remap_definition_file_ids, resolve_endpoint_collection_type, resolve_folder_path,
+    resolve_workflow_run_version, validate_workflow_file_size, CreateWorkflowDto,
+    CreateWorkflowRunDto, FolderHierarchyNode, UpdateWorkflowDto, WorkflowDetailResponse,
+    WorkflowSummary, WorkspaceEndpointSummary, WsSyncEvent, MAX_FILES_PER_WORKFLOW,
+    MAX_RUNS_PER_WORKFLOW, MAX_WORKFLOW_FILE_BYTES, MAX_WORKFLOW_RUN_SUMMARY_BYTES,
 };
-use rust_core::models::{Protocol, Workflow, WorkflowFileMeta, WorkflowRun};
+use rust_core::models::{Protocol, Workflow, WorkflowFileMeta, WorkflowRun, WorkflowRunUser};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -89,6 +91,14 @@ struct WorkflowRunRow {
     workflow_id: Uuid,
     workspace_id: Uuid,
     triggered_by: Option<Uuid>,
+    triggered_by_name: Option<String>,
+    triggered_by_email: Option<String>,
+    triggered_by_avatar: Option<String>,
+    workflow_version: Option<i32>,
+    workflow_is_draft: bool,
+    environment_id: Option<Uuid>,
+    environment_name: Option<String>,
+    client_version: Option<String>,
     mode: String,
     status: String,
     total_steps: i32,
@@ -102,11 +112,32 @@ struct WorkflowRunRow {
 
 impl From<WorkflowRunRow> for WorkflowRun {
     fn from(row: WorkflowRunRow) -> Self {
+        let triggered_by_user = match (
+            row.triggered_by,
+            row.triggered_by_name,
+            row.triggered_by_email,
+            row.triggered_by_avatar,
+        ) {
+            (Some(id), Some(name), Some(email), Some(avatar)) => Some(WorkflowRunUser {
+                id,
+                name,
+                email,
+                avatar,
+            }),
+            _ => None,
+        };
+
         Self {
             id: row.id,
             workflow_id: row.workflow_id,
             workspace_id: row.workspace_id,
             triggered_by: row.triggered_by,
+            triggered_by_user,
+            workflow_version: row.workflow_version,
+            workflow_is_draft: row.workflow_is_draft,
+            environment_id: row.environment_id,
+            environment_name: row.environment_name,
+            client_version: row.client_version,
             mode: row.mode,
             status: row.status,
             total_steps: row.total_steps,
@@ -125,6 +156,7 @@ struct WorkspaceEndpointRow {
     id: Uuid,
     collection_id: Uuid,
     collection_name: String,
+    collection_settings: serde_json::Value,
     folder_id: Option<Uuid>,
     name: String,
     protocol: String,
@@ -133,6 +165,17 @@ struct WorkspaceEndpointRow {
     version: i32,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
+}
+
+#[derive(sqlx::FromRow)]
+struct WorkspaceFolderRow {
+    id: Uuid,
+    collection_id: Uuid,
+    parent_folder_id: Option<Uuid>,
+    name: String,
+    grpc_url: Option<String>,
+    swagger_url: Option<String>,
+    settings: serde_json::Value,
 }
 
 #[derive(sqlx::FromRow)]
@@ -147,6 +190,9 @@ struct WorkflowSummaryRow {
     file_count: i64,
     last_run_status: Option<String>,
     last_run_at: Option<DateTime<Utc>>,
+    last_run_version: Option<i32>,
+    last_run_is_draft: Option<bool>,
+    last_run_by_name: Option<String>,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
 }
@@ -246,8 +292,8 @@ pub async fn list_workspace_endpoints(
 
     let rows: Vec<WorkspaceEndpointRow> = sqlx::query_as(
         r#"
-        SELECT e.id, e.collection_id, c.name AS collection_name, e.folder_id,
-               e.name, e.protocol, e.config, e.sort_order, e.version, e.created_at, e.updated_at
+        SELECT e.id, e.collection_id, c.name AS collection_name, c.settings AS collection_settings,
+               e.folder_id, e.name, e.protocol, e.config, e.sort_order, e.version, e.created_at, e.updated_at
         FROM endpoints e
         JOIN collections c ON e.collection_id = c.id
         WHERE c.workspace_id = $1
@@ -259,15 +305,90 @@ pub async fn list_workspace_endpoints(
     .await
     .map_err(ApiError::Database)?;
 
+    let folder_rows: Vec<WorkspaceFolderRow> = sqlx::query_as(
+        r#"
+        SELECT cf.id, cf.collection_id, cf.parent_folder_id, cf.name,
+               cf.grpc_url, cf.swagger_url, cf.settings
+        FROM collection_folders cf
+        JOIN collections c ON cf.collection_id = c.id
+        WHERE c.workspace_id = $1
+        "#,
+    )
+    .bind(workspace_id)
+    .fetch_all(&state.pool)
+    .await
+    .map_err(ApiError::Database)?;
+
+    // Build lookup map of folders and collection-level signals for type classification
+    let mut folders_map: HashMap<Uuid, FolderHierarchyNode> = HashMap::with_capacity(folder_rows.len());
+    let mut folder_collection_ids: Vec<(Uuid, Uuid)> = Vec::with_capacity(folder_rows.len());
+    for f in folder_rows {
+        folder_collection_ids.push((f.id, f.collection_id));
+        folders_map.insert(
+            f.id,
+            FolderHierarchyNode {
+                parent_folder_id: f.parent_folder_id,
+                name: f.name,
+                grpc_url: f.grpc_url,
+                swagger_url: f.swagger_url,
+                settings: f.settings,
+            },
+        );
+    }
+
+    let mut collection_settings_map: HashMap<Uuid, &serde_json::Value> = HashMap::new();
+    let mut collection_all_grpc: HashMap<Uuid, bool> = HashMap::new();
+    for row in &rows {
+        collection_settings_map
+            .entry(row.collection_id)
+            .or_insert(&row.collection_settings);
+        let is_grpc = row.protocol.eq_ignore_ascii_case("grpc");
+        collection_all_grpc
+            .entry(row.collection_id)
+            .and_modify(|all| *all = *all && is_grpc)
+            .or_insert(is_grpc);
+    }
+
+    let mut collection_has_swagger: HashSet<Uuid> = HashSet::new();
+    let mut collection_has_grpc: HashSet<Uuid> = HashSet::new();
+    let empty_settings = serde_json::json!({});
+    for (folder_id, collection_id) in folder_collection_ids {
+        if let Some(node) = folders_map.get(&folder_id) {
+            let coll_settings = collection_settings_map
+                .get(&collection_id)
+                .copied()
+                .unwrap_or(&empty_settings);
+            if is_swagger_folder_node(folder_id, node, coll_settings) {
+                collection_has_swagger.insert(collection_id);
+            }
+            if is_grpc_folder_node(folder_id, node, coll_settings) {
+                collection_has_grpc.insert(collection_id);
+            }
+        }
+    }
+
     let mut out = Vec::with_capacity(rows.len());
     for row in rows {
         let protocol = Protocol::from_str_opt(&row.protocol)
             .ok_or_else(|| ApiError::Internal("corrupted endpoint protocol".into()))?;
+        let folder_path = resolve_folder_path(row.folder_id, &folders_map);
+        let collection_type = resolve_endpoint_collection_type(
+            row.folder_id,
+            protocol,
+            &row.config,
+            &row.collection_settings,
+            &folders_map,
+            collection_has_swagger.contains(&row.collection_id),
+            collection_has_grpc.contains(&row.collection_id),
+            collection_all_grpc.get(&row.collection_id).copied().unwrap_or(false),
+        );
         out.push(WorkspaceEndpointSummary {
             id: row.id,
             collection_id: row.collection_id,
             collection_name: row.collection_name,
+            collection_type,
             folder_id: row.folder_id,
+            folder_path,
             name: row.name,
             protocol,
             config: row.config,
@@ -303,6 +424,9 @@ pub async fn list_workflows(
             COALESCE(f.cnt, 0) AS file_count,
             lr.status AS last_run_status,
             lr.started_at AS last_run_at,
+            lr.workflow_version AS last_run_version,
+            lr.workflow_is_draft AS last_run_is_draft,
+            lr.triggered_by_name AS last_run_by_name,
             w.created_at,
             w.updated_at
         FROM workflows w
@@ -312,8 +436,10 @@ pub async fn list_workflows(
             GROUP BY workflow_id
         ) f ON f.workflow_id = w.id
         LEFT JOIN LATERAL (
-            SELECT status, started_at
+            SELECT r.status, r.started_at, r.workflow_version, r.workflow_is_draft,
+                   u.name AS triggered_by_name
             FROM workflow_runs r
+            LEFT JOIN users u ON r.triggered_by = u.id
             WHERE r.workflow_id = w.id
             ORDER BY r.started_at DESC
             LIMIT 1
@@ -343,6 +469,9 @@ pub async fn list_workflows(
                 file_count: row.file_count,
                 last_run_status: row.last_run_status,
                 last_run_at: row.last_run_at,
+                last_run_version: row.last_run_version,
+                last_run_is_draft: row.last_run_is_draft.unwrap_or(false),
+                last_run_by_name: row.last_run_by_name,
                 created_at: row.created_at,
                 updated_at: row.updated_at,
             }
@@ -924,12 +1053,19 @@ pub async fn list_workflow_runs(
 
     let rows: Vec<WorkflowRunRow> = sqlx::query_as(
         r#"
-        SELECT id, workflow_id, workspace_id, triggered_by, mode, status,
-               total_steps, passed_assertions, failed_assertions, duration_ms,
-               summary, started_at, finished_at
-        FROM workflow_runs
-        WHERE workflow_id = $1
-        ORDER BY started_at DESC
+        SELECT r.id, r.workflow_id, r.workspace_id, r.triggered_by,
+               u.name AS triggered_by_name,
+               u.email AS triggered_by_email,
+               u.avatar AS triggered_by_avatar,
+               r.workflow_version, r.workflow_is_draft,
+               r.environment_id, r.environment_name, r.client_version,
+               r.mode, r.status,
+               r.total_steps, r.passed_assertions, r.failed_assertions, r.duration_ms,
+               r.summary, r.started_at, r.finished_at
+        FROM workflow_runs r
+        LEFT JOIN users u ON r.triggered_by = u.id
+        WHERE r.workflow_id = $1
+        ORDER BY r.started_at DESC
         LIMIT $2
         "#,
     )
@@ -960,6 +1096,50 @@ pub async fn create_workflow_run(
         ));
     }
 
+    let summary_size = serde_json::to_vec(&dto.summary).map(|v| v.len()).unwrap_or(0);
+    if summary_size > MAX_WORKFLOW_RUN_SUMMARY_BYTES {
+        return Err(ApiError::PayloadTooLarge(format!(
+            "workflow run summary exceeds maximum allowed size of {MAX_WORKFLOW_RUN_SUMMARY_BYTES} bytes"
+        )));
+    }
+
+    let (current_db_version,): (i32,) = sqlx::query_as(
+        "SELECT version FROM workflows WHERE id = $1",
+    )
+    .bind(workflow_id)
+    .fetch_optional(&state.pool)
+    .await
+    .map_err(ApiError::Database)?
+    .ok_or_else(|| ApiError::NotFound("workflow not found".into()))?;
+
+    let workflow_version = resolve_workflow_run_version(dto.workflow_version, current_db_version);
+    let workflow_is_draft = dto.workflow_is_draft.unwrap_or(false);
+    let mut environment_name = normalize_optional_run_label(dto.environment_name.as_deref(), 255);
+    let client_version = normalize_optional_run_label(dto.client_version.as_deref(), 64);
+
+    // Validate optional environment_id belongs to this workspace; gracefully drop FK if missing/deleted mid-run
+    let validated_environment_id = if let Some(env_id) = dto.environment_id {
+        let matched_env: Option<(String,)> = sqlx::query_as(
+            "SELECT name FROM environments WHERE id = $1 AND workspace_id = $2",
+        )
+        .bind(env_id)
+        .bind(ws_id)
+        .fetch_optional(&state.pool)
+        .await
+        .map_err(ApiError::Database)?;
+
+        if let Some((db_env_name,)) = matched_env {
+            if environment_name.is_none() {
+                environment_name = normalize_optional_run_label(Some(&db_env_name), 255);
+            }
+            Some(env_id)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
     let run_id = Uuid::new_v4();
     let started_at = dto.started_at.unwrap_or_else(Utc::now);
     let finished_at = dto.finished_at.or_else(|| Some(Utc::now()));
@@ -967,13 +1147,18 @@ pub async fn create_workflow_run(
     let row: WorkflowRunRow = sqlx::query_as(
         r#"
         INSERT INTO workflow_runs (
-            id, workflow_id, workspace_id, triggered_by, mode, status,
-            total_steps, passed_assertions, failed_assertions, duration_ms,
+            id, workflow_id, workspace_id, triggered_by,
+            workflow_version, workflow_is_draft, environment_id, environment_name, client_version,
+            mode, status, total_steps, passed_assertions, failed_assertions, duration_ms,
             summary, started_at, finished_at
         )
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
-        RETURNING id, workflow_id, workspace_id, triggered_by, mode, status,
-                  total_steps, passed_assertions, failed_assertions, duration_ms,
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
+        RETURNING id, workflow_id, workspace_id, triggered_by,
+                  NULL::VARCHAR AS triggered_by_name,
+                  NULL::VARCHAR AS triggered_by_email,
+                  NULL::VARCHAR AS triggered_by_avatar,
+                  workflow_version, workflow_is_draft, environment_id, environment_name, client_version,
+                  mode, status, total_steps, passed_assertions, failed_assertions, duration_ms,
                   summary, started_at, finished_at
         "#,
     )
@@ -981,6 +1166,11 @@ pub async fn create_workflow_run(
     .bind(workflow_id)
     .bind(ws_id)
     .bind(auth.user.id)
+    .bind(workflow_version)
+    .bind(workflow_is_draft)
+    .bind(validated_environment_id)
+    .bind(&environment_name)
+    .bind(&client_version)
     .bind(&dto.mode)
     .bind(&dto.status)
     .bind(dto.total_steps)
@@ -1019,5 +1209,69 @@ pub async fn create_workflow_run(
         entity_id: workflow_id,
     });
 
-    Ok(Json(row.into()))
+    let mut run: WorkflowRun = row.into();
+    run.triggered_by_user = Some(WorkflowRunUser {
+        id: auth.user.id,
+        name: auth.user.name,
+        email: auth.user.email,
+        avatar: auth.user.avatar,
+    });
+
+    Ok(Json(run))
+}
+
+pub async fn delete_workflow_run(
+    auth: AuthUser,
+    Path((workflow_id, run_id)): Path<(Uuid, Uuid)>,
+    State(state): State<SharedState>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let ws_id = get_workspace_id_for_workflow(&state.pool, workflow_id).await?;
+    let _ = get_workspace_role(&state.pool, ws_id, auth.user.id).await?;
+
+    let result = sqlx::query("DELETE FROM workflow_runs WHERE id = $1 AND workflow_id = $2")
+        .bind(run_id)
+        .bind(workflow_id)
+        .execute(&state.pool)
+        .await
+        .map_err(ApiError::Database)?;
+
+    if result.rows_affected() == 0 {
+        return Err(ApiError::NotFound("workflow run not found".into()));
+    }
+
+    let _ = state.tx_ws.send(WsSyncEvent {
+        workspace_id: ws_id,
+        entity: "workflow_run".into(),
+        action: "delete".into(),
+        entity_id: workflow_id,
+    });
+
+    Ok(Json(json!({ "message": "workflow run deleted" })))
+}
+
+pub async fn clear_workflow_runs(
+    auth: AuthUser,
+    Path(workflow_id): Path<Uuid>,
+    State(state): State<SharedState>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let ws_id = get_workspace_id_for_workflow(&state.pool, workflow_id).await?;
+    let _ = get_workspace_role(&state.pool, ws_id, auth.user.id).await?;
+
+    let result = sqlx::query("DELETE FROM workflow_runs WHERE workflow_id = $1")
+        .bind(workflow_id)
+        .execute(&state.pool)
+        .await
+        .map_err(ApiError::Database)?;
+
+    let _ = state.tx_ws.send(WsSyncEvent {
+        workspace_id: ws_id,
+        entity: "workflow_run".into(),
+        action: "delete".into(),
+        entity_id: workflow_id,
+    });
+
+    Ok(Json(json!({
+        "message": "workflow runs cleared",
+        "deleted": result.rows_affected()
+    })))
 }

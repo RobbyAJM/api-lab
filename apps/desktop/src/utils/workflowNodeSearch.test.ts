@@ -119,4 +119,28 @@ describe('workflowNodeSearch', () => {
       { text: '?id=1', matched: true },
     ]);
   });
+
+  it('matches workspace endpoints by parent folder hierarchy segments', () => {
+    const endpoints: WorkspaceEndpointSummary[] = [
+      {
+        ...makeSummary('ep_sessions', 'RevokeAll', 'NuTrade HTTP', 'http', {
+          method: 'POST',
+          url: 'http://localhost/api/v1/revoke',
+        }),
+        folder_path: ['Manager', 'Sessions'],
+        collection_type: 'swagger',
+      },
+      {
+        ...makeSummary('ep_tokens', 'RevokeAll', 'NuTrade HTTP', 'http', {
+          method: 'POST',
+          url: 'http://localhost/api/v1/revoke',
+        }),
+        folder_path: ['Client', 'Tokens'],
+        collection_type: 'swagger',
+      },
+    ];
+
+    const res = searchWorkspaceEndpoints(endpoints, 'sessions revokeall');
+    assert.equal(res[0].id, 'ep_sessions');
+  });
 });

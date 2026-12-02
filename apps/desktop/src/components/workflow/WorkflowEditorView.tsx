@@ -122,6 +122,8 @@ import {
   resolveConsoleFailureAutoOpen,
   type WorkflowConsoleTab,
 } from '../../utils/workflowConsole';
+import { getBuildTimeAppVersion } from '../../utils/appVersion';
+import { buildWorkflowRunPayload } from '../../utils/workflowRunHistory';
 import { FloatingPortal } from '../common/FloatingPortal';
 import {
   WorkflowCanvasProvider,
@@ -271,6 +273,7 @@ const WorkflowEditorInner: React.FC<{ workflow: Workflow }> = ({ workflow }) => 
   const { fitView, setCenter, getNodes, screenToFlowPosition } = useReactFlow();
   const activeWorkspaceId = useAppStore((s) => s.activeWorkspaceId);
   const activeEnvironmentId = useAppStore((s) => s.activeEnvironmentId);
+  const currentUser = useAppStore((s) => s.user);
   const updateOpenWorkflow = useAppStore((s) => s.updateOpenWorkflow);
   const setWorkflowDraft = useAppStore((s) => s.setWorkflowDraft);
   const clearWorkflowDraft = useAppStore((s) => s.clearWorkflowDraft);
@@ -1244,6 +1247,18 @@ const WorkflowEditorInner: React.FC<{ workflow: Workflow }> = ({ workflow }) => 
     const envMap: Record<string, string> = {};
     for (const v of envVars) envMap[v.key] = v.value;
 
+    const runStartSnapshot = {
+      workflowVersion: currentVersionRef.current,
+      workflowIsDraft:
+        normalizeWorkflowDefinitionForDirtyCheck(definitionRef.current) !== savedDefinitionDigest ||
+        name !== workflow.name ||
+        description !== (workflow.description || ''),
+      environmentId: activeEnvironmentId,
+      environmentName: activeEnvironmentName,
+      clientVersion: getBuildTimeAppVersion(),
+      definition: definitionRef.current,
+    };
+
     const adapter = createNativeWorkflowAdapter({
       workflowId: workflow.id,
       workspaceEndpoints,
@@ -1308,27 +1323,7 @@ const WorkflowEditorInner: React.FC<{ workflow: Workflow }> = ({ workflow }) => 
 
           void apiRequest(`/workflows/${workflow.id}/runs`, {
             method: 'POST',
-            body: JSON.stringify({
-              mode: result.mode,
-              status: result.status,
-              total_steps: result.totalSteps,
-              passed_assertions: result.passedAssertions,
-              failed_assertions: result.failedAssertions,
-              duration_ms: result.durationMs,
-              started_at: result.startedAt,
-              finished_at: result.finishedAt,
-              summary: {
-                steps: result.steps.slice(0, 50).map((s) => ({
-                  nodeId: s.nodeId,
-                  nodeLabel: s.nodeLabel,
-                  status: s.status,
-                  durationMs: s.durationMs,
-                  error: s.error,
-                  assertionsPassed: s.assertions.filter((a) => a.passed).length,
-                  assertionsFailed: s.assertions.filter((a) => !a.passed).length,
-                })),
-              },
-            }),
+            body: JSON.stringify(buildWorkflowRunPayload(runStartSnapshot, result)),
           })
             .then(() => {
               void refetchRuns();
@@ -1344,6 +1339,11 @@ const WorkflowEditorInner: React.FC<{ workflow: Workflow }> = ({ workflow }) => 
     runtime.isRunning,
     stopRun,
     workflow.id,
+    workflow.name,
+    workflow.description,
+    name,
+    description,
+    savedDefinitionDigest,
     envVars,
     workspaceEndpoints,
     workflowFiles,
@@ -1359,6 +1359,29 @@ const WorkflowEditorInner: React.FC<{ workflow: Workflow }> = ({ workflow }) => 
     appendLog,
     showToast,
   ]);
+
+  const handleDeleteRun = useCallback(
+    async (runId: string) => {
+      try {
+        await apiRequest(`/workflows/${workflow.id}/runs/${runId}`, { method: 'DELETE' });
+        await refetchRuns();
+        queryClient.invalidateQueries({ queryKey: ['workflows', activeWorkspaceId] });
+      } catch (err: any) {
+        showToast(err?.message || 'Failed to delete run', 2600);
+      }
+    },
+    [workflow.id, refetchRuns, queryClient, activeWorkspaceId, showToast]
+  );
+
+  const handleClearRunHistory = useCallback(async () => {
+    try {
+      await apiRequest(`/workflows/${workflow.id}/runs`, { method: 'DELETE' });
+      await refetchRuns();
+      queryClient.invalidateQueries({ queryKey: ['workflows', activeWorkspaceId] });
+    } catch (err: any) {
+      showToast(err?.message || 'Failed to clear history', 2600);
+    }
+  }, [workflow.id, refetchRuns, queryClient, activeWorkspaceId, showToast]);
 
   // Keyboard shortcuts: Ctrl+S, Ctrl+Enter, Ctrl+Z, Ctrl+Shift+Z / Ctrl+Y, Ctrl+D
   useEffect(() => {
@@ -1446,6 +1469,11 @@ const WorkflowEditorInner: React.FC<{ workflow: Workflow }> = ({ workflow }) => 
       handleNodeResizeEnd,
       handleNodeResetSize,
     ]
+  );
+
+  const currentNodeIds = useMemo(
+    () => new Set(definition.nodes.map((n) => n.id)),
+    [definition.nodes]
   );
 
   const currentDefinitionDigest = useMemo(
@@ -2020,6 +2048,9 @@ const WorkflowEditorInner: React.FC<{ workflow: Workflow }> = ({ workflow }) => 
             runtime={runtime}
             runHistory={runHistory}
             activeEnvironmentName={activeEnvironmentName}
+            currentWorkflowVersion={currentVersion}
+            currentUserId={currentUser?.id}
+            currentNodeIds={currentNodeIds}
             isExpanded={consoleExpanded}
             requestedTab={consoleRequestedTab}
             requestedStepId={consoleRequestedStepId}
@@ -2031,6 +2062,8 @@ const WorkflowEditorInner: React.FC<{ workflow: Workflow }> = ({ workflow }) => 
               clearRun(workflow.id);
             }}
             onSelectNode={focusNodeOnCanvas}
+            onDeleteRun={handleDeleteRun}
+            onClearHistory={handleClearRunHistory}
           />
         )}
 

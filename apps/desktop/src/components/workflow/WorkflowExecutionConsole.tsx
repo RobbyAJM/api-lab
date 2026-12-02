@@ -6,7 +6,6 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
-  Clock,
   Copy,
   Crosshair,
   Maximize2,
@@ -18,6 +17,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { FormattedBodyViewer } from '../response/FormattedBodyViewer';
+import { WorkflowHistoryTab } from './WorkflowHistoryTab';
 import type { WorkflowRuntimeSnapshot } from '../../store/useWorkflowRunStore';
 import { getHttpMethodBadgeClass } from '../../utils/httpMethodUtils';
 import {
@@ -44,6 +44,9 @@ interface WorkflowExecutionConsoleProps {
   runtime: WorkflowRuntimeSnapshot;
   runHistory: WorkflowRun[];
   activeEnvironmentName?: string | null;
+  currentWorkflowVersion?: number;
+  currentUserId?: string | null;
+  currentNodeIds?: ReadonlySet<string>;
   isExpanded: boolean;
   requestedTab?: WorkflowConsoleTab;
   requestedStepId?: string | null;
@@ -51,12 +54,17 @@ interface WorkflowExecutionConsoleProps {
   onToggleExpand: () => void;
   onClear: () => void;
   onSelectNode: (nodeId: string) => void;
+  onDeleteRun?: (runId: string) => Promise<void> | void;
+  onClearHistory?: () => Promise<void> | void;
 }
 
 export const WorkflowExecutionConsole: React.FC<WorkflowExecutionConsoleProps> = ({
   runtime,
   runHistory,
   activeEnvironmentName,
+  currentWorkflowVersion,
+  currentUserId,
+  currentNodeIds,
   isExpanded,
   requestedTab,
   requestedStepId,
@@ -64,6 +72,8 @@ export const WorkflowExecutionConsole: React.FC<WorkflowExecutionConsoleProps> =
   onToggleExpand,
   onClear,
   onSelectNode,
+  onDeleteRun,
+  onClearHistory,
 }) => {
   const [activeTab, setActiveTab] = useState<WorkflowConsoleTab>(requestedTab ?? 'timeline');
   const [timelineFilter, setTimelineFilter] = useState<TimelineFilter>('all');
@@ -1327,47 +1337,15 @@ export const WorkflowExecutionConsole: React.FC<WorkflowExecutionConsoleProps> =
           )}
 
           {activeTab === 'history' && (
-            <div className="flex-1 overflow-y-auto p-2.5">
-              {runHistory.length === 0 ? (
-                <div className="h-full flex items-center justify-center text-zinc-500 font-sans text-xs">
-                  No saved run history yet.
-                </div>
-              ) : (
-                <div className="divide-y divide-zinc-800/60 border border-zinc-800/80">
-                  {runHistory.map((run) => (
-                    <div
-                      key={run.id}
-                      className="flex items-center justify-between gap-3 px-2.5 py-1.5 bg-zinc-900/30 text-[11px]"
-                    >
-                      <div className="flex items-center gap-2">
-                        <span
-                          className={`text-[10px] font-bold uppercase px-1.5 py-0.2 rounded-[3px] border ${
-                            run.status === 'passed'
-                              ? 'text-emerald-400 bg-emerald-950/50 border-emerald-800/60'
-                              : run.status === 'stopped'
-                              ? 'text-zinc-300 bg-zinc-900 border-zinc-700'
-                              : 'text-red-400 bg-red-950/50 border-red-800/60'
-                          }`}
-                        >
-                          {run.status}
-                        </span>
-                        <span className="text-zinc-400 uppercase text-[10px]">{run.mode}</span>
-                        <span className="text-zinc-300 tabular-nums">
-                          {run.passed_assertions}/{run.passed_assertions + run.failed_assertions}{' '}
-                          assertions
-                        </span>
-                        <span className="text-zinc-500 tabular-nums">{run.total_steps} steps</span>
-                      </div>
-                      <div className="flex items-center gap-2 text-zinc-500 tabular-nums text-[10px]">
-                        <Clock size={11} />
-                        <span>{run.duration_ms}ms</span>
-                        <span>{new Date(run.started_at).toLocaleString()}</span>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
+            <WorkflowHistoryTab
+              runHistory={runHistory}
+              currentWorkflowVersion={currentWorkflowVersion}
+              currentUserId={currentUserId}
+              currentNodeIds={currentNodeIds}
+              onSelectNode={onSelectNode}
+              onDeleteRun={onDeleteRun}
+              onClearHistory={onClearHistory}
+            />
           )}
         </div>
       )}

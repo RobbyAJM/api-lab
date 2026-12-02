@@ -112,6 +112,10 @@ const RAW_THEMES: ThemeDefinition[] = [
       'primary-hover': '#d97706',
       secondary: '#f97316',
       'secondary-hover': '#ea580c',
+      success: '#34d399',
+      warning: '#fbbf24',
+      error: '#f87171',
+      info: '#60a5fa',
     },
   },
   {
@@ -123,10 +127,10 @@ const RAW_THEMES: ThemeDefinition[] = [
       ink: '#111827',
       primary: '#f59e0b',
       accent: '#f97316',
-      success: '#22c55e',
-      warning: '#fbbf24',
-      error: '#ef4444',
-      info: '#3b82f6',
+      success: '#059669',
+      warning: '#d97706',
+      error: '#dc2626',
+      info: '#2563eb',
     },
     overrides: {
       'zinc-950': '#f9fafb',
@@ -145,6 +149,10 @@ const RAW_THEMES: ThemeDefinition[] = [
       'primary-hover': '#b45309',
       secondary: '#f97316',
       'secondary-hover': '#ea580c',
+      success: '#059669',
+      warning: '#d97706',
+      error: '#dc2626',
+      info: '#2563eb',
     },
   },
   {
@@ -610,6 +618,10 @@ export function resolveThemeVariables(theme: ThemeDefinition): Record<string, st
   const cPrimaryHover = getRgb('primary-hover', blendRgb(cPrimary, black, 0.15));
   const cSecondary = getRgb('secondary', secondary);
   const cSecondaryHover = getRgb('secondary-hover', blendRgb(cSecondary, black, 0.15));
+  const cSuccess = getRgb('success', hexToRgb(theme.palette.success));
+  const cWarning = getRgb('warning', hexToRgb(theme.palette.warning));
+  const cError = getRgb('error', hexToRgb(theme.palette.error));
+  const cInfo = getRgb('info', hexToRgb(theme.palette.info));
 
   return {
     '--color-zinc-950': formatRgbSpace(cZinc950),
@@ -628,6 +640,10 @@ export function resolveThemeVariables(theme: ThemeDefinition): Record<string, st
     '--color-primary-hover': formatRgbSpace(cPrimaryHover),
     '--color-secondary': formatRgbSpace(cSecondary),
     '--color-secondary-hover': formatRgbSpace(cSecondaryHover),
+    '--color-success': formatRgbSpace(cSuccess),
+    '--color-warning': formatRgbSpace(cWarning),
+    '--color-error': formatRgbSpace(cError),
+    '--color-info': formatRgbSpace(cInfo),
   };
 }
 
