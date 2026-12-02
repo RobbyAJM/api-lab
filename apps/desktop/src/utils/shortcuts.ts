@@ -1,4 +1,16 @@
-import type { Endpoint, Collection, Protocol } from '@api-lab/api-types';
+import type {
+  Collection,
+  CollectionFolder,
+  CollectionType,
+  Endpoint,
+  Protocol,
+  WorkspaceEndpointSummary,
+} from '@api-lab/api-types';
+import {
+  formatEndpointLocationBreadcrumb,
+  resolveCollectionTypeForEndpoint,
+  resolveFolderPathFromFolders,
+} from './endpointHierarchy.ts';
 
 export interface ShortcutDefinition {
   id: string;
@@ -216,6 +228,9 @@ export function getTabNumberFromEvent(event: KeyboardEventLike): number | null {
 export interface CommandPaletteItem {
   endpoint: Endpoint;
   collectionName: string;
+  collectionType: CollectionType;
+  folderPath: string[];
+  breadcrumb: string;
   methodLabel: string;
   protocol: Protocol;
   urlOrService: string;
@@ -223,14 +238,15 @@ export interface CommandPaletteItem {
 
 /**
  * Filters endpoints across collections for the command palette.
- * Searches by endpoint name, collection name, HTTP method, gRPC service, or URL.
+ * Searches by endpoint name, collection name, parent folder hierarchy, HTTP method, gRPC service, or URL.
  * ponytail: in-memory linear filter scales to ~10k endpoints; add indexed trie if collections exceed 50k.
  */
 export function searchEndpointsForCommandPalette(
-  endpoints: Endpoint[],
+  endpoints: Array<Endpoint | WorkspaceEndpointSummary>,
   collections: Collection[],
   query: string,
-  history: PaletteActionRecord[] = []
+  history: PaletteActionRecord[] = [],
+  folders?: CollectionFolder[]
 ): CommandPaletteItem[] {
   const collMap = new Map<string, string>();
   for (const c of collections) {
@@ -240,7 +256,13 @@ export function searchEndpointsForCommandPalette(
   const q = query.trim().toLowerCase();
 
   const items: CommandPaletteItem[] = endpoints.map((ep) => {
-    const collName = collMap.get(ep.collection_id) || 'Collection';
+    const summary = ep as Partial<WorkspaceEndpointSummary>;
+    const collName = summary.collection_name || collMap.get(ep.collection_id) || 'Collection';
+    const folderPath = Array.isArray(summary.folder_path)
+      ? summary.folder_path.filter((seg): seg is string => typeof seg === 'string' && seg.trim().length > 0)
+      : resolveFolderPathFromFolders(ep.folder_id, folders);
+    const breadcrumb = formatEndpointLocationBreadcrumb(collName, folderPath);
+    const collectionType = resolveCollectionTypeForEndpoint(ep, folders);
     const isHttp = ep.protocol === 'http';
     const isFix = ep.protocol === 'fix';
     const methodLabel = isHttp
@@ -263,6 +285,9 @@ export function searchEndpointsForCommandPalette(
     return {
       endpoint: ep,
       collectionName: collName,
+      collectionType,
+      folderPath,
+      breadcrumb,
       methodLabel,
       protocol: ep.protocol,
       urlOrService,
@@ -275,7 +300,8 @@ export function searchEndpointsForCommandPalette(
     // (equivalent to SQL: field LIKE '%k1%' AND field LIKE '%k2%')
     const keywords = q.split(/\s+/).filter(Boolean);
     filtered = items.filter((item) => {
-      const searchable = `${item.endpoint.name} ${item.collectionName} ${item.methodLabel} ${item.urlOrService} ${item.protocol}`.toLowerCase();
+      const folderText = item.folderPath.join(' ');
+      const searchable = `${item.endpoint.name} ${item.collectionName} ${folderText} ${item.breadcrumb} ${item.methodLabel} ${item.urlOrService} ${item.protocol}`.toLowerCase();
       return keywords.every((kw) => searchable.includes(kw));
     });
   }

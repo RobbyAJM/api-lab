@@ -1,8 +1,8 @@
-import React, { useState, useEffect, useRef } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import { useAppStore } from '../../store/useAppStore';
 import { apiRequest } from '../../api/client';
-import type { Collection, Endpoint } from '@api-lab/api-types';
+import type { Collection, WorkspaceEndpointSummary } from '@api-lab/api-types';
 import { Search, X, CornerDownLeft, Layers, Radio, ArrowDownUp } from 'lucide-react';
 import {
   searchEndpointsForCommandPalette,
@@ -13,10 +13,18 @@ import {
   type CommandPaletteItem,
   type PaletteActionRecord,
 } from '../../utils/shortcuts';
+import {
+  formatFolderSubpath,
+  getCollectionTypeLabel,
+  getCollectionTypeTextClass,
+} from '../../utils/endpointHierarchy';
 import { getHttpMethodBadgeClass } from '../../utils/httpMethodUtils';
+import { TruncatedTextTooltip } from './TruncatedTextTooltip';
+
+const EMPTY_COLLECTIONS: Collection[] = [];
+const EMPTY_WORKSPACE_ENDPOINTS: WorkspaceEndpointSummary[] = [];
 
 export const EndpointSearchModal: React.FC = () => {
-  const queryClient = useQueryClient();
   const {
     activeWorkspaceId,
     endpointSearchOpen,
@@ -26,43 +34,31 @@ export const EndpointSearchModal: React.FC = () => {
 
   const [query, setQuery] = useState('');
   const [selectedIndex, setSelectedIndex] = useState(0);
-  const [allEndpoints, setAllEndpoints] = useState<Endpoint[]>([]);
   const [paletteHistory, setPaletteHistory] = useState<PaletteActionRecord[]>([]);
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
 
-  // Fetch collections in active workspace
-  const { data: collections = [] } = useQuery<Collection[]>({
-    queryKey: ['collections', activeWorkspaceId],
-    queryFn: () => apiRequest(`/workspaces/${activeWorkspaceId}/collections`),
+  // Fetch workspace endpoints in a single cached query (includes resolved folder_path & collection_type)
+  const { data: workspaceEndpoints = EMPTY_WORKSPACE_ENDPOINTS } = useQuery<
+    WorkspaceEndpointSummary[]
+  >({
+    queryKey: ['workspace_endpoints', activeWorkspaceId],
+    queryFn: () =>
+      activeWorkspaceId
+        ? apiRequest<WorkspaceEndpointSummary[]>(`/workspaces/${activeWorkspaceId}/endpoints`)
+        : Promise.resolve(EMPTY_WORKSPACE_ENDPOINTS),
     enabled: !!activeWorkspaceId && endpointSearchOpen,
   });
 
-  // Load all endpoints across workspace collections
-  useEffect(() => {
-    if (!endpointSearchOpen || collections.length === 0) return;
-
-    let mounted = true;
-    Promise.all(
-      collections.map(async (c) => {
-        const cached = queryClient.getQueryData<Endpoint[]>(['endpoints', c.id]);
-        if (cached) return cached;
-        try {
-          return await apiRequest<Endpoint[]>(`/collections/${c.id}/endpoints`);
-        } catch {
-          return [];
-        }
-      })
-    ).then((results) => {
-      if (mounted) {
-        setAllEndpoints(results.flat());
-      }
-    });
-
-    return () => {
-      mounted = false;
-    };
-  }, [endpointSearchOpen, collections, queryClient]);
+  // Fallback collection metadata if cached endpoints lack collection_name
+  const { data: collections = EMPTY_COLLECTIONS } = useQuery<Collection[]>({
+    queryKey: ['collections', activeWorkspaceId],
+    queryFn: () =>
+      activeWorkspaceId
+        ? apiRequest<Collection[]>(`/workspaces/${activeWorkspaceId}/collections`)
+        : Promise.resolve(EMPTY_COLLECTIONS),
+    enabled: !!activeWorkspaceId && endpointSearchOpen,
+  });
 
   // Auto-focus input and load latest recency when opened
   useEffect(() => {
@@ -74,7 +70,16 @@ export const EndpointSearchModal: React.FC = () => {
     }
   }, [endpointSearchOpen]);
 
-  const items = searchEndpointsForCommandPalette(allEndpoints, collections, query, paletteHistory);
+  const items = useMemo(
+    () =>
+      searchEndpointsForCommandPalette(
+        workspaceEndpoints,
+        collections,
+        query,
+        paletteHistory
+      ),
+    [workspaceEndpoints, collections, query, paletteHistory]
+  );
 
   // Reset selected index when query changes
   useEffect(() => {
@@ -124,11 +129,11 @@ export const EndpointSearchModal: React.FC = () => {
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/75 flex items-start justify-center pt-24 p-4 overlay-backdrop-enter"
+      className="fixed inset-0 z-50 bg-black/75 flex items-start justify-center pt-16 p-4 overlay-backdrop-enter"
       onClick={() => setEndpointSearchOpen(false)}
     >
       <div
-        className="w-full max-w-xl bg-zinc-950 border border-zinc-800 rounded-md shadow-2xl overflow-hidden flex flex-col overlay-palette-enter"
+        className="w-full max-w-3xl bg-zinc-950 border border-zinc-800 rounded-md shadow-2xl overflow-hidden flex flex-col overlay-palette-enter"
         onClick={(e) => e.stopPropagation()}
         onKeyDown={handleKeyDown}
       >
@@ -140,7 +145,7 @@ export const EndpointSearchModal: React.FC = () => {
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search endpoints, methods, services... (Ctrl+K)"
+            placeholder="Search endpoints, folders, methods, services... (Ctrl+K)"
             className="flex-1 bg-transparent text-sm text-zinc-100 placeholder-zinc-500 focus:outline-none font-sans"
           />
           <div className="flex items-center gap-1.5 flex-shrink-0">
@@ -151,6 +156,8 @@ export const EndpointSearchModal: React.FC = () => {
               type="button"
               onClick={() => setEndpointSearchOpen(false)}
               className="text-zinc-500 hover:text-zinc-300 p-0.5"
+              title="Close search"
+              aria-label="Close search"
             >
               <X size={14} />
             </button>
@@ -158,44 +165,50 @@ export const EndpointSearchModal: React.FC = () => {
         </div>
 
         {/* Endpoints List */}
-        <div ref={listRef} className="max-h-80 overflow-y-auto p-1.5 space-y-0.5">
+        <div ref={listRef} className="max-h-[420px] overflow-y-auto p-1.5 space-y-0.5">
           {items.length === 0 ? (
-            <div className="py-8 text-center text-xs text-zinc-500 flex flex-col items-center gap-1.5 select-none">
+            <div className="py-10 text-center text-xs text-zinc-500 flex flex-col items-center gap-1.5 select-none">
               <Layers size={24} className="text-zinc-700" />
-              <span>No endpoints matching &quot;{query}&quot;</span>
+              <span>
+                {query
+                  ? `No endpoints matching "${query}"`
+                  : 'No endpoints in this workspace yet'}
+              </span>
             </div>
           ) : (
             items.map((item, idx) => {
               const isSelected = idx === selectedIndex;
               const isHttp = item.protocol === 'http';
               const isFix = item.protocol === 'fix';
+              const folderSubpath = formatFolderSubpath(item.folderPath);
+              const collectionColorClass = getCollectionTypeTextClass(item.collectionType);
 
               return (
                 <div
                   key={item.endpoint.id}
                   onClick={() => handleSelect(item)}
                   onMouseEnter={() => setSelectedIndex(idx)}
-                  className={`flex items-center justify-between px-3 py-2 rounded text-xs cursor-pointer transition ${
+                  className={`flex items-center justify-between gap-4 px-3 py-1.5 rounded text-xs cursor-pointer transition ${
                     isSelected
-                      ? 'bg-zinc-800 text-white border border-zinc-700/80'
+                      ? 'bg-zinc-800 text-zinc-100 border border-zinc-700/80'
                       : 'hover:bg-zinc-900/80 text-zinc-300 border border-transparent'
                   }`}
                 >
-                  <div className="flex items-center gap-2.5 truncate">
+                  <div className="flex items-center gap-2.5 min-w-0 flex-1">
                     {/* Method / Protocol Badge */}
                     {isFix ? (
                       <span
-                        className={`text-[10px] font-bold font-mono px-1.5 py-0.5 rounded border select-none ${
+                        className={`text-[10px] font-bold font-mono px-1.5 py-0.5 rounded border select-none flex-shrink-0 ${
                           isSelected
-                            ? 'bg-blue-900/60 text-blue-200 border-blue-700/80'
-                            : 'bg-blue-950/40 text-blue-300 border-blue-900/50'
+                            ? 'bg-semantic-info/20 text-semantic-info border-semantic-info/50'
+                            : 'bg-semantic-info/10 text-semantic-info border-semantic-info/35'
                         }`}
                       >
                         FIX
                       </span>
                     ) : isHttp ? (
                       <span
-                        className={`text-[10px] font-bold font-mono px-1.5 py-0.5 rounded border select-none ${getHttpMethodBadgeClass(
+                        className={`text-[10px] font-bold font-mono px-1.5 py-0.5 rounded border select-none flex-shrink-0 ${getHttpMethodBadgeClass(
                           item.methodLabel,
                           isSelected
                         )}`}
@@ -204,15 +217,15 @@ export const EndpointSearchModal: React.FC = () => {
                       </span>
                     ) : (
                       <span
-                        className={`text-[10px] font-bold font-mono px-1.5 py-0.5 rounded border flex items-center gap-1 select-none ${
+                        className={`text-[10px] font-bold font-mono px-1.5 py-0.5 rounded border flex items-center gap-1 select-none flex-shrink-0 ${
                           isSelected
-                            ? 'bg-purple-900/60 text-purple-200 border-purple-700/80'
-                            : 'bg-purple-950/40 text-purple-400 border-purple-900/50'
+                            ? 'bg-secondary/20 text-secondary border-secondary/50'
+                            : 'bg-secondary/10 text-secondary border-secondary/35'
                         }`}
                       >
                         {item.methodLabel === 'STREAM' ? (
                           <>
-                            <Radio size={10} className="text-purple-400" />
+                            <Radio size={10} />
                             STREAM
                           </>
                         ) : (
@@ -221,22 +234,46 @@ export const EndpointSearchModal: React.FC = () => {
                       </span>
                     )}
 
-                    {/* Endpoint Name & Collection */}
-                    <div className="truncate">
-                      <span className="font-semibold text-zinc-200">{item.endpoint.name}</span>
-                      <span className="text-zinc-500 text-[11px] ml-2">
-                        {item.collectionName}
+                    {/* Endpoint Name (Line 1) & Collection + Parent Folder Hierarchy (Compact Line 2) */}
+                    <div className="min-w-0 flex-1 flex flex-col gap-0.5 leading-tight">
+                      <span className="font-semibold text-xs text-zinc-100 truncate">
+                        {item.endpoint.name}
                       </span>
+                      <TruncatedTextTooltip
+                        fullText={item.breadcrumb}
+                        tooltipFont="sans"
+                        label={getCollectionTypeLabel(item.collectionType)}
+                        className="text-[10px]"
+                      >
+                        <span className={`font-medium ${collectionColorClass}`}>
+                          {item.collectionName}
+                        </span>
+                        {folderSubpath && (
+                          <span className={isSelected ? 'text-zinc-400' : 'text-zinc-500'}>
+                            {' / '}
+                            {folderSubpath}
+                          </span>
+                        )}
+                      </TruncatedTextTooltip>
                     </div>
                   </div>
 
-                  {/* Route & Enter Action */}
+                  {/* Hoverable Truncated Endpoint Target & Enter Action */}
                   <div className="flex items-center gap-3 flex-shrink-0 text-zinc-500 text-[11px]">
-                    <span className="font-mono max-w-[200px] truncate text-zinc-400">
-                      {item.urlOrService}
-                    </span>
+                    {item.urlOrService && (
+                      <TruncatedTextTooltip
+                        fullText={item.urlOrService}
+                        align="right"
+                        tooltipFont="mono"
+                        className={`font-mono text-[11px] max-w-[340px] transition-colors ${
+                          isSelected
+                            ? 'text-zinc-300 hover:text-zinc-100'
+                            : 'text-zinc-400 hover:text-zinc-200'
+                        }`}
+                      />
+                    )}
                     {isSelected && (
-                      <div className="flex items-center gap-1 text-[11px] text-primary font-medium">
+                      <div className="flex items-center gap-1 text-[11px] text-primary font-medium flex-shrink-0">
                         <span>Open</span>
                         <CornerDownLeft size={12} />
                       </div>
@@ -262,7 +299,7 @@ export const EndpointSearchModal: React.FC = () => {
               <span>Select</span>
             </span>
           </div>
-          <span className="font-mono text-[10px]">
+          <span className="font-mono text-[10px] tabular-nums">
             {items.length} {items.length === 1 ? 'endpoint' : 'endpoints'}
           </span>
         </div>

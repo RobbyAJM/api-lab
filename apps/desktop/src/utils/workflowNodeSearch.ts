@@ -142,13 +142,16 @@ export function searchWorkspaceEndpoints(
     const name = (ep.name || '').toLowerCase();
     const target = formatEndpointSummaryTarget(ep).toLowerCase();
     const collection = (ep.collection_name || '').toLowerCase();
+    const folderPathText = Array.isArray(ep.folder_path)
+      ? ep.folder_path.join(' / ').toLowerCase()
+      : '';
     const protocol = (ep.protocol || '').toLowerCase();
     const streamType = String(ep.config?.stream_type || '').toLowerCase();
     const summary = String(
       ep.config?.summary || ep.config?.specification?.summary || ''
     ).toLowerCase();
 
-    const combined = `${name} ${target} ${collection} ${protocol} ${streamType} ${summary}`;
+    const combined = `${name} ${target} ${collection} ${folderPathText} ${protocol} ${streamType} ${summary}`;
 
     let matchedCount = 0;
     let score = 0;
@@ -161,15 +164,17 @@ export function searchWorkspaceEndpoints(
       const inName = name.includes(token);
       const inTarget = target.includes(token);
       const inCollection = collection.includes(token);
+      const inFolder = folderPathText.includes(token);
       const inSummary = summary.includes(token);
       const inProtocol = protocol.includes(token) || streamType.includes(token);
 
-      if (inName || inTarget || inCollection || inSummary || inProtocol) {
+      if (inName || inTarget || inCollection || inFolder || inSummary || inProtocol) {
         matchedCount++;
         if (name === token) score += 45;
         else if (name.startsWith(token)) score += 32;
         else if (inName) score += 24;
         if (inTarget) score += 18;
+        if (inFolder) score += 15;
         if (inCollection) score += 12;
         if (inSummary) score += 8;
         if (inProtocol) score += 5;

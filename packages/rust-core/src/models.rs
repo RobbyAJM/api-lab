@@ -236,12 +236,41 @@ pub struct WorkflowFileMeta {
     pub updated_at: DateTime<Utc>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum CollectionType {
+    #[default]
+    Normal,
+    Grpc,
+    Swagger,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WorkflowRunUser {
+    pub id: Uuid,
+    pub name: String,
+    pub email: String,
+    pub avatar: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WorkflowRun {
     pub id: Uuid,
     pub workflow_id: Uuid,
     pub workspace_id: Uuid,
     pub triggered_by: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub triggered_by_user: Option<WorkflowRunUser>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workflow_version: Option<i32>,
+    #[serde(default)]
+    pub workflow_is_draft: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub environment_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub environment_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_version: Option<String>,
     pub mode: String,
     pub status: String,
     pub total_steps: i32,

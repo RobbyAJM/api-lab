@@ -25,6 +25,12 @@ export default {
           border: 'rgb(var(--color-secondary) / 0.35)',
           foreground: '#ffffff',
         },
+        semantic: {
+          success: 'rgb(var(--color-success) / <alpha-value>)',
+          warning: 'rgb(var(--color-warning) / <alpha-value>)',
+          error: 'rgb(var(--color-error) / <alpha-value>)',
+          info: 'rgb(var(--color-info) / <alpha-value>)',
+        },
         // Themeable mineral / custom palette: dynamic CSS variables with alpha support
         zinc: {
           950: 'rgb(var(--color-zinc-950) / <alpha-value>)',

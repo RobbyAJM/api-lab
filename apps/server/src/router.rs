@@ -152,7 +152,13 @@ pub fn create_router(state: SharedState) -> Router {
         )
         .route(
             "/workflows/{id}/runs",
-            get(workflows::list_workflow_runs).post(workflows::create_workflow_run),
+            get(workflows::list_workflow_runs)
+                .post(workflows::create_workflow_run)
+                .delete(workflows::clear_workflow_runs),
+        )
+        .route(
+            "/workflows/{id}/runs/{run_id}",
+            delete(workflows::delete_workflow_run),
         )
         // WebSocket sync
         .route("/workspaces/{workspace_id}/ws", get(ws::ws_handler));

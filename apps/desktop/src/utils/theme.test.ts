@@ -63,6 +63,8 @@ test('resolveThemeVariables: preserves exact mineral dark values for default api
   assert.equal(vars['--color-zinc-700'], '61 70 86');
   assert.equal(vars['--color-primary'], '245 158 11');
   assert.equal(vars['--color-secondary'], '249 115 22');
+  assert.equal(vars['--color-success'], '52 211 153');
+  assert.equal(vars['--color-info'], '96 165 250');
 });
 
 test('resolveThemeVariables: derives distinct palettes for other themes', () => {

@@ -1678,7 +1678,7 @@ async fn test_workflows_crud_same_workspace_and_blob_files() {
         .unwrap();
     assert_eq!(remapped_ref, dup.files[0].id.to_string());
 
-    // 9. Record workflow run & verify list summary reflects last_run_status
+    // 9. Record workflow run (omitted workflow_version -> falls back to current DB version 2)
     let run_req = Request::builder()
         .method("POST")
         .uri(format!("/api/v1/workflows/{wf_id}/runs"))
@@ -1699,7 +1699,76 @@ async fn test_workflows_crud_same_workspace_and_blob_files() {
         .unwrap();
     let res = app.clone().oneshot(run_req).await.unwrap();
     assert_eq!(res.status(), StatusCode::OK);
+    let run_1: rust_core::models::WorkflowRun = parse_body(res.into_body()).await;
+    assert_eq!(run_1.workflow_version, Some(2));
+    assert!(!run_1.workflow_is_draft);
+    assert_eq!(
+        run_1.triggered_by_user.as_ref().map(|u| u.name.as_str()),
+        Some("Workflow Owner")
+    );
 
+    // 10. Create environment & record a second run with explicit version, draft flag, environment snapshot, and client version
+    let env_req = Request::builder()
+        .method("POST")
+        .uri(format!("/api/v1/workspaces/{ws_a}/environments"))
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(json!({ "name": "Staging" }).to_string()))
+        .unwrap();
+    let env_val: Value = parse_body(app.clone().oneshot(env_req).await.unwrap().into_body()).await;
+    let env_id = env_val["id"].as_str().unwrap();
+
+    let run2_req = Request::builder()
+        .method("POST")
+        .uri(format!("/api/v1/workflows/{wf_id}/runs"))
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            json!({
+                "mode": "test",
+                "status": "failed",
+                "total_steps": 2,
+                "passed_assertions": 1,
+                "failed_assertions": 1,
+                "duration_ms": 320,
+                "workflow_version": 2,
+                "workflow_is_draft": true,
+                "environment_id": env_id,
+                "environment_name": "Staging",
+                "client_version": "0.9.12",
+                "summary": { "steps": [{ "nodeId": "n1", "nodeLabel": "Step 1", "status": "failed", "durationMs": 320, "error": "HTTP 500", "assertionsPassed": 1, "assertionsFailed": 1 }] }
+            })
+            .to_string(),
+        ))
+        .unwrap();
+    let res = app.clone().oneshot(run2_req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let run_2: rust_core::models::WorkflowRun = parse_body(res.into_body()).await;
+    assert_eq!(run_2.workflow_version, Some(2));
+    assert!(run_2.workflow_is_draft);
+    assert_eq!(run_2.environment_name.as_deref(), Some("Staging"));
+    assert_eq!(run_2.client_version.as_deref(), Some("0.9.12"));
+
+    // Verify GET /workflows/{wf_id}/runs returns joined user and metadata
+    let list_runs_req = Request::builder()
+        .method("GET")
+        .uri(format!("/api/v1/workflows/{wf_id}/runs"))
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .body(Body::empty())
+        .unwrap();
+    let res = app.clone().oneshot(list_runs_req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let runs: Vec<rust_core::models::WorkflowRun> = parse_body(res.into_body()).await;
+    assert_eq!(runs.len(), 2);
+    assert_eq!(runs[0].id, run_2.id);
+    assert_eq!(
+        runs[0].triggered_by_user.as_ref().map(|u| u.name.as_str()),
+        Some("Workflow Owner")
+    );
+    assert_eq!(runs[0].environment_name.as_deref(), Some("Staging"));
+    assert_eq!(runs[0].client_version.as_deref(), Some("0.9.12"));
+
+    // Verify list summary reflects last_run_status, last_run_version, last_run_is_draft, last_run_by_name
     let list_wf_req = Request::builder()
         .method("GET")
         .uri(format!("/api/v1/workspaces/{ws_a}/workflows"))
@@ -1711,5 +1780,98 @@ async fn test_workflows_crud_same_workspace_and_blob_files() {
     let list: Vec<WorkflowSummary> = parse_body(res.into_body()).await;
     let found = list.iter().find(|w| w.id == wf_id).unwrap();
     assert_eq!(found.file_count, 1);
-    assert_eq!(found.last_run_status.as_deref(), Some("passed"));
+    assert_eq!(found.last_run_status.as_deref(), Some("failed"));
+    assert_eq!(found.last_run_version, Some(2));
+    assert!(found.last_run_is_draft);
+    assert_eq!(found.last_run_by_name.as_deref(), Some("Workflow Owner"));
+
+    // 11. Delete single run & clear remaining runs
+    let del_run_req = Request::builder()
+        .method("DELETE")
+        .uri(format!("/api/v1/workflows/{wf_id}/runs/{}", run_2.id))
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .body(Body::empty())
+        .unwrap();
+    let res = app.clone().oneshot(del_run_req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+
+    let clear_runs_req = Request::builder()
+        .method("DELETE")
+        .uri(format!("/api/v1/workflows/{wf_id}/runs"))
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .body(Body::empty())
+        .unwrap();
+    let res = app.clone().oneshot(clear_runs_req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+
+    let list_runs_after = Request::builder()
+        .method("GET")
+        .uri(format!("/api/v1/workflows/{wf_id}/runs"))
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .body(Body::empty())
+        .unwrap();
+    let runs_after: Vec<rust_core::models::WorkflowRun> =
+        parse_body(app.clone().oneshot(list_runs_after).await.unwrap().into_body()).await;
+    assert!(runs_after.is_empty());
+
+    // 12. Verify folder_path & collection_type classification on workspace endpoints
+    let swagger_root_req = Request::builder()
+        .method("POST")
+        .uri(format!("/api/v1/collections/{coll_a_id}/folders"))
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            json!({ "name": "Manager", "swagger_url": "http://localhost/swagger.json" }).to_string(),
+        ))
+        .unwrap();
+    let swagger_root: Value =
+        parse_body(app.clone().oneshot(swagger_root_req).await.unwrap().into_body()).await;
+    let swagger_root_id = swagger_root["id"].as_str().unwrap();
+
+    let child_folder_req = Request::builder()
+        .method("POST")
+        .uri(format!("/api/v1/collections/{coll_a_id}/folders"))
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            json!({ "name": "Sessions", "parent_folder_id": swagger_root_id }).to_string(),
+        ))
+        .unwrap();
+    let child_folder: Value =
+        parse_body(app.clone().oneshot(child_folder_req).await.unwrap().into_body()).await;
+    let child_folder_id = child_folder["id"].as_str().unwrap();
+
+    let nested_ep_req = Request::builder()
+        .method("POST")
+        .uri(format!("/api/v1/collections/{coll_a_id}/endpoints"))
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            json!({
+                "name": "RevokeAll",
+                "protocol": "http",
+                "folder_id": child_folder_id,
+                "config": { "method": "POST", "url": "http://localhost/manager/api/v1/sessions/revoke-all" }
+            })
+            .to_string(),
+        ))
+        .unwrap();
+    let nested_ep: Value =
+        parse_body(app.clone().oneshot(nested_ep_req).await.unwrap().into_body()).await;
+    let nested_ep_id = nested_ep["id"].as_str().unwrap();
+
+    let picker_after_req = Request::builder()
+        .method("GET")
+        .uri(format!("/api/v1/workspaces/{ws_a}/endpoints"))
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .body(Body::empty())
+        .unwrap();
+    let ws_eps_after: Vec<WorkspaceEndpointSummary> =
+        parse_body(app.clone().oneshot(picker_after_req).await.unwrap().into_body()).await;
+    let nested = ws_eps_after
+        .iter()
+        .find(|e| e.id.to_string() == nested_ep_id)
+        .unwrap();
+    assert_eq!(nested.folder_path, vec!["Manager", "Sessions"]);
+    assert_eq!(nested.collection_type, rust_core::models::CollectionType::Swagger);
 }

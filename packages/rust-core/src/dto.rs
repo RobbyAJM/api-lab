@@ -4,7 +4,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use uuid::Uuid;
 
 use crate::error::CoreError;
-use crate::models::{InvitationStatus, Protocol, Role, Workflow, WorkflowFileMeta};
+use crate::models::{CollectionType, InvitationStatus, Protocol, Role, Workflow, WorkflowFileMeta};
 
 fn deserialize_double_option<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
 where
@@ -531,6 +531,172 @@ pub struct GrpcSamplePayloadResponse {
 pub const MAX_WORKFLOW_FILE_BYTES: usize = 512 * 1024;
 pub const MAX_FILES_PER_WORKFLOW: i64 = 20;
 pub const MAX_RUNS_PER_WORKFLOW: i64 = 50;
+pub const MAX_WORKFLOW_RUN_SUMMARY_BYTES: usize = 64 * 1024;
+
+/// Resolves the workflow version recorded for a run: prefers an explicit positive
+/// version captured by the client at run start, falling back to the current DB version.
+#[must_use]
+pub fn resolve_workflow_run_version(requested: Option<i32>, current_db_version: i32) -> i32 {
+    match requested {
+        Some(ver) if ver > 0 => ver,
+        _ => current_db_version.max(1),
+    }
+}
+
+/// Trims and clamps an optional metadata label (e.g. environment name or client version).
+#[must_use]
+pub fn normalize_optional_run_label(raw: Option<&str>, max_len: usize) -> Option<String> {
+    let trimmed = raw?.trim();
+    if trimmed.is_empty() || max_len == 0 {
+        return None;
+    }
+    if trimmed.chars().count() <= max_len {
+        Some(trimmed.to_string())
+    } else {
+        Some(trimmed.chars().take(max_len).collect())
+    }
+}
+
+/// Lightweight folder node used to resolve parent folder paths and spec-managed collection types.
+#[derive(Debug, Clone)]
+pub struct FolderHierarchyNode {
+    pub parent_folder_id: Option<Uuid>,
+    pub name: String,
+    pub grpc_url: Option<String>,
+    pub swagger_url: Option<String>,
+    pub settings: serde_json::Value,
+}
+
+fn has_non_empty_str(val: Option<&str>) -> bool {
+    val.map(|s| !s.trim().is_empty()).unwrap_or(false)
+}
+
+#[must_use]
+pub fn is_swagger_folder_node(
+    folder_id: Uuid,
+    folder: &FolderHierarchyNode,
+    collection_settings: &serde_json::Value,
+) -> bool {
+    if has_non_empty_str(folder.swagger_url.as_deref()) {
+        return true;
+    }
+    if has_non_empty_str(
+        folder
+            .settings
+            .get("swagger_base_url")
+            .and_then(|v| v.as_str()),
+    ) {
+        return true;
+    }
+    if let Some(src) = collection_settings
+        .get("swagger_sources")
+        .and_then(|v| v.as_object())
+        .and_then(|sources| sources.get(&folder_id.to_string()))
+    {
+        if has_non_empty_str(src.get("swagger_url").and_then(|v| v.as_str()))
+            || has_non_empty_str(src.get("base_url").and_then(|v| v.as_str()))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+#[must_use]
+pub fn is_grpc_folder_node(
+    folder_id: Uuid,
+    folder: &FolderHierarchyNode,
+    collection_settings: &serde_json::Value,
+) -> bool {
+    if has_non_empty_str(folder.grpc_url.as_deref()) {
+        return true;
+    }
+    if let Some(src) = collection_settings
+        .get("grpc_sources")
+        .and_then(|v| v.as_object())
+        .and_then(|sources| sources.get(&folder_id.to_string()))
+    {
+        if has_non_empty_str(src.get("server_address").and_then(|v| v.as_str())) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Resolves the ordered parent folder path (root folder -> direct parent folder) for an endpoint.
+/// Includes cycle protection so malformed parent references cannot loop infinitely.
+#[must_use]
+pub fn resolve_folder_path(
+    folder_id: Option<Uuid>,
+    folders: &HashMap<Uuid, FolderHierarchyNode>,
+) -> Vec<String> {
+    let Some(mut curr_id) = folder_id else {
+        return Vec::new();
+    };
+    let mut visited = HashSet::new();
+    let mut path = Vec::new();
+    while visited.insert(curr_id) {
+        let Some(node) = folders.get(&curr_id) else {
+            break;
+        };
+        path.push(node.name.clone());
+        match node.parent_folder_id {
+            Some(parent_id) => curr_id = parent_id,
+            None => break,
+        }
+    }
+    path.reverse();
+    path
+}
+
+/// Determines whether an endpoint's collection/folder ancestry represents a Swagger, gRPC, or Normal collection.
+#[must_use]
+#[allow(clippy::too_many_arguments)]
+pub fn resolve_endpoint_collection_type(
+    folder_id: Option<Uuid>,
+    endpoint_protocol: Protocol,
+    endpoint_config: &serde_json::Value,
+    collection_settings: &serde_json::Value,
+    folders: &HashMap<Uuid, FolderHierarchyNode>,
+    collection_has_swagger_folder: bool,
+    collection_has_grpc_folder: bool,
+    collection_all_grpc: bool,
+) -> CollectionType {
+    if let Some(mut curr_id) = folder_id {
+        let mut visited = HashSet::new();
+        while visited.insert(curr_id) {
+            let Some(node) = folders.get(&curr_id) else {
+                break;
+            };
+            if is_swagger_folder_node(curr_id, node, collection_settings) {
+                return CollectionType::Swagger;
+            }
+            if is_grpc_folder_node(curr_id, node, collection_settings) {
+                return CollectionType::Grpc;
+            }
+            match node.parent_folder_id {
+                Some(parent_id) => curr_id = parent_id,
+                None => break,
+            }
+        }
+    }
+
+    if endpoint_config.get("specification").is_some_and(|v| !v.is_null()) {
+        return CollectionType::Swagger;
+    }
+
+    if collection_has_swagger_folder && !collection_has_grpc_folder {
+        return CollectionType::Swagger;
+    }
+
+    if (collection_has_grpc_folder && !collection_has_swagger_folder)
+        || (collection_all_grpc && endpoint_protocol == Protocol::Grpc)
+    {
+        return CollectionType::Grpc;
+    }
+
+    CollectionType::Normal
+}
 
 #[must_use]
 pub fn default_workflow_definition() -> serde_json::Value {
@@ -722,6 +888,12 @@ pub struct WorkflowSummary {
     pub file_count: i64,
     pub last_run_status: Option<String>,
     pub last_run_at: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_run_version: Option<i32>,
+    #[serde(default)]
+    pub last_run_is_draft: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_run_by_name: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -744,6 +916,16 @@ pub struct CreateWorkflowRunDto {
     pub summary: serde_json::Value,
     pub started_at: Option<DateTime<Utc>>,
     pub finished_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub workflow_version: Option<i32>,
+    #[serde(default)]
+    pub workflow_is_draft: Option<bool>,
+    #[serde(default)]
+    pub environment_id: Option<Uuid>,
+    #[serde(default)]
+    pub environment_name: Option<String>,
+    #[serde(default)]
+    pub client_version: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -751,7 +933,11 @@ pub struct WorkspaceEndpointSummary {
     pub id: Uuid,
     pub collection_id: Uuid,
     pub collection_name: String,
+    #[serde(default)]
+    pub collection_type: CollectionType,
     pub folder_id: Option<Uuid>,
+    #[serde(default)]
+    pub folder_path: Vec<String>,
     pub name: String,
     pub protocol: Protocol,
     pub config: serde_json::Value,
@@ -1000,5 +1186,134 @@ mod tests {
         assert_eq!(endpoints, vec![ep1]);
         let files = extract_referenced_file_ids(&def).unwrap();
         assert!(files.is_empty());
+    }
+
+    #[test]
+    fn test_workflow_run_metadata_helpers() {
+        assert_eq!(resolve_workflow_run_version(Some(4), 6), 4);
+        assert_eq!(resolve_workflow_run_version(Some(0), 6), 6);
+        assert_eq!(resolve_workflow_run_version(Some(-1), 6), 6);
+        assert_eq!(resolve_workflow_run_version(None, 3), 3);
+        assert_eq!(resolve_workflow_run_version(None, 0), 1);
+
+        assert_eq!(normalize_optional_run_label(None, 64), None);
+        assert_eq!(normalize_optional_run_label(Some("   "), 64), None);
+        assert_eq!(
+            normalize_optional_run_label(Some("  Staging  "), 64),
+            Some("Staging".to_string())
+        );
+        assert_eq!(
+            normalize_optional_run_label(Some("abcdef"), 4),
+            Some("abcd".to_string())
+        );
+    }
+
+    #[test]
+    fn test_resolve_folder_path_and_cycle_guard() {
+        let root_id = Uuid::new_v4();
+        let mid_id = Uuid::new_v4();
+        let leaf_id = Uuid::new_v4();
+        let cyc_a = Uuid::new_v4();
+        let cyc_b = Uuid::new_v4();
+
+        let mut folders = HashMap::new();
+        folders.insert(
+            root_id,
+            FolderHierarchyNode {
+                parent_folder_id: None,
+                name: "Manager".into(),
+                grpc_url: None,
+                swagger_url: Some("http://localhost/swagger.json".into()),
+                settings: serde_json::json!({}),
+            },
+        );
+        folders.insert(
+            mid_id,
+            FolderHierarchyNode {
+                parent_folder_id: Some(root_id),
+                name: "Auth".into(),
+                grpc_url: None,
+                swagger_url: None,
+                settings: serde_json::json!({}),
+            },
+        );
+        folders.insert(
+            leaf_id,
+            FolderHierarchyNode {
+                parent_folder_id: Some(mid_id),
+                name: "Sessions".into(),
+                grpc_url: None,
+                swagger_url: None,
+                settings: serde_json::json!({}),
+            },
+        );
+        folders.insert(
+            cyc_a,
+            FolderHierarchyNode {
+                parent_folder_id: Some(cyc_b),
+                name: "A".into(),
+                grpc_url: None,
+                swagger_url: None,
+                settings: serde_json::json!({}),
+            },
+        );
+        folders.insert(
+            cyc_b,
+            FolderHierarchyNode {
+                parent_folder_id: Some(cyc_a),
+                name: "B".into(),
+                grpc_url: None,
+                swagger_url: None,
+                settings: serde_json::json!({}),
+            },
+        );
+
+        assert!(resolve_folder_path(None, &folders).is_empty());
+        assert_eq!(resolve_folder_path(Some(root_id), &folders), vec!["Manager"]);
+        assert_eq!(
+            resolve_folder_path(Some(leaf_id), &folders),
+            vec!["Manager", "Auth", "Sessions"]
+        );
+        // Cycle guard terminates cleanly without infinite loop
+        assert_eq!(resolve_folder_path(Some(cyc_a), &folders), vec!["B", "A"]);
+
+        // Inherited swagger type via root folder
+        let swagger_type = resolve_endpoint_collection_type(
+            Some(leaf_id),
+            Protocol::Http,
+            &serde_json::json!({}),
+            &serde_json::json!({}),
+            &folders,
+            true,
+            false,
+            false,
+        );
+        assert_eq!(swagger_type, CollectionType::Swagger);
+
+        // Pure gRPC collection without reflection folder still classifies as Grpc
+        let grpc_type = resolve_endpoint_collection_type(
+            None,
+            Protocol::Grpc,
+            &serde_json::json!({}),
+            &serde_json::json!({}),
+            &folders,
+            false,
+            false,
+            true,
+        );
+        assert_eq!(grpc_type, CollectionType::Grpc);
+
+        // Normal HTTP collection classifies as Normal
+        let normal_type = resolve_endpoint_collection_type(
+            None,
+            Protocol::Http,
+            &serde_json::json!({}),
+            &serde_json::json!({}),
+            &folders,
+            false,
+            false,
+            false,
+        );
+        assert_eq!(normal_type, CollectionType::Normal);
     }
 }
