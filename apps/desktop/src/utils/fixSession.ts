@@ -544,3 +544,12 @@ function isFixTransport(value: unknown): value is FixTransport {
     value === 'direct' || value === 'stunnel_managed' || value === 'stunnel_external'
   );
 }
+
+/** Short badge label for a BeginString: "FIX.4.4" → "FIX 4.4"; unknown values pass through. */
+export function formatFixBeginStringLabel(beginString: string | null | undefined): string {
+  const value = (beginString || '').trim();
+  if (!value) return 'FIX';
+  const match = /^FIXT?\.(.+)$/i.exec(value);
+  if (!match) return value;
+  return `${value.slice(0, value.indexOf('.')).toUpperCase()} ${match[1]}`;
+}

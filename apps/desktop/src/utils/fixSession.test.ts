@@ -9,6 +9,7 @@ import {
   FIX_MESSAGE_LIMIT,
   FIX_TRANSCRIPT_ORDER_STORAGE_KEY,
   filterFixMessages,
+  formatFixBeginStringLabel,
   formatFixRaw,
   formatFixTimestamp,
   getFixMessageSummary,
@@ -309,4 +310,14 @@ test('applyFixTranscriptEvent: preserves a session error after final disconnect'
   });
   assert.equal(state.status, 'error');
   assert.equal(state.error, 'sequence mismatch');
+});
+
+test('formatFixBeginStringLabel turns BeginString into a short badge label', () => {
+  assert.equal(formatFixBeginStringLabel('FIX.4.4'), 'FIX 4.4');
+  assert.equal(formatFixBeginStringLabel('FIX.4.2'), 'FIX 4.2');
+  assert.equal(formatFixBeginStringLabel('FIXT.1.1'), 'FIXT 1.1');
+  assert.equal(formatFixBeginStringLabel('fix.5.0'), 'FIX 5.0');
+  assert.equal(formatFixBeginStringLabel(''), 'FIX');
+  assert.equal(formatFixBeginStringLabel(undefined), 'FIX');
+  assert.equal(formatFixBeginStringLabel('CUSTOM'), 'CUSTOM');
 });
