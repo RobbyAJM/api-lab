@@ -7,7 +7,7 @@ import type {
   WorkflowRunSummaryMeta,
   WorkflowRunSummaryPayload,
 } from '@api-lab/api-types';
-import { getStepStatusSummary } from './workflowConsole.ts';
+import { getStepStatusSummary, WORKFLOW_TIMELINE_GROUP_KEY } from './workflowConsole.ts';
 import type {
   WorkflowRunResult,
   WorkflowStepRequestSnapshot,
@@ -283,6 +283,50 @@ export function buildWorkflowRunPayload(
       meta,
     },
   };
+}
+
+export interface RecordedStepItem {
+  step: WorkflowRunStepSummary;
+  /** 1-based chronological position within the run. */
+  stepNumber: number;
+}
+
+export interface RecordedStepStartGroup {
+  key: string;
+  startNodeId?: string;
+  label: string;
+  items: RecordedStepItem[];
+  failedCount: number;
+}
+
+/**
+ * Groups a run's recorded steps by the Start node that triggered them, mirroring
+ * the console Timeline grouping. Groups appear in order of their first step;
+ * steps keep their chronological number. Steps without a Start node fall into a
+ * shared "Workflow" group.
+ */
+export function groupRecordedStepsByStartNode(
+  steps: readonly WorkflowRunStepSummary[]
+): RecordedStepStartGroup[] {
+  const groups = new Map<string, RecordedStepStartGroup>();
+  steps.forEach((step, idx) => {
+    const startId = step.startNodeId;
+    const key = startId || WORKFLOW_TIMELINE_GROUP_KEY;
+    let group = groups.get(key);
+    if (!group) {
+      group = {
+        key,
+        ...(startId ? { startNodeId: startId } : {}),
+        label: startId ? step.startNodeLabel || 'Start' : 'Workflow',
+        items: [],
+        failedCount: 0,
+      };
+      groups.set(key, group);
+    }
+    group.items.push({ step, stepNumber: idx + 1 });
+    if (step.status === 'failed' || step.error) group.failedCount++;
+  });
+  return Array.from(groups.values());
 }
 
 /**
