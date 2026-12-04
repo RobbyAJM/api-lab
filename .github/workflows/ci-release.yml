@@ -17,34 +17,18 @@ permissions:
 env:
   NODE_VERSION: 22
   PNPM_VERSION: 10.5.2
+  RELEASE_TAG: v0.1.${{ github.run_number }}
 
 jobs:
-  checks:
-    name: Checks
-    if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+  frontend:
+    name: Frontend Checks
     runs-on: ubuntu-22.04
-    services:
-      postgres:
-        image: postgres:16
-        env:
-          POSTGRES_USER: root
-          POSTGRES_PASSWORD: root
-          POSTGRES_DB: api_lab
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd pg_isready
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
-    env:
-      DATABASE_URL: postgres://root:root@localhost:5432/api_lab?sslmode=disable
     steps:
       - name: Checkout
         uses: actions/checkout@v5
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@v6
         with:
           version: ${{ env.PNPM_VERSION }}
 
@@ -60,14 +44,39 @@ jobs:
       - name: Run desktop TypeScript tests
         run: pnpm run test:ts
 
-      - name: Build desktop frontend
+      - name: Type-check and build desktop frontend
         run: pnpm run build:desktop
+
+  rust-server:
+    name: Rust Checks (server)
+    runs-on: ubuntu-22.04
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: root
+          POSTGRES_PASSWORD: root
+          POSTGRES_DB: api_lab
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 15
+    env:
+      DATABASE_URL: postgres://root:root@localhost:5432/api_lab?sslmode=disable
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
 
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Run database migrations
         run: |
@@ -75,58 +84,31 @@ jobs:
             PGPASSWORD=root psql -h localhost -U root -d api_lab -f "$file"
           done
 
-      - name: Run desktop and server Rust unit tests
-        run: cargo test -p api-lab-desktop --no-default-features -p api-lab-server --lib -p rust-core -p grpc-client
+      - name: Run server Rust unit tests
+        run: cargo test --locked --lib -p api-lab-server
 
-      - name: Check native desktop crates
-        run: cargo check --locked -p rust-core -p grpc-client
-
-      - name: Upload frontend build
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        uses: actions/upload-artifact@v4
-        with:
-          name: frontend-build
-          path: apps/desktop/dist/
-          if-no-files-found: error
-          retention-days: 1
-
-  prepare-release:
-    name: Prepare Release Tag
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: checks
+  rust-client:
+    name: Rust Checks (desktop & packages)
     runs-on: ubuntu-22.04
-    permissions:
-      contents: write
-    outputs:
-      tag: ${{ steps.release.outputs.tag }}
     steps:
-      - name: Checkout tags
+      - name: Checkout
         uses: actions/checkout@v5
-        with:
-          fetch-depth: 0
 
-      - name: Create or use release tag
-        id: release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
-            TAG="${GITHUB_REF_NAME}"
-          else
-            TAG="v0.1.${GITHUB_RUN_NUMBER}"
-            if ! git ls-remote --exit-code --tags origin "refs/tags/${TAG}" >/dev/null 2>&1; then
-              git config user.name "github-actions[bot]"
-              git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-              git tag -a "${TAG}" -m "Release ${TAG}"
-              git push origin "${TAG}"
-            fi
-          fi
-          echo "tag=${TAG}" >> "${GITHUB_OUTPUT}"
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Run desktop and package Rust unit tests
+        run: cargo test --locked --lib --no-default-features -p api-lab-desktop -p rust-core -p grpc-client -p fix-client
 
   build:
     name: Build ${{ matrix.name }}
+    # Starts right away, alongside the checks; publish stays gated on every check.
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: prepare-release
     strategy:
       fail-fast: false
       matrix:
@@ -155,7 +137,7 @@ jobs:
 
       - name: Cache APT packages
         if: runner.os == 'Linux'
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: /var/cache/apt/archives
           key: apt-${{ runner.os }}-${{ hashFiles('.github/workflows/ci-release.yml') }}
@@ -176,7 +158,7 @@ jobs:
           fi
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@v6
         with:
           version: ${{ env.PNPM_VERSION }}
 
@@ -188,12 +170,6 @@ jobs:
 
       - name: Install JavaScript dependencies
         run: pnpm install --frozen-lockfile
-
-      - name: Download frontend build
-        uses: actions/download-artifact@v4
-        with:
-          name: frontend-build
-          path: apps/desktop/dist
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
@@ -224,7 +200,7 @@ jobs:
         working-directory: apps/desktop
         shell: bash
         env:
-          RELEASE_VERSION: ${{ needs.prepare-release.outputs.tag }}
+          RELEASE_VERSION: ${{ env.RELEASE_TAG }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
@@ -237,14 +213,14 @@ jobs:
             --target "${{ matrix.target }}" \
             --bundles "${{ matrix.bundles }}" \
             --features desktop \
-            --config "{\"version\":\"${VERSION}\",\"bundle\":{\"createUpdaterArtifacts\":true},\"build\":{\"beforeBuildCommand\":\"\"}}"
+            --config "{\"version\":\"${VERSION}\",\"bundle\":{\"createUpdaterArtifacts\":true}}"
 
       - name: Create macOS DMG
         if: runner.os == 'macOS'
         working-directory: apps/desktop
         shell: bash
         env:
-          RELEASE_VERSION: ${{ needs.prepare-release.outputs.tag }}
+          RELEASE_VERSION: ${{ env.RELEASE_TAG }}
         run: |
           VERSION="${RELEASE_VERSION#v}"
           APP="../../target/${{ matrix.target }}/release/bundle/macos/API Lab.app"
@@ -309,7 +285,7 @@ jobs:
         working-directory: apps/desktop
         shell: bash
         env:
-          RELEASE_VERSION: ${{ needs.prepare-release.outputs.tag }}
+          RELEASE_VERSION: ${{ env.RELEASE_TAG }}
         run: |
           VERSION="${RELEASE_VERSION#v}"
           BUNDLE_DIR="../../target/${{ matrix.target }}/release/bundle"
@@ -323,7 +299,7 @@ jobs:
           test -n "$(find release -type f -print -quit)"
 
       - name: Upload release artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: api-lab-${{ matrix.artifact }}
           path: apps/desktop/release/
@@ -332,9 +308,11 @@ jobs:
 
   publish:
     name: Publish GitHub Release
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.prepare-release.result == 'success'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs:
-      - prepare-release
+      - frontend
+      - rust-server
+      - rust-client
       - build
     runs-on: ubuntu-22.04
     permissions:
@@ -345,6 +323,15 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Create release tag
+        run: |
+          if ! git ls-remote --exit-code --tags origin "refs/tags/${RELEASE_TAG}" >/dev/null 2>&1; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git tag -a "${RELEASE_TAG}" -m "Release ${RELEASE_TAG}"
+            git push origin "${RELEASE_TAG}"
+          fi
+
       - name: Setup Node
         uses: actions/setup-node@v5
         with:
@@ -352,15 +339,13 @@ jobs:
           package-manager-cache: false
 
       - name: Download release artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: api-lab-*
           path: release-assets
           merge-multiple: true
 
       - name: Generate release notes for updater manifest
-        env:
-          RELEASE_TAG: ${{ needs.prepare-release.outputs.tag }}
         run: |
           PREV_TAG=$(git tag --sort=-v:refname | grep -Fxv "${RELEASE_TAG}" | sed -n '1p' || true)
           if [[ -n "${PREV_TAG}" ]]; then
@@ -371,8 +356,6 @@ jobs:
           fi
 
       - name: Generate updater latest.json manifest
-        env:
-          RELEASE_TAG: ${{ needs.prepare-release.outputs.tag }}
         run: |
           node scripts/generate-updater-manifest.mjs \
             --dir release-assets \
@@ -382,10 +365,10 @@ jobs:
             --output release-assets/latest.json
 
       - name: Publish release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
-          tag_name: ${{ needs.prepare-release.outputs.tag }}
-          name: API Lab ${{ needs.prepare-release.outputs.tag }}
+          tag_name: ${{ env.RELEASE_TAG }}
+          name: API Lab ${{ env.RELEASE_TAG }}
           generate_release_notes: true
-          prerelease: ${{ contains(needs.prepare-release.outputs.tag, '-') }}
+          prerelease: ${{ contains(env.RELEASE_TAG, '-') }}
           files: release-assets/*
