@@ -41,6 +41,7 @@ async fn setup_app_with_pool() -> (axum::Router, sqlx::PgPool) {
         tx_ws,
         tx_presence,
         presence,
+        collab: Arc::new(api_lab_server::collab::CollabHub::new()),
     });
 
     (create_router(state), pool)

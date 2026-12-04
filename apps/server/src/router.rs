@@ -7,7 +7,8 @@ use tower_http::cors::{Any, CorsLayer};
 use tower_http::trace::TraceLayer;
 
 use crate::handlers::{
-    auth, collections, environments, notifications, saved_responses, workflows, workspaces, ws,
+    auth, collections, environments, notifications, saved_responses, workflow_collab, workflows,
+    workspaces, ws,
 };
 use crate::state::SharedState;
 
@@ -159,6 +160,11 @@ pub fn create_router(state: SharedState) -> Router {
         .route(
             "/workflows/{id}/runs/{run_id}",
             delete(workflows::delete_workflow_run),
+        )
+        // Real-time collaborative workflow editing
+        .route(
+            "/workflows/{id}/collab",
+            get(workflow_collab::workflow_collab_ws),
         )
         // WebSocket sync
         .route("/workspaces/{workspace_id}/ws", get(ws::ws_handler));

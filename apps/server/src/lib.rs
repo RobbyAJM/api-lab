@@ -1,3 +1,4 @@
+pub mod collab;
 pub mod error;
 pub mod handlers;
 pub mod middleware;

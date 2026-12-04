@@ -661,11 +661,56 @@ pub async fn update_workflow(
         action: "update".into(),
         entity_id: id,
     });
+    state.collab.notify_saved(id, updated.version, &updated.definition);
 
     Ok(Json(WorkflowDetailResponse {
         workflow: updated.into(),
         files: file_rows.into_iter().map(Into::into).collect(),
     }))
+}
+
+/// Saves the definition of a collaborative room that closed with unsaved multi-user edits.
+/// Uses the same validation, optimistic version check, version bump and sync broadcast as
+/// [`update_workflow`]. Returns the new version, or `None` when the workflow changed meanwhile
+/// (someone saved through REST) and the room state was therefore stale.
+pub async fn persist_collab_definition(
+    state: &SharedState,
+    job: crate::collab::PersistJob,
+) -> Result<Option<i32>, ApiError> {
+    validate_definition_references(
+        &state.pool,
+        job.workspace_id,
+        Some(job.workflow_id),
+        &job.definition,
+    )
+    .await?;
+
+    let row: Option<(i32,)> = sqlx::query_as(
+        r#"
+        UPDATE workflows
+        SET definition = $1, version = version + 1, updated_at = NOW()
+        WHERE id = $2 AND version = $3
+        RETURNING version
+        "#,
+    )
+    .bind(&job.definition)
+    .bind(job.workflow_id)
+    .bind(job.expected_version)
+    .fetch_optional(&state.pool)
+    .await
+    .map_err(ApiError::Database)?;
+
+    let Some((version,)) = row else {
+        return Ok(None);
+    };
+
+    let _ = state.tx_ws.send(WsSyncEvent {
+        workspace_id: job.workspace_id,
+        entity: "workflow".into(),
+        action: "update".into(),
+        entity_id: job.workflow_id,
+    });
+    Ok(Some(version))
 }
 
 pub async fn delete_workflow(

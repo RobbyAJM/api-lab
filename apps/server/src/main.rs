@@ -48,6 +48,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         tx_ws,
         tx_presence,
         presence,
+        collab: Arc::new(api_lab_server::collab::CollabHub::new()),
     });
 
     let app = create_router(state);
