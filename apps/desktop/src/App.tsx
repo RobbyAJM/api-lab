@@ -5,6 +5,7 @@ import { useAppStore } from './store/useAppStore';
 import { apiRequest } from './api/client';
 import { useWorkspaceSync } from './hooks/useWorkspaceSync';
 import { useAutoUpdateScheduler } from './hooks/useAutoUpdateScheduler';
+import { useSidebarToggleShortcut } from './hooks/useSidebarToggleShortcut';
 import { Sidebar } from './components/sidebar/Sidebar';
 import { LeftActivityRail } from './components/sidebar/LeftActivityRail';
 import { EndpointTabBar } from './components/request/EndpointTabBar';
@@ -30,6 +31,7 @@ import { AppSettingsModal } from './components/settings/AppSettingsModal';
 import { TopBar } from './components/topbar/TopBar';
 import { BackendUnavailableModal } from './components/common/BackendUnavailableModal';
 import { EmptyWorkspaceView } from './components/common/EmptyWorkspaceView';
+import { ContextMenuHost } from './components/common/ContextMenu';
 import { matchesShortcut, getTabNumberFromEvent } from './utils/shortcuts';
 import { applyZoom, calculateNextZoom, parseStoredZoom, ZOOM_STORAGE_KEY } from './utils/zoom';
 import { getAdjacentEndpoint } from './utils/tabManager';
@@ -168,6 +170,7 @@ export const App: React.FC = () => {
   // Real-time synchronization & scheduled update check hooks
   useWorkspaceSync();
   useAutoUpdateScheduler();
+  useSidebarToggleShortcut();
 
   // Initial backend health check on application boot
   useEffect(() => {
@@ -448,6 +451,7 @@ export const App: React.FC = () => {
       <ShortcutsHelpModal />
       <ThemePickerModal />
       <AppSettingsModal />
+      <ContextMenuHost />
 
       {/* Top Bar spanning full width */}
       <TopBar />

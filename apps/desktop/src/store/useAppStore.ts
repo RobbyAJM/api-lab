@@ -58,6 +58,7 @@ import {
 import {
   parseStoredSidebarCollapsed,
   resolveRailTabSelection,
+  resolveSidebarToggle,
   SIDEBAR_COLLAPSED_STORAGE_KEY,
 } from '../utils/sidebarLayout';
 import type { ExecutedRequestMeta } from '../utils/responseViewerUtils';
@@ -85,6 +86,7 @@ interface AppState {
   sidebarCollapsed: boolean;
   setSidebarTab: (tab: SidebarTab) => void;
   setSidebarCollapsed: (collapsed: boolean) => void;
+  toggleSidebarCollapsed: () => void;
   selectRailTab: (tab: SidebarTab) => void;
 
   activeEnvironmentId: string | null;
@@ -347,6 +349,9 @@ export const useAppStore = create<AppState>((set, get) => ({
       localStorage.setItem(SIDEBAR_COLLAPSED_STORAGE_KEY, collapsed ? '1' : '0');
     }
     set({ sidebarCollapsed: collapsed });
+  },
+  toggleSidebarCollapsed: () => {
+    get().setSidebarCollapsed(resolveSidebarToggle(get().sidebarCollapsed));
   },
   selectRailTab: (clickedTab) => {
     const { sidebarTab, sidebarCollapsed } = get();

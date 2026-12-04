@@ -3,6 +3,8 @@ import { Folder, Share2, Layers, Keyboard, Settings } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
 import { useAppStore } from '../../store/useAppStore';
 import { useWorkflowRunStore } from '../../store/useWorkflowRunStore';
+import { getRailTabTitle } from '../../utils/sidebarLayout';
+import { isMacOS } from '../../utils/windowControls';
 
 export const LeftActivityRail: React.FC = () => {
   const {
@@ -35,6 +37,7 @@ export const LeftActivityRail: React.FC = () => {
     Object.values(s.runs).some((r) => r.isRunning)
   );
 
+  const isMac = isMacOS();
   const isCollectionsActive = sidebarTab === 'collections' && !sidebarCollapsed;
   const isWorkflowsActive = sidebarTab === 'workflows' && !sidebarCollapsed;
 
@@ -50,11 +53,7 @@ export const LeftActivityRail: React.FC = () => {
           onClick={() => selectRailTab('collections')}
           aria-label="Collections"
           aria-pressed={isCollectionsActive}
-          title={
-            isCollectionsActive
-              ? 'Collections (click to collapse sidebar)'
-              : 'Collections'
-          }
+          title={getRailTabTitle('Collections', isCollectionsActive, isMac)}
           className={`relative w-9 h-9 rounded-[5px] flex items-center justify-center transition-colors ${
             isCollectionsActive
               ? 'bg-zinc-900 text-primary'
@@ -75,11 +74,7 @@ export const LeftActivityRail: React.FC = () => {
           onClick={() => selectRailTab('workflows')}
           aria-label="Workflows"
           aria-pressed={isWorkflowsActive}
-          title={
-            isWorkflowsActive
-              ? 'Workflows (click to collapse sidebar)'
-              : 'Workflows'
-          }
+          title={getRailTabTitle('Workflows', isWorkflowsActive, isMac)}
           className={`relative w-9 h-9 rounded-[5px] flex items-center justify-center transition-colors ${
             isWorkflowsActive
               ? 'bg-zinc-900 text-primary'
