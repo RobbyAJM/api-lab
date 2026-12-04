@@ -10,6 +10,7 @@ import {
   formatUserLocation,
   findConflictingUsers,
   formatConflictWarning,
+  resolvePresenceTabTarget,
 } from './presence.ts';
 import type { PresenceUser, Endpoint } from '@api-lab/api-types';
 
@@ -310,4 +311,30 @@ test('computeCurrentLocation: untitled HTTP tab omits client-only endpoint_id', 
   assert.equal('endpoint_id' in loc, false);
   assert.equal(loc.name, 'Untitled request');
   assert.equal(loc.method, 'POST');
+});
+
+test('resolvePresenceTabTarget maps endpoint locations to endpoint tabs', () => {
+  for (const location_type of ['http', 'grpc', 'fix'] as const) {
+    assert.deepEqual(
+      resolvePresenceTabTarget({ location_type, endpoint_id: 'ep-1', name: 'X' }),
+      { kind: 'endpoint', id: 'ep-1' }
+    );
+  }
+});
+
+test('resolvePresenceTabTarget maps workflow locations to workflow tabs', () => {
+  assert.deepEqual(
+    resolvePresenceTabTarget({ location_type: 'workflow', workflow_id: 'wf-1', name: 'Flow' }),
+    { kind: 'workflow', id: 'wf-1' }
+  );
+});
+
+test('resolvePresenceTabTarget returns null for non-openable locations', () => {
+  assert.equal(resolvePresenceTabTarget(null), null);
+  assert.equal(resolvePresenceTabTarget(undefined), null);
+  assert.equal(resolvePresenceTabTarget({ location_type: 'idle', name: 'Idle' }), null);
+  assert.equal(resolvePresenceTabTarget({ location_type: 'settings', name: 'Settings' }), null);
+  // Untitled requests carry no endpoint id
+  assert.equal(resolvePresenceTabTarget({ location_type: 'http', name: 'Untitled', method: 'GET' }), null);
+  assert.equal(resolvePresenceTabTarget({ location_type: 'workflow', name: 'WF' }), null);
 });

@@ -1,4 +1,7 @@
 import React, { useState, useRef } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
+import type { Endpoint, Workflow } from '@api-lab/api-types';
+import { apiRequest } from '../../api/client';
 import { useAppStore } from '../../store/useAppStore';
 import { Avatar } from '../common/Avatar';
 import { FloatingPortal } from '../common/FloatingPortal';
@@ -7,6 +10,8 @@ import {
   filterOtherPresenceUsers,
   getAvatarStackPreview,
   formatUserLocation,
+  resolvePresenceTabTarget,
+  type PresenceTabTarget,
 } from '../../utils/presence';
 
 export const OnlineUsersPopover: React.FC = () => {
@@ -15,6 +20,38 @@ export const OnlineUsersPopover: React.FC = () => {
   const triggerRef = useRef<HTMLButtonElement>(null);
   const onlineUsers = useAppStore((s) => s.onlineUsers);
   const currentUser = useAppStore((s) => s.user);
+  const queryClient = useQueryClient();
+
+  const openPeerTab = async (target: PresenceTabTarget) => {
+    setOpen(false);
+    const state = useAppStore.getState();
+    try {
+      if (target.kind === 'endpoint') {
+        // Reuse an already-open tab so local drafts stay intact
+        const existing = state.openEndpoints.find((e) => e.id === target.id);
+        const endpoint =
+          existing ??
+          (await queryClient.fetchQuery<Endpoint>({
+            queryKey: ['endpoint', target.id],
+            queryFn: () => apiRequest<Endpoint>(`/endpoints/${target.id}`),
+            staleTime: 10_000,
+          }));
+        useAppStore.getState().openEndpoint(endpoint);
+      } else {
+        const existing = state.openWorkflows.find((w) => w.id === target.id);
+        const workflow =
+          existing ??
+          (await queryClient.fetchQuery<Workflow>({
+            queryKey: ['workflow', target.id],
+            queryFn: () => apiRequest<Workflow>(`/workflows/${target.id}`),
+            staleTime: 10_000,
+          }));
+        useAppStore.getState().openWorkflow(workflow);
+      }
+    } catch (err) {
+      console.error('Failed to open peer tab:', err);
+    }
+  };
 
   const otherUsers = filterOtherPresenceUsers(onlineUsers, currentUser?.id);
   const sortedUsers = sortPresenceUsers(onlineUsers, currentUser?.id);
@@ -75,11 +112,28 @@ export const OnlineUsersPopover: React.FC = () => {
           {sortedUsers.map((user) => {
             const isSelf = user.user_id === currentUser?.id;
             const loc = formatUserLocation(user.current_location);
+            const target = isSelf ? null : resolvePresenceTabTarget(user.current_location);
 
             return (
               <div
                 key={user.user_id}
-                className="px-3 py-2 flex items-start gap-2.5 hover:bg-zinc-800/50 transition"
+                role={target ? 'button' : undefined}
+                tabIndex={target ? 0 : undefined}
+                title={target ? `Open ${loc.label}` : undefined}
+                onClick={target ? () => void openPeerTab(target) : undefined}
+                onKeyDown={
+                  target
+                    ? (e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          void openPeerTab(target);
+                        }
+                      }
+                    : undefined
+                }
+                className={`px-3 py-2 flex items-start gap-2.5 hover:bg-zinc-800/50 transition focus:outline-none focus-visible:bg-zinc-800/50 ${
+                  target ? 'cursor-pointer' : ''
+                }`}
               >
                 <div className="pt-0.5">
                   <Avatar
