@@ -283,3 +283,23 @@ test('computeCurrentLocation & formatUserLocation: workflow tab presence', () =>
   assert.equal(formatted.iconType, 'workflow');
   assert.equal(formatted.label, 'Registration KYC');
 });
+
+test('computeCurrentLocation: untitled HTTP tab omits client-only endpoint_id', () => {
+  const untitled: Endpoint = {
+    id: 'untitled:abc',
+    collection_id: '',
+    name: 'Untitled request',
+    protocol: 'http',
+    config: { method: 'post', url: '' },
+    sort_order: 0,
+    version: 0,
+    created_at: '',
+    updated_at: '',
+  };
+  const loc = computeCurrentLocation({ activeEndpoint: untitled, activeWorkbenchTabKind: 'endpoint' });
+  assert.equal(loc.location_type, 'http');
+  assert.equal(loc.endpoint_id, undefined);
+  assert.equal('endpoint_id' in loc, false);
+  assert.equal(loc.name, 'Untitled request');
+  assert.equal(loc.method, 'POST');
+});

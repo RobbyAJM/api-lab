@@ -1,4 +1,5 @@
 import type { PresenceUser, PresenceUserLocation, Endpoint, Workflow } from '@api-lab/api-types';
+import { isUntitledEndpoint } from './untitledRequest.ts';
 
 export function sortPresenceUsers(
   users: PresenceUser[],
@@ -119,7 +120,8 @@ export function computeCurrentLocation(params: ComputeLocationParams): PresenceU
     const httpMethod = (cfg.method || 'GET').toUpperCase();
     return {
       location_type: 'http',
-      endpoint_id: ep.id,
+      // Untitled tabs have a client-only id; the server expects a UUID
+      ...(isUntitledEndpoint(ep) ? {} : { endpoint_id: ep.id }),
       name: ep.name,
       method: httpMethod,
     };

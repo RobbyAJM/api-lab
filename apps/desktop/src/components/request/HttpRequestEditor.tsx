@@ -53,6 +53,10 @@ import {
 } from '../../utils/swaggerParser';
 import { getHttpMethodBadgeClass } from '../../utils/httpMethodUtils';
 import { EndpointSpecificationView } from '../common/EndpointSpecificationView';
+import { isUntitledEndpoint } from '../../utils/untitledRequest';
+import { looksLikeCurlCommand, parseCurlCommand, type CurlParseResult } from '../../utils/curlImport';
+import { SaveRequestModal } from './SaveRequestModal';
+import { CurlImportConfirmModal } from './CurlImportConfirmModal';
 
 export interface MultipartField {
   name: string;
@@ -76,7 +80,17 @@ export const HttpRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
     setEndpointExecuting,
     setExecutedRequest,
     revealFolder,
+    replaceEndpoint,
   } = useAppStore();
+
+  const isUntitled = isUntitledEndpoint(endpoint);
+  const [saveDialogOpen, setSaveDialogOpen] = useState(false);
+  const [pendingCurl, setPendingCurl] = useState<{
+    text: string;
+    selStart: number;
+    selEnd: number;
+    result: CurlParseResult;
+  } | null>(null);
 
   const [currentVersion, setCurrentVersion] = useState<number>(endpoint.version);
   const currentVersionRef = useRef<number>(endpoint.version);
@@ -361,6 +375,11 @@ export const HttpRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
       setEditNameValue(endpoint.name);
       return;
     }
+    if (isUntitled) {
+      // Not persisted yet: rename the tab locally; the name is used as the save dialog default.
+      setActiveEndpoint({ ...endpoint, name: trimmed });
+      return;
+    }
     try {
       const res = await apiRequest<Endpoint>(`/endpoints/${endpoint.id}`, {
         method: 'PATCH',
@@ -643,6 +662,11 @@ export const HttpRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
   }
 
   const saveChanges = async (options?: { silent?: boolean }) => {
+    if (isUntitled) {
+      // Untitled requests have no collection yet: ask where to save them.
+      if (!options?.silent) setSaveDialogOpen(true);
+      return;
+    }
     if (isSavingRef.current) {
       pendingSaveRef.current = true;
       return;
@@ -754,6 +778,55 @@ export const HttpRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
     setConflictModalData(null);
     setStatusMessage('Discarded local edits and loaded remote server version');
     setTimeout(() => setStatusMessage(null), 2000);
+  };
+
+  const applyUrlInput = (next: string) => {
+    const normalized = convertSwaggerPathToApiPath(next);
+    setUrl(normalized);
+    setQueryParams((prev) => parseUrlQueryParams(normalized, prev));
+  };
+
+  // Pasting a cURL command into the address bar offers to import it instead
+  const handleUrlPaste = (e: React.ClipboardEvent<HTMLInputElement>) => {
+    const text = e.clipboardData.getData('text/plain');
+    if (!looksLikeCurlCommand(text)) return;
+    e.preventDefault();
+    const input = e.currentTarget;
+    setPendingCurl({
+      text,
+      selStart: input.selectionStart ?? url.length,
+      selEnd: input.selectionEnd ?? url.length,
+      result: parseCurlCommand(text),
+    });
+  };
+
+  const handlePasteCurlAsText = () => {
+    if (!pendingCurl) return;
+    const { text, selStart, selEnd } = pendingCurl;
+    setPendingCurl(null);
+    // Single-line inputs strip line breaks from pasted text
+    applyUrlInput(`${url.slice(0, selStart)}${text.replace(/\r?\n/g, '')}${url.slice(selEnd)}`);
+  };
+
+  const handleImportCurl = () => {
+    if (!pendingCurl?.result.ok) return;
+    const req = pendingCurl.result.request;
+    setPendingCurl(null);
+    setMethod(req.method);
+    setUrl(convertSwaggerPathToApiPath(req.url));
+    setQueryParams(req.queryParams);
+    setHeaders(req.headers);
+    setBodyType(req.bodyType);
+    setBody(req.bodyType === 'multipart' ? '' : req.body);
+    setMultipartFields(req.multipartFields);
+    setAuth(req.auth);
+    setActiveTab(req.bodyType !== 'none' ? 'body' : req.headers.length > 0 ? 'headers' : 'params');
+    setStatusMessage(
+      req.warnings.length > 0
+        ? `Imported cURL (${req.warnings.length} note${req.warnings.length === 1 ? '' : 's'})`
+        : 'Imported cURL'
+    );
+    setTimeout(() => setStatusMessage(null), 2500);
   };
 
   // Keep working draft synchronized in store so tab switches retain unsaved edits
@@ -966,7 +1039,13 @@ export const HttpRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
       <div className="px-4 py-2 flex items-center justify-between text-xs select-none flex-shrink-0">
         <div className="flex items-center gap-1.5 font-mono text-[11px] truncate mr-2 min-w-0">
           <Globe size={13} className="text-emerald-400 flex-shrink-0" />
-          <span className="text-zinc-400 flex-shrink-0">{collection?.name?.toUpperCase() || 'COLLECTION'}</span>
+          {isUntitled ? (
+            <span className="text-zinc-500 flex-shrink-0" title="Not saved to a collection yet (Ctrl+S to save)">
+              UNSAVED
+            </span>
+          ) : (
+            <span className="text-zinc-400 flex-shrink-0">{collection?.name?.toUpperCase() || 'COLLECTION'}</span>
+          )}
           {folderPath.map((f) => (
             <React.Fragment key={f.id}>
               <span className="text-zinc-600 flex-shrink-0">&gt;</span>
@@ -1093,11 +1172,8 @@ export const HttpRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
             <div className="flex-1 h-full flex items-center px-1 min-w-0">
               <VariableInput
                 value={url}
-                onChange={(next) => {
-                  const normalized = convertSwaggerPathToApiPath(next);
-                  setUrl(normalized);
-                  setQueryParams((prev) => parseUrlQueryParams(normalized, prev));
-                }}
+                onChange={applyUrlInput}
+                onPaste={handleUrlPaste}
                 variables={activeVariables}
                 placeholder="https://api.example.com/v1/users/{{USER_ID}}"
                 className="w-full h-full text-xs font-mono bg-transparent border-0 focus:outline-none"
@@ -1792,6 +1868,28 @@ export const HttpRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
           onOverwrite={handleForceOverwrite}
           onDiscardLocal={handleDiscardLocalEdits}
           onClose={() => setConflictModalData(null)}
+        />
+      )}
+
+      {isUntitled && (
+        <SaveRequestModal
+          isOpen={saveDialogOpen}
+          initialName={endpoint.name}
+          getConfig={buildConfig}
+          onClose={() => setSaveDialogOpen(false)}
+          onSaved={(created) => {
+            setSaveDialogOpen(false);
+            // Swap the untitled tab for the persisted endpoint (editor remounts keyed by id)
+            replaceEndpoint(endpoint.id, created);
+          }}
+        />
+      )}
+
+      {pendingCurl && (
+        <CurlImportConfirmModal
+          result={pendingCurl.result}
+          onImport={handleImportCurl}
+          onPasteAsText={handlePasteCurlAsText}
         />
       )}
     </div>
