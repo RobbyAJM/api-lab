@@ -67,6 +67,23 @@ Managed stunnel mode requires a `stunnel` executable on `PATH`, or an explicit e
    pnpm --filter @api-lab/desktop tauri dev
    ```
 
+### Nix (flake)
+
+The desktop app builds from source with a pinned crate + pnpm dependency graph,
+so the GTK/WebKit runtime and Rust toolchain come from nixpkgs:
+
+```bash
+# run without installing
+nix run github:RobbyAJM/api-lab
+
+# or install into a profile
+nix profile install github:RobbyAJM/api-lab
+```
+
+Flake consumers can also use the overlay (`overlays.default`) or the dev shell
+(`nix develop`). The package lives in [`nix/package.nix`](./nix/package.nix);
+bump `version` and refresh the `pnpmDeps` hash when release tags change.
+
 ## Repository Structure
 
 ```text
@@ -80,6 +97,7 @@ api-lab/
 │   ├── grpc-client/             # Tonic reflection gRPC caller
 │   ├── fix-client/              # FIX framing, initiator session state, stunnel config
 │   └── api-types/               # Generated TypeScript definitions
+├── nix/                         # Nix flake + source build derivation
 └── docs/                        # Static docs & assets
 ```
 
