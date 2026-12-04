@@ -6,6 +6,7 @@ import { executeNativeHttp } from '../../api/native';
 import type { Endpoint, HttpAuth, HttpExecutionRequest, VariableResponse, Collection, CollectionFolder } from '@api-lab/api-types';
 import { Save, Shield, Globe, Settings, Plus, Trash2, FileUp, Wand2, Lock } from 'lucide-react';
 import { EndpointConflictAlert } from './EndpointConflictAlert';
+import { useBreadcrumbContextMenu } from './useBreadcrumbContextMenu';
 import { ConflictDiffModal } from './ConflictDiffModal';
 import { JsonEditor } from '../common/JsonEditor';
 import { VariableInput } from '../common/VariableInput';
@@ -79,7 +80,6 @@ export const HttpRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
     openCollectionSettingsModal,
     setEndpointExecuting,
     setExecutedRequest,
-    revealFolder,
     replaceEndpoint,
   } = useAppStore();
 
@@ -344,6 +344,13 @@ export const HttpRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
   const folderPath = React.useMemo(() => {
     return getFolderPath(folders, endpoint.folder_id);
   }, [folders, endpoint.folder_id]);
+
+  const breadcrumb = useBreadcrumbContextMenu({
+    collectionId: endpoint.collection_id,
+    collectionSettings: collection?.settings as Record<string, any> | undefined,
+    folders,
+    endpointFolderId: endpoint.folder_id,
+  });
 
   const requestSummary = React.useMemo(() => {
     if (endpoint.config?.summary) return endpoint.config.summary;
@@ -1044,16 +1051,32 @@ export const HttpRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
               UNSAVED
             </span>
           ) : (
-            <span className="text-zinc-400 flex-shrink-0">{collection?.name?.toUpperCase() || 'COLLECTION'}</span>
+            <>
+              <button
+                type="button"
+                onClick={() => breadcrumb.reveal()}
+                onContextMenu={breadcrumb.onContextMenu({ kind: 'collection', collectionId: endpoint.collection_id })}
+                className="text-zinc-400 hover:text-zinc-200 hover:underline flex-shrink-0 transition"
+                title="Show collection in sidebar (right-click for actions)"
+              >
+                {collection?.name?.toUpperCase() || 'COLLECTION'}
+              </button>
+              {breadcrumb.menuElement}
+            </>
           )}
           {folderPath.map((f) => (
             <React.Fragment key={f.id}>
               <span className="text-zinc-600 flex-shrink-0">&gt;</span>
               <button
                 type="button"
-                onClick={() => revealFolder(f.id)}
+                onClick={() => breadcrumb.reveal(f.id)}
+                onContextMenu={breadcrumb.onContextMenu({
+                  kind: 'folder',
+                  collectionId: endpoint.collection_id,
+                  folderId: f.id,
+                })}
                 className="text-zinc-400 hover:text-zinc-200 hover:underline flex-shrink-0 transition"
-                title={`Show folder "${f.name}" in sidebar`}
+                title={`Show folder "${f.name}" in sidebar (right-click for settings)`}
               >
                 {f.name}
               </button>
