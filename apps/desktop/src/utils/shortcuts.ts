@@ -64,6 +64,13 @@ export const SHORTCUTS: ShortcutDefinition[] = [
     category: 'General',
   },
   {
+    id: 'toggle_sidebar',
+    keyLabel: 'Ctrl + B',
+    macKeyLabel: '⌘ + B',
+    description: 'Show / hide the sidebar (works in editors too)',
+    category: 'Navigation',
+  },
+  {
     id: 'open_environment',
     keyLabel: 'Ctrl + E',
     macKeyLabel: '⌘ + E',
@@ -183,6 +190,8 @@ export function matchesShortcut(event: KeyboardEventLike, shortcutId: string): b
       return isMod && !event.shiftKey && (key === 'p' || key === 'P');
     case 'open_shortcuts':
       return isMod && (key === '/' || key === '?');
+    case 'toggle_sidebar':
+      return isMod && !event.shiftKey && !event.altKey && (key === 'b' || key === 'B');
     case 'open_environment':
       return isMod && (key === 'e' || key === 'E');
     case 'open_settings':
@@ -336,6 +345,7 @@ export type PaletteActionId =
   | 'switch_workspace'
   | 'open_collections_tab'
   | 'open_workflows_tab'
+  | 'toggle_sidebar'
   | 'close_tab'
   | 'close_other_tabs'
   | 'close_all_tabs'
@@ -384,6 +394,14 @@ export const COMMAND_PALETTE_ACTIONS: PaletteCommandAction[] = [
     title: 'Sidebar: Workflows',
     description: 'Switch sidebar tab to Workflows',
     category: 'Navigation',
+  },
+  {
+    id: 'cmd_toggle_sidebar',
+    actionId: 'toggle_sidebar',
+    title: 'Toggle Sidebar',
+    description: 'Show or hide the collections / workflows sidebar',
+    category: 'View',
+    keyLabel: 'Ctrl + B',
   },
   {
     id: 'cmd_switch_workspace',

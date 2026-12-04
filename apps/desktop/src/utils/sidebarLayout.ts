@@ -40,3 +40,48 @@ export function resolveRailTabSelection(
 export function parseStoredSidebarCollapsed(raw: string | null | undefined): boolean {
   return raw === '1' || raw === 'true';
 }
+
+/** Next collapsed state when the sidebar toggle (Ctrl/Cmd+B, palette) fires. */
+export function resolveSidebarToggle(currentCollapsed: boolean): boolean {
+  return !currentCollapsed;
+}
+
+export interface SidebarToggleKeyEventLike {
+  key: string;
+  ctrlKey?: boolean;
+  metaKey?: boolean;
+  shiftKey?: boolean;
+  altKey?: boolean;
+  repeat?: boolean;
+  defaultPrevented?: boolean;
+}
+
+/**
+ * Whether a keydown should toggle the main sidebar (Ctrl+B on Windows/Linux,
+ * Cmd+B on macOS).
+ *
+ * Ctrl/Cmd+B is global: it also fires while focus is inside text inputs and the
+ * code editors, because the app's editors are plain textareas with no "bold"
+ * binding (same behaviour as VS Code). A component that genuinely needs Ctrl+B
+ * (e.g. a future rich-text field) can claim it by calling `preventDefault()` in
+ * its own keydown handler, which this function respects. Shift/Alt variants are
+ * excluded (AltGr on Windows reports Ctrl+Alt), and auto-repeat is ignored so a
+ * held key does not flicker the sidebar.
+ */
+export function shouldToggleSidebarFromKeyEvent(event: SidebarToggleKeyEventLike): boolean {
+  if (event.defaultPrevented || event.repeat) return false;
+  const isMod = !!(event.ctrlKey || event.metaKey);
+  if (!isMod || event.shiftKey || event.altKey) return false;
+  return event.key === 'b' || event.key === 'B';
+}
+
+/** Platform-aware label for the sidebar toggle shortcut (used in tooltips). */
+export function getSidebarToggleShortcutLabel(isMac: boolean): string {
+  return isMac ? '⌘B' : 'Ctrl+B';
+}
+
+/** Tooltip for a rail tab button, including the sidebar toggle shortcut. */
+export function getRailTabTitle(label: string, isActive: boolean, isMac: boolean): string {
+  const shortcut = getSidebarToggleShortcutLabel(isMac);
+  return isActive ? `${label} (click or ${shortcut} to collapse sidebar)` : `${label} (${shortcut} toggles sidebar)`;
+}

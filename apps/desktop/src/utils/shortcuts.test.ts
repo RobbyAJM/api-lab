@@ -12,6 +12,7 @@ import {
   loadPaletteRecency,
   savePaletteRecency,
   PALETTE_RECENCY_STORAGE_KEY,
+  COMMAND_PALETTE_ACTIONS,
   type PaletteActionRecord,
 } from './shortcuts.ts';
 import type { Endpoint, Collection } from '@api-lab/api-types';
@@ -552,4 +553,29 @@ test('searchEndpointsForCommandPalette: resolves parent folder hierarchy, collec
   assert.deepEqual(results[0].folderPath, ['Manager', 'Sessions']);
   assert.equal(results[0].breadcrumb, 'NuTrade HTTP / Manager / Sessions');
   assert.equal(results[0].collectionType, 'swagger');
+});
+
+test('toggle_sidebar: registered shortcut, Ctrl/Cmd+B matching, palette action', () => {
+  const def = getAllShortcuts().find((s) => s.id === 'toggle_sidebar');
+  assert.ok(def);
+  assert.equal(def.keyLabel, 'Ctrl + B');
+  assert.equal(def.macKeyLabel, '⌘ + B');
+
+  assert.equal(matchesShortcut({ key: 'b', ctrlKey: true }, 'toggle_sidebar'), true);
+  assert.equal(matchesShortcut({ key: 'b', metaKey: true }, 'toggle_sidebar'), true);
+  assert.equal(matchesShortcut({ key: 'B', ctrlKey: true }, 'toggle_sidebar'), true);
+  assert.equal(matchesShortcut({ key: 'b' }, 'toggle_sidebar'), false);
+  assert.equal(matchesShortcut({ key: 'b', ctrlKey: true, shiftKey: true }, 'toggle_sidebar'), false);
+  assert.equal(matchesShortcut({ key: 'b', ctrlKey: true, altKey: true }, 'toggle_sidebar'), false);
+
+  // Ctrl+B must not collide with any other registered shortcut
+  const others = getAllShortcuts().filter((s) => s.id !== 'toggle_sidebar');
+  for (const other of others) {
+    assert.equal(matchesShortcut({ key: 'b', ctrlKey: true }, other.id), false, other.id);
+    assert.equal(matchesShortcut({ key: 'b', metaKey: true }, other.id), false, other.id);
+  }
+
+  const palette = COMMAND_PALETTE_ACTIONS.find((a) => a.actionId === 'toggle_sidebar');
+  assert.ok(palette);
+  assert.equal(palette.keyLabel, 'Ctrl + B');
 });
