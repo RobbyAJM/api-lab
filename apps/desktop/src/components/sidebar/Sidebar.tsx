@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import appLogo from '../../assets/api-lab-logo.png';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useAppStore } from '../../store/useAppStore';
@@ -30,6 +30,7 @@ import {
   ChevronsDownUp,
   RefreshCw,
   Search,
+  Copy,
 } from 'lucide-react';
 import { WorkflowSidebarPanel } from './WorkflowSidebarPanel';
 import {
@@ -82,6 +83,23 @@ import {
   getFolderGuideClasses,
   getEndpointRowClasses,
 } from '../../utils/sidebarTreeStyles';
+import {
+  sidebarItemKey,
+  parseSidebarItemKey,
+  isNodeExpanded,
+  isRenameShortcut,
+  isTextEntryTarget,
+  getSelectedRowClasses,
+  buildDuplicateName,
+  planDuplicatePlacement,
+  buildDuplicateEndpointPayload,
+} from '../../utils/sidebarTree';
+import { useSidebarTreeStore } from '../../store/useSidebarTreeStore';
+import { InlineRenameInput } from './InlineRenameInput';
+
+// Stable empty defaults so memoized tree derivations don't recompute while loading.
+const EMPTY_FOLDERS: CollectionFolder[] = [];
+const EMPTY_ENDPOINTS: Endpoint[] = [];
 
 function buildEndpointConfig(protocol: Protocol): Record<string, any> {
   if (protocol === 'http') {
@@ -120,8 +138,23 @@ export const Sidebar: React.FC = () => {
   } = useAppStore();
 
   const [searchQuery, setSearchQuery] = useState('');
-  const [collapseSignal, setCollapseSignal] = useState(0);
+  const collapseAll = useSidebarTreeStore((s) => s.collapseAll);
   const [isScrolling, setIsScrolling] = useState(false);
+
+  // F2 renames the selected sidebar item (collections tab), unless typing somewhere.
+  useEffect(() => {
+    if (sidebarCollapsed || sidebarTab !== 'collections') return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!isRenameShortcut(e) || isTextEntryTarget(e.target as HTMLElement | null)) return;
+      const { selectedKey, renamingKey, startRename } = useSidebarTreeStore.getState();
+      const selected = parseSidebarItemKey(selectedKey);
+      if (!selected || selected.kind === 'workflow' || renamingKey) return;
+      e.preventDefault();
+      startRename(selectedKey!);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [sidebarCollapsed, sidebarTab]);
   const scrollTimeoutRef = useRef<any>(null);
   const clientVersion = useClientVersion();
   const { data: serverVersionInfo } = useServerVersion();
@@ -323,7 +356,7 @@ export const Sidebar: React.FC = () => {
             <FolderPlus size={13} />
           </button>
           <button
-            onClick={() => setCollapseSignal((s) => s + 1)}
+            onClick={collapseAll}
             className="hover:text-zinc-200 p-1 rounded hover:bg-zinc-900 transition"
             title="Collapse All"
           >
@@ -426,8 +459,7 @@ export const Sidebar: React.FC = () => {
               key={coll.id}
               collection={coll}
               searchQuery={searchQuery}
-              collapseSignal={collapseSignal}
-              onDelete={() => setCollectionToDelete({ id: coll.id, name: coll.name })}
+              onDelete={setCollectionToDelete}
             />
           ))
         )}
@@ -479,15 +511,75 @@ export const Sidebar: React.FC = () => {
   );
 };
 
+// Shared hook: scroll a tree row into view when it becomes the reveal/focus target.
+function useScrollIntoViewWhenTargeted(nodeKey: string, ref: React.RefObject<HTMLElement | null>) {
+  const isScrollTarget = useSidebarTreeStore((s) => s.scrollTargetKey === nodeKey);
+  useEffect(() => {
+    if (!isScrollTarget) return;
+    ref.current?.scrollIntoView({ block: 'nearest' });
+    useSidebarTreeStore.getState().clearScrollTarget();
+  }, [isScrollTarget, ref]);
+}
+
+// Shared hook: close a row's context menu on outside click / another menu opening.
+function useCloseContextMenuOnOutside(isOpen: boolean, close: () => void) {
+  useEffect(() => {
+    if (!isOpen) return;
+    window.addEventListener('click', close);
+    window.addEventListener('contextmenu', close);
+    window.addEventListener(CONTEXT_MENU_CLOSE_EVENT, close);
+    return () => {
+      window.removeEventListener('click', close);
+      window.removeEventListener('contextmenu', close);
+      window.removeEventListener(CONTEXT_MENU_CLOSE_EVENT, close);
+    };
+  }, [isOpen, close]);
+}
+
+const menuItemClass =
+  'w-full px-3 py-1.5 text-left text-zinc-200 hover:bg-zinc-800 flex items-center gap-2';
+const menuDangerClass =
+  'w-full px-3 py-1.5 text-left text-red-400 hover:bg-red-950/40 flex items-center gap-2';
+
+function pointAnchor(pos: { x: number; y: number } | null) {
+  return pos
+    ? { left: pos.x, right: pos.x, top: pos.y, bottom: pos.y, width: 0, height: 0 }
+    : null;
+}
+
+const RenameMenuItem: React.FC<{ onClick: () => void }> = ({ onClick }) => (
+  <button onClick={onClick} className={menuItemClass}>
+    <Edit2 size={12} className="text-zinc-400" />
+    <span className="flex-1">Rename</span>
+    <span className="text-[10px] font-mono text-zinc-500">F2</span>
+  </button>
+);
+
 // Collection Node
-const CollectionNode: React.FC<{
+interface CollectionNodeProps {
   collection: Collection;
   searchQuery: string;
-  collapseSignal?: number;
-  onDelete: () => void;
-}> = ({ collection, searchQuery, collapseSignal = 0, onDelete }) => {
+  onDelete: (target: { id: string; name: string }) => void;
+}
+
+const CollectionNode = React.memo(function CollectionNode({
+  collection,
+  searchQuery,
+  onDelete,
+}: CollectionNodeProps) {
   const queryClient = useQueryClient();
-  const [isOpen, setIsOpen] = useState(true);
+  const nodeKey = sidebarItemKey('collection', collection.id);
+  const rowRef = useRef<HTMLDivElement>(null);
+
+  // Expansion/selection live in the sidebar tree store so remounts never reset them.
+  const isOpen = useSidebarTreeStore((s) => isNodeExpanded(s.expansion, nodeKey));
+  const isSelected = useSidebarTreeStore((s) => s.selectedKey === nodeKey);
+  const isRenaming = useSidebarTreeStore((s) => s.renamingKey === nodeKey);
+  const syncRequest = useSidebarTreeStore((s) =>
+    s.syncRequest?.collectionId === collection.id ? s.syncRequest : null
+  );
+  useScrollIntoViewWhenTargeted(nodeKey, rowRef);
+
   const [showAddFolder, setShowAddFolder] = useState(false);
   const [showAddEndpoint, setShowAddEndpoint] = useState(false);
   const [showGrpcModal, setShowGrpcModal] = useState(false);
@@ -498,73 +590,73 @@ const CollectionNode: React.FC<{
   const [showSwaggerSyncModal, setShowSwaggerSyncModal] = useState(false);
   const [syncTargetSwaggerFolderId, setSyncTargetSwaggerFolderId] = useState<string | undefined>(undefined);
 
-  // Collapse Collections/Folders button trigger (Feature 1)
-  useEffect(() => {
-    if (collapseSignal > 0) {
-      setIsOpen(false);
-    }
-  }, [collapseSignal]);
-
-  // Right-click context menu state (Fix for Bug 2)
+  // Right-click context menu state
   const [contextMenuPos, setContextMenuPos] = useState<{ x: number; y: number } | null>(null);
-
-  // Inline rename state (Fix for Bug 2)
-  const [isRenaming, setIsRenaming] = useState(false);
-  const [renameValue, setRenameValue] = useState(collection.name);
+  const closeContextMenu = useCallback(() => setContextMenuPos(null), []);
+  useCloseContextMenuOnOutside(Boolean(contextMenuPos), closeContextMenu);
 
   const [folderName, setFolderName] = useState('');
   const [endpointName, setEndpointName] = useState('');
   const [endpointProtocol, setEndpointProtocol] = useState<
     'http' | 'grpc' | 'fix' | 'grpc_reflection' | 'swagger'
   >('http');
-  const { activeEnvironmentId } = useAppStore();
 
-  // Close context menu on outside click or global close event
-  useEffect(() => {
-    const handleClose = () => setContextMenuPos(null);
-    window.addEventListener('click', handleClose);
-    window.addEventListener('contextmenu', handleClose);
-    window.addEventListener(CONTEXT_MENU_CLOSE_EVENT, handleClose);
-    return () => {
-      window.removeEventListener('click', handleClose);
-      window.removeEventListener('contextmenu', handleClose);
-      window.removeEventListener(CONTEXT_MENU_CLOSE_EVENT, handleClose);
-    };
-  }, []);
+  // Narrow store subscriptions: rows must not re-render on unrelated app-store churn.
+  const activeEnvironmentId = useAppStore((s) => s.activeEnvironmentId);
+  const activeEndpointId = useAppStore((s) => s.activeEndpointId);
+  const isCollHighlighted = useAppStore((s) => isCollectionHighlighted(collection.id, s.activeEndpoint));
+  const activeFolderId = useAppStore((s) =>
+    s.activeEndpoint?.collection_id === collection.id ? s.activeEndpoint.folder_id ?? null : null
+  );
+  const revealedFolderId = useAppStore((s) => s.revealedFolderId);
 
   // Fetch Folders
-  const { data: folders = [], isLoading: isFoldersLoading } = useQuery<CollectionFolder[]>({
+  const { data: folders = EMPTY_FOLDERS, isLoading: isFoldersLoading } = useQuery<CollectionFolder[]>({
     queryKey: ['folders', collection.id],
     queryFn: () => apiRequest(`/collections/${collection.id}/folders`),
   });
 
   // Fetch Endpoints
-  const { data: endpoints = [], isLoading: isEndpointsLoading } = useQuery<Endpoint[]>({
+  const { data: endpoints = EMPTY_ENDPOINTS, isLoading: isEndpointsLoading } = useQuery<Endpoint[]>({
     queryKey: ['endpoints', collection.id],
     queryFn: () => apiRequest(`/collections/${collection.id}/endpoints`),
   });
 
-  const { activeEndpointId, activeEndpoint, revealedFolderId } = useAppStore();
-  const isCollHighlighted = isCollectionHighlighted(collection.id, activeEndpoint);
   const containsRevealedFolder = Boolean(revealedFolderId && folders.some((f) => f.id === revealedFolderId));
-  const highlightedFolderIds = React.useMemo(() => {
-    const ids = isCollHighlighted
-      ? getAncestorFolderIds(folders, activeEndpoint?.folder_id)
-      : new Set<string>();
+  const highlightedFolderIds = useMemo(() => {
+    const ids = isCollHighlighted ? getAncestorFolderIds(folders, activeFolderId) : new Set<string>();
     if (containsRevealedFolder && revealedFolderId) {
-      const revealedAncestors = getAncestorFolderIds(folders, revealedFolderId);
-      for (const id of revealedAncestors) {
+      for (const id of getAncestorFolderIds(folders, revealedFolderId)) {
         ids.add(id);
       }
     }
     return ids;
-  }, [isCollHighlighted, folders, activeEndpoint?.folder_id, containsRevealedFolder, revealedFolderId]);
+  }, [isCollHighlighted, folders, activeFolderId, containsRevealedFolder, revealedFolderId]);
 
+  // Opening an endpoint expands its collection and ancestor folders (once per activation).
+  const foldersLoaded = folders.length > 0;
   useEffect(() => {
-    if (isCollHighlighted || containsRevealedFolder) {
-      setIsOpen(true);
+    if (!isCollHighlighted) return;
+    const keys = [nodeKey];
+    for (const id of getAncestorFolderIds(folders, activeFolderId)) {
+      keys.push(sidebarItemKey('folder', id));
     }
-  }, [isCollHighlighted, containsRevealedFolder, activeEndpointId]);
+    useSidebarTreeStore.getState().setExpanded(keys, true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isCollHighlighted, activeEndpointId, foldersLoaded, nodeKey]);
+
+  // Sync Swagger/Reflection requested from outside the sidebar (e.g. breadcrumb menu).
+  useEffect(() => {
+    if (!syncRequest) return;
+    if (syncRequest.kind === 'swagger') {
+      setSyncTargetSwaggerFolderId(syncRequest.folderId);
+      setShowSwaggerSyncModal(true);
+    } else {
+      setSyncTargetFolderId(syncRequest.folderId);
+      setShowSyncModal(true);
+    }
+    useSidebarTreeStore.getState().clearSyncRequest();
+  }, [syncRequest]);
 
   const renameMutation = useMutation({
     mutationFn: (newName: string) =>
@@ -574,8 +666,8 @@ const CollectionNode: React.FC<{
       }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['collections'] });
-      setIsRenaming(false);
     },
+    onSettled: () => useSidebarTreeStore.getState().stopRename(),
   });
 
   const createFolderMutation = useMutation({
@@ -609,9 +701,23 @@ const CollectionNode: React.FC<{
     },
   });
 
-  // Build recursive tree and apply search filter (Feature 2 & Feature 5)
-  const fullTree = buildFolderTree(folders, endpoints);
-  const { filteredTree, matchedFolderIds } = filterCollectionTree(fullTree, searchQuery);
+  // Build recursive tree and apply search filter (memoized: stable node identities let
+  // memoized folder/endpoint rows skip re-rendering).
+  const fullTree = useMemo(() => buildFolderTree(folders, endpoints), [folders, endpoints]);
+  const { filteredTree, matchedFolderIds } = useMemo(
+    () => filterCollectionTree(fullTree, searchQuery),
+    [fullTree, searchQuery]
+  );
+  const allFolderIds = useMemo(() => new Set(folders.map((f) => f.id)), [folders]);
+
+  const onSyncReflection = useCallback((folderId: string) => {
+    setSyncTargetFolderId(folderId);
+    setShowSyncModal(true);
+  }, []);
+  const onSyncSwagger = useCallback((folderId: string) => {
+    setSyncTargetSwaggerFolderId(folderId);
+    setShowSwaggerSyncModal(true);
+  }, []);
 
   const hasCollectionMatch =
     !searchQuery ||
@@ -626,13 +732,9 @@ const CollectionNode: React.FC<{
     return null;
   }
 
-  function handleSaveRename() {
-    if (renameValue.trim() && renameValue.trim() !== collection.name) {
-      renameMutation.mutate(renameValue.trim());
-    } else {
-      setIsRenaming(false);
-    }
-  }
+  const visibleTree = hasCollectionMatch && searchQuery ? fullTree : filteredTree;
+  const visibleExpandedFolderIds = hasCollectionMatch && searchQuery ? allFolderIds : matchedFolderIds;
+  const expandCollection = () => useSidebarTreeStore.getState().setExpanded([nodeKey], true);
 
   return (
     <div
@@ -641,33 +743,30 @@ const CollectionNode: React.FC<{
         e.preventDefault();
         e.stopPropagation();
         closeAllContextMenus();
+        useSidebarTreeStore.getState().select(nodeKey);
         setContextMenuPos({ x: e.clientX, y: e.clientY });
       }}
     >
-      <div className={getCollectionRowClasses(isCollHighlighted)}>
+      <div
+        ref={rowRef}
+        className={`${getCollectionRowClasses(isCollHighlighted)} ${getSelectedRowClasses(isSelected)}`}
+      >
         {isRenaming ? (
-          <div className="flex items-center gap-1 flex-1 py-0.5">
-            <input
-              type="text"
-              value={renameValue}
-              onChange={(e) => setRenameValue(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') handleSaveRename();
-                if (e.key === 'Escape') setIsRenaming(false);
-              }}
-              autoFocus
-              className="bg-zinc-950 border border-zinc-700 rounded px-1.5 py-0.5 text-xs text-zinc-100 flex-1 focus:outline-none"
+          <div className="flex items-center gap-1 flex-1 py-0.5 min-w-0">
+            <InlineRenameInput
+              initialValue={collection.name}
+              isPending={renameMutation.isPending}
+              onCommit={(name) => renameMutation.mutate(name)}
+              onCancel={() => useSidebarTreeStore.getState().stopRename()}
             />
-            <button onClick={handleSaveRename} className="p-1 hover:text-emerald-400 text-zinc-400">
-              <Check size={12} />
-            </button>
-            <button onClick={() => setIsRenaming(false)} className="p-1 hover:text-zinc-200 text-zinc-500">
-              <X size={12} />
-            </button>
           </div>
         ) : (
           <button
-            onClick={() => setIsOpen(!isOpen)}
+            onClick={() => {
+              const tree = useSidebarTreeStore.getState();
+              tree.select(nodeKey);
+              tree.toggleExpanded(nodeKey);
+            }}
             className="flex items-center gap-1.5 font-medium truncate flex-1 min-w-0 text-left py-0.5"
           >
             {isExpanded ? (
@@ -708,52 +807,40 @@ const CollectionNode: React.FC<{
           >
             <Folder size={12} />
           </button>
-          <button onClick={onDelete} title="Delete Collection" className="p-1 hover:text-red-400 text-zinc-500">
+          <button
+            onClick={() => onDelete({ id: collection.id, name: collection.name })}
+            title="Delete Collection"
+            className="p-1 hover:text-red-400 text-zinc-500"
+          >
             <Trash2 size={12} />
           </button>
         </div>
       </div>
 
-      {/* Right-click Context Menu (Fix for Bug 2) */}
+      {/* Right-click Context Menu */}
       <FloatingPortal
         isOpen={Boolean(contextMenuPos)}
-        getAnchorRect={() =>
-          contextMenuPos
-            ? {
-                left: contextMenuPos.x,
-                right: contextMenuPos.x,
-                top: contextMenuPos.y,
-                bottom: contextMenuPos.y,
-                width: 0,
-                height: 0,
-              }
-            : null
-        }
+        getAnchorRect={() => pointAnchor(contextMenuPos)}
         anchorKey={contextMenuPos ? `${contextMenuPos.x},${contextMenuPos.y}` : undefined}
-        onClose={() => setContextMenuPos(null)}
+        onClose={closeContextMenu}
         width={176}
         offset={0}
         role="menu"
         restoreFocusOnEscape={false}
         className="bg-zinc-900 border border-zinc-700 rounded-md shadow-xl py-1 text-xs select-none"
       >
-        <button
+        <RenameMenuItem
           onClick={() => {
             setContextMenuPos(null);
-            setIsRenaming(true);
-            setRenameValue(collection.name);
+            useSidebarTreeStore.getState().startRename(nodeKey);
           }}
-          className="w-full px-3 py-1.5 text-left text-zinc-200 hover:bg-zinc-800 flex items-center gap-2"
-        >
-          <Edit2 size={12} className="text-zinc-400" />
-          <span>Rename</span>
-        </button>
+        />
         <button
           onClick={() => {
             setContextMenuPos(null);
             setShowSettingsModal(true);
           }}
-          className="w-full px-3 py-1.5 text-left text-zinc-200 hover:bg-zinc-800 flex items-center gap-2"
+          className={menuItemClass}
         >
           <Settings size={12} className="text-zinc-400" />
           <span>Setting</span>
@@ -762,10 +849,10 @@ const CollectionNode: React.FC<{
         <button
           onClick={() => {
             setContextMenuPos(null);
-            setIsOpen(true);
+            expandCollection();
             setShowAddEndpoint(true);
           }}
-          className="w-full px-3 py-1.5 text-left text-zinc-200 hover:bg-zinc-800 flex items-center gap-2"
+          className={menuItemClass}
         >
           <Plus size={12} className="text-zinc-400" />
           <span>Add Endpoint</span>
@@ -773,10 +860,10 @@ const CollectionNode: React.FC<{
         <button
           onClick={() => {
             setContextMenuPos(null);
-            setIsOpen(true);
+            expandCollection();
             setShowAddFolder(true);
           }}
-          className="w-full px-3 py-1.5 text-left text-zinc-200 hover:bg-zinc-800 flex items-center gap-2"
+          className={menuItemClass}
         >
           <Folder size={12} className="text-amber-400" />
           <span>Add Folder</span>
@@ -785,9 +872,9 @@ const CollectionNode: React.FC<{
         <button
           onClick={() => {
             setContextMenuPos(null);
-            onDelete();
+            onDelete({ id: collection.id, name: collection.name });
           }}
-          className="w-full px-3 py-1.5 text-left text-red-400 hover:bg-red-950/40 flex items-center gap-2"
+          className={menuDangerClass}
         >
           <Trash2 size={12} />
           <span>Delete Collection</span>
@@ -948,12 +1035,12 @@ const CollectionNode: React.FC<{
           ) : (
             <>
               {/* Direct Collection Endpoints */}
-              {(hasCollectionMatch && searchQuery ? fullTree : filteredTree).rootEndpoints.map((endpoint) => (
+              {visibleTree.rootEndpoints.map((endpoint) => (
                 <EndpointItem key={endpoint.id} endpoint={endpoint} />
               ))}
 
               {/* Direct Collection Endpoints skeleton */}
-              {isEndpointsLoading && endpoints.length === 0 && (hasCollectionMatch && searchQuery ? fullTree : filteredTree).rootFolders.length === 0 && (
+              {isEndpointsLoading && endpoints.length === 0 && visibleTree.rootFolders.length === 0 && (
                 <div className="flex items-center gap-2 py-1 px-1" aria-busy="true" aria-label="Loading endpoints">
                   <Skeleton className="w-6 h-3 rounded-sm" />
                   <Skeleton className="w-24 h-3 rounded-sm" />
@@ -961,25 +1048,18 @@ const CollectionNode: React.FC<{
               )}
 
               {/* Root Folders and their recursive children */}
-              {(hasCollectionMatch && searchQuery ? fullTree : filteredTree).rootFolders.map((node) => (
+              {visibleTree.rootFolders.map((node) => (
                 <FolderTreeNodeComponent
                   key={node.folder.id}
                   node={node}
                   collectionId={collection.id}
                   collectionSettings={collection.settings}
-                  expandedFolderIds={hasCollectionMatch && searchQuery ? new Set(folders.map((f) => f.id)) : matchedFolderIds}
+                  expandedFolderIds={visibleExpandedFolderIds}
                   highlightedFolderIds={highlightedFolderIds}
-                  collapseSignal={collapseSignal}
                   level={0}
                   isEndpointsLoading={isEndpointsLoading && endpoints.length === 0}
-                  onSyncReflection={(folderId) => {
-                    setSyncTargetFolderId(folderId);
-                    setShowSyncModal(true);
-                  }}
-                  onSyncSwagger={(folderId) => {
-                    setSyncTargetSwaggerFolderId(folderId);
-                    setShowSwaggerSyncModal(true);
-                  }}
+                  onSyncReflection={onSyncReflection}
+                  onSyncSwagger={onSyncSwagger}
                 />
               ))}
             </>
@@ -988,51 +1068,55 @@ const CollectionNode: React.FC<{
       )}
     </div>
   );
-};
+});
 
 // Recursive Folder Tree Node Component (Feature 2)
-const FolderTreeNodeComponent: React.FC<{
+interface FolderTreeNodeProps {
   node: FolderTreeNode;
   collectionId: string;
   collectionSettings?: Record<string, any>;
   expandedFolderIds: Set<string>;
   highlightedFolderIds?: Set<string>;
-  collapseSignal?: number;
   level?: number;
   isEndpointsLoading?: boolean;
   onSyncReflection?: (folderId: string) => void;
   onSyncSwagger?: (folderId: string) => void;
   parentCanAddEndpoint?: boolean;
-}> = ({
+}
+
+const FolderTreeNodeComponent = React.memo(function FolderTreeNodeComponent({
   node,
   collectionId,
   collectionSettings,
   expandedFolderIds,
   highlightedFolderIds,
-  collapseSignal = 0,
   level = 0,
   isEndpointsLoading = false,
   onSyncReflection,
   onSyncSwagger,
   parentCanAddEndpoint = true,
-}) => {
+}: FolderTreeNodeProps) {
   const queryClient = useQueryClient();
-  const {
-    openReflectionSettingsModal,
-    openSwaggerSettingsModal,
-    openFolderSettingsModal,
-    revealedFolderId,
-    clearRevealedFolder,
-  } = useAppStore();
-  const folderRef = useRef<HTMLDivElement>(null);
-  const isTargetRevealed = revealedFolderId === node.folder.id;
-  const [isOpen, setIsOpen] = useState(true);
+  const openReflectionSettingsModal = useAppStore((s) => s.openReflectionSettingsModal);
+  const openSwaggerSettingsModal = useAppStore((s) => s.openSwaggerSettingsModal);
+  const openFolderSettingsModal = useAppStore((s) => s.openFolderSettingsModal);
+  const clearRevealedFolder = useAppStore((s) => s.clearRevealedFolder);
+  const isTargetRevealed = useAppStore((s) => s.revealedFolderId === node.folder.id);
+  const nodeKey = sidebarItemKey('folder', node.folder.id);
+  const folderRowRef = useRef<HTMLDivElement>(null);
+  // Expansion state survives remounts (no mount-expanded-then-collapse flash).
+  const isOpen = useSidebarTreeStore((s) => isNodeExpanded(s.expansion, nodeKey));
+  const isSelected = useSidebarTreeStore((s) => s.selectedKey === nodeKey);
+  const isRenaming = useSidebarTreeStore((s) => s.renamingKey === nodeKey);
+  useScrollIntoViewWhenTargeted(nodeKey, folderRowRef);
   const [showAddSubFolder, setShowAddSubFolder] = useState(false);
   const [showAddSubEndpoint, setShowAddSubEndpoint] = useState(false);
   const [subFolderName, setSubFolderName] = useState('');
   const [subEndpointName, setSubEndpointName] = useState('');
   const [subEndpointProtocol, setSubEndpointProtocol] = useState<Protocol>('http');
   const [folderContextMenuPos, setFolderContextMenuPos] = useState<{ x: number; y: number } | null>(null);
+  const closeFolderContextMenu = useCallback(() => setFolderContextMenuPos(null), []);
+  useCloseContextMenuOnOutside(Boolean(folderContextMenuPos), closeFolderContextMenu);
 
   const isFolderHighlighted = Boolean(highlightedFolderIds?.has(node.folder.id));
   const isAutoExpanded = expandedFolderIds.has(node.folder.id) || isOpen;
@@ -1041,43 +1125,28 @@ const FolderTreeNodeComponent: React.FC<{
   const isSwagger = isSwaggerFolder(node.folder, collectionSettings);
   const swaggerUrl = getFolderSwaggerUrl(node.folder, collectionSettings);
   const canAddEndpoint = parentCanAddEndpoint && canAddEndpointToFolder(node.folder, collectionSettings);
+  const expandFolder = () => useSidebarTreeStore.getState().setExpanded([nodeKey], true);
+  // A <button> cannot host the rename <input>; swap to a plain row while renaming.
+  const FolderRowTag: React.ElementType = isRenaming ? 'div' : 'button';
 
+  // Transient reveal highlight (ring) clears itself after a moment.
   useEffect(() => {
-    if (isFolderHighlighted || isTargetRevealed) {
-      setIsOpen(true);
-    }
-  }, [isFolderHighlighted, isTargetRevealed]);
-
-  useEffect(() => {
-    if (isTargetRevealed) {
-      folderRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-      const timer = setTimeout(() => {
-        clearRevealedFolder();
-      }, 2000);
-      return () => clearTimeout(timer);
-    }
+    if (!isTargetRevealed) return;
+    const timer = setTimeout(() => clearRevealedFolder(), 2000);
+    return () => clearTimeout(timer);
   }, [isTargetRevealed, clearRevealedFolder]);
 
-  // Close context menu on outside click or global close event
-  useEffect(() => {
-    if (!folderContextMenuPos) return;
-    const handleClose = () => setFolderContextMenuPos(null);
-    window.addEventListener('click', handleClose);
-    window.addEventListener('contextmenu', handleClose);
-    window.addEventListener(CONTEXT_MENU_CLOSE_EVENT, handleClose);
-    return () => {
-      window.removeEventListener('click', handleClose);
-      window.removeEventListener('contextmenu', handleClose);
-      window.removeEventListener(CONTEXT_MENU_CLOSE_EVENT, handleClose);
-    };
-  }, [folderContextMenuPos]);
-
-  // Collapse Collections/Folders button trigger (Feature 1)
-  useEffect(() => {
-    if (collapseSignal > 0) {
-      setIsOpen(false);
-    }
-  }, [collapseSignal]);
+  const renameFolderMutation = useMutation({
+    mutationFn: (name: string) =>
+      apiRequest(`/folders/${node.folder.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ name }),
+      }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['folders', collectionId] });
+    },
+    onSettled: () => useSidebarTreeStore.getState().stopRename(),
+  });
 
   const createSubFolderMutation = useMutation({
     mutationFn: (name: string) =>
@@ -1127,23 +1196,29 @@ const FolderTreeNodeComponent: React.FC<{
 
   return (
     <div
-      ref={folderRef}
       className="pl-1 relative"
       onContextMenu={(e) => {
         e.preventDefault();
         e.stopPropagation();
         closeAllContextMenus();
+        useSidebarTreeStore.getState().select(nodeKey);
         setFolderContextMenuPos({ x: e.clientX, y: e.clientY });
       }}
     >
       <div
-        className={getFolderRowClasses({
+        ref={folderRowRef}
+        className={`${getFolderRowClasses({
           isHighlighted: isFolderHighlighted,
           isTargetRevealed,
-        })}
+        })} ${isTargetRevealed ? '' : getSelectedRowClasses(isSelected)}`}
       >
-        <button
-          onClick={() => setIsOpen(!isOpen)}
+        <FolderRowTag
+          onClick={() => {
+            if (isRenaming) return;
+            const tree = useSidebarTreeStore.getState();
+            tree.select(nodeKey);
+            tree.toggleExpanded(nodeKey);
+          }}
           className="flex items-center gap-1.5 truncate flex-1 min-w-0 text-left"
         >
           {isAutoExpanded ? (
@@ -1171,8 +1246,17 @@ const FolderTreeNodeComponent: React.FC<{
               className={`${isFolderHighlighted ? 'text-amber-300' : 'text-amber-400/80'} flex-shrink-0`}
             />
           )}
-          <span className="truncate">{node.folder.name}</span>
-        </button>
+          {isRenaming ? (
+            <InlineRenameInput
+              initialValue={node.folder.name}
+              isPending={renameFolderMutation.isPending}
+              onCommit={(name) => renameFolderMutation.mutate(name)}
+              onCancel={() => useSidebarTreeStore.getState().stopRename()}
+            />
+          ) : (
+            <span className="truncate">{node.folder.name}</span>
+          )}
+        </FolderRowTag>
 
         <div className="hidden group-hover:flex items-center gap-0.5 flex-shrink-0 ml-1">
           {canAddEndpoint && (
@@ -1221,13 +1305,20 @@ const FolderTreeNodeComponent: React.FC<{
             ? `${folderContextMenuPos.x},${folderContextMenuPos.y}`
             : undefined
         }
-        onClose={() => setFolderContextMenuPos(null)}
+        onClose={closeFolderContextMenu}
         width={176}
         offset={0}
         role="menu"
         restoreFocusOnEscape={false}
         className="bg-zinc-900 border border-zinc-700 rounded-md shadow-xl py-1 text-xs select-none"
       >
+        <RenameMenuItem
+          onClick={() => {
+            setFolderContextMenuPos(null);
+            useSidebarTreeStore.getState().startRename(nodeKey);
+          }}
+        />
+        <div className="h-px bg-zinc-800 my-1" />
         {isReflection && (
           <>
             {onSyncReflection && (
@@ -1301,7 +1392,7 @@ const FolderTreeNodeComponent: React.FC<{
           <button
             onClick={() => {
               setFolderContextMenuPos(null);
-              setIsOpen(true);
+              expandFolder();
               setShowAddSubEndpoint(true);
             }}
             className="w-full px-3 py-1.5 text-left text-zinc-200 hover:bg-zinc-800 flex items-center gap-2"
@@ -1313,7 +1404,7 @@ const FolderTreeNodeComponent: React.FC<{
         <button
           onClick={() => {
             setFolderContextMenuPos(null);
-            setIsOpen(true);
+            expandFolder();
             setShowAddSubFolder(true);
           }}
           className="w-full px-3 py-1.5 text-left text-zinc-200 hover:bg-zinc-800 flex items-center gap-2"
@@ -1417,7 +1508,6 @@ const FolderTreeNodeComponent: React.FC<{
               collectionSettings={collectionSettings}
               expandedFolderIds={expandedFolderIds}
               highlightedFolderIds={highlightedFolderIds}
-              collapseSignal={collapseSignal}
               level={level + 1}
               isEndpointsLoading={isEndpointsLoading}
               onSyncReflection={onSyncReflection}
@@ -1440,28 +1530,29 @@ const FolderTreeNodeComponent: React.FC<{
       />
     </div>
   );
-};
+});
 
 // Individual Endpoint item with 3 gRPC stream icons & delete action
-const EndpointItem: React.FC<{ endpoint: Endpoint }> = ({ endpoint }) => {
+const EndpointItem = React.memo(function EndpointItem({ endpoint }: { endpoint: Endpoint }) {
   const queryClient = useQueryClient();
-  const { activeEndpointId, setActiveEndpoint, closeEndpoint } = useAppStore();
+  const isActive = useAppStore((s) => s.activeEndpointId === endpoint.id);
+  const setActiveEndpoint = useAppStore((s) => s.setActiveEndpoint);
+  const closeEndpoint = useAppStore((s) => s.closeEndpoint);
+  const syncOpenEndpoints = useAppStore((s) => s.syncOpenEndpoints);
+  const nodeKey = sidebarItemKey('endpoint', endpoint.id);
+  const rowRef = useRef<HTMLDivElement>(null);
+  const isSelected = useSidebarTreeStore((s) => s.selectedKey === nodeKey);
+  const isRenaming = useSidebarTreeStore((s) => s.renamingKey === nodeKey);
+  useScrollIntoViewWhenTargeted(nodeKey, rowRef);
   const [showDeleteModal, setShowDeleteModal] = useState(false);
   const [contextMenuPos, setContextMenuPos] = useState<{ x: number; y: number } | null>(null);
+  const closeContextMenu = useCallback(() => setContextMenuPos(null), []);
+  useCloseContextMenuOnOutside(Boolean(contextMenuPos), closeContextMenu);
 
-  // Close context menu on outside click or global close event
-  useEffect(() => {
-    if (!contextMenuPos) return;
-    const handleClose = () => setContextMenuPos(null);
-    window.addEventListener('click', handleClose);
-    window.addEventListener('contextmenu', handleClose);
-    window.addEventListener(CONTEXT_MENU_CLOSE_EVENT, handleClose);
-    return () => {
-      window.removeEventListener('click', handleClose);
-      window.removeEventListener('contextmenu', handleClose);
-      window.removeEventListener(CONTEXT_MENU_CLOSE_EVENT, handleClose);
-    };
-  }, [contextMenuPos]);
+  const openEndpoint = (target: Endpoint) => {
+    setActiveEndpoint(target);
+    localStorage.setItem('api_lab_active_endpoint_id', target.id);
+  };
 
   const deleteEndpointMutation = useMutation({
     mutationFn: () => apiRequest(`/endpoints/${endpoint.id}`, { method: 'DELETE' }),
@@ -1472,7 +1563,60 @@ const EndpointItem: React.FC<{ endpoint: Endpoint }> = ({ endpoint }) => {
     },
   });
 
-  const isActive = activeEndpointId === endpoint.id;
+  const renameEndpointMutation = useMutation({
+    mutationFn: (name: string) =>
+      apiRequest<Endpoint>(`/endpoints/${endpoint.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ name }),
+      }),
+    onSuccess: (updated) => {
+      queryClient.setQueryData<Endpoint[]>(['endpoints', endpoint.collection_id], (prev) =>
+        prev?.map((ep) => (ep.id === updated.id ? updated : ep))
+      );
+      syncOpenEndpoints([updated]);
+      queryClient.invalidateQueries({ queryKey: ['endpoints', endpoint.collection_id] });
+    },
+    onSettled: () => useSidebarTreeStore.getState().stopRename(),
+  });
+
+  // Duplicate: same parent, unique "(copy)" name, placed right after the original.
+  const duplicateEndpointMutation = useMutation({
+    mutationFn: async () => {
+      const all =
+        queryClient.getQueryData<Endpoint[]>(['endpoints', endpoint.collection_id]) ?? [endpoint];
+      const parentId = endpoint.folder_id ?? null;
+      const siblings = all.filter((ep) => (ep.folder_id ?? null) === parentId);
+      const name = buildDuplicateName(endpoint.name, siblings.map((ep) => ep.name));
+      const plan = planDuplicatePlacement(siblings, endpoint.id, name);
+      let created = await apiRequest<Endpoint>(`/collections/${endpoint.collection_id}/endpoints`, {
+        method: 'POST',
+        body: JSON.stringify(buildDuplicateEndpointPayload(endpoint, name)),
+      });
+      const shifted: Endpoint[] = [];
+      for (const update of plan.siblingUpdates) {
+        shifted.push(
+          await apiRequest<Endpoint>(`/endpoints/${update.id}`, {
+            method: 'PATCH',
+            body: JSON.stringify({ sort_order: update.sort_order }),
+          })
+        );
+      }
+      if (created.sort_order !== plan.sortOrder) {
+        created = await apiRequest<Endpoint>(`/endpoints/${created.id}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ sort_order: plan.sortOrder }),
+        });
+      }
+      return { created, shifted };
+    },
+    onSuccess: async ({ created, shifted }) => {
+      if (shifted.length > 0) syncOpenEndpoints(shifted);
+      await queryClient.invalidateQueries({ queryKey: ['endpoints', endpoint.collection_id] });
+      openEndpoint(created);
+      useSidebarTreeStore.getState().focusItem(sidebarItemKey('endpoint', created.id));
+    },
+  });
+
   const method = endpoint.protocol === 'http' ? endpoint.config?.method || 'GET' : 'gRPC';
   const streamType = endpoint.config?.stream_type || 'unary';
   const isFix = endpoint.protocol === 'fix';
@@ -1499,12 +1643,14 @@ const EndpointItem: React.FC<{ endpoint: Endpoint }> = ({ endpoint }) => {
         e.preventDefault();
         e.stopPropagation();
         closeAllContextMenus();
+        useSidebarTreeStore.getState().select(nodeKey);
         setContextMenuPos({ x: e.clientX, y: e.clientY });
       }}
       className="relative group"
     >
       <div
-        draggable
+        ref={rowRef}
+        draggable={!isRenaming}
         onDragStart={(e) => {
           e.dataTransfer.setData(
             'application/api-lab-endpoint',
@@ -1513,10 +1659,11 @@ const EndpointItem: React.FC<{ endpoint: Endpoint }> = ({ endpoint }) => {
           e.dataTransfer.effectAllowed = 'copy';
         }}
         onClick={() => {
-          setActiveEndpoint(endpoint);
-          localStorage.setItem('api_lab_active_endpoint_id', endpoint.id);
+          if (isRenaming) return;
+          openEndpoint(endpoint);
+          useSidebarTreeStore.getState().select(nodeKey);
         }}
-        className={getEndpointRowClasses(isActive)}
+        className={`${getEndpointRowClasses(isActive)} ${isActive ? '' : getSelectedRowClasses(isSelected)}`}
       >
         <div className="flex items-center gap-2 truncate flex-1 min-w-0">
           {isFix ? (
@@ -1556,7 +1703,16 @@ const EndpointItem: React.FC<{ endpoint: Endpoint }> = ({ endpoint }) => {
               <Radio size={11} />
             </span>
           )}
-          <span className="truncate">{displayName}</span>
+          {isRenaming ? (
+            <InlineRenameInput
+              initialValue={endpoint.name}
+              isPending={renameEndpointMutation.isPending}
+              onCommit={(name) => renameEndpointMutation.mutate(name)}
+              onCancel={() => useSidebarTreeStore.getState().stopRename()}
+            />
+          ) : (
+            <span className="truncate">{displayName}</span>
+          )}
         </div>
 
         <div className="hidden group-hover:flex items-center flex-shrink-0 ml-1">
@@ -1565,7 +1721,7 @@ const EndpointItem: React.FC<{ endpoint: Endpoint }> = ({ endpoint }) => {
               e.stopPropagation();
               setShowDeleteModal(true);
             }}
-            title="Delete Endpoint"
+            title="Delete"
             className="p-0.5 hover:text-red-400 text-zinc-400 transition"
           >
             <Trash2 size={11} />
@@ -1576,35 +1732,42 @@ const EndpointItem: React.FC<{ endpoint: Endpoint }> = ({ endpoint }) => {
       {/* Right-click Context Menu */}
       <FloatingPortal
         isOpen={Boolean(contextMenuPos)}
-        getAnchorRect={() =>
-          contextMenuPos
-            ? {
-                left: contextMenuPos.x,
-                right: contextMenuPos.x,
-                top: contextMenuPos.y,
-                bottom: contextMenuPos.y,
-                width: 0,
-                height: 0,
-              }
-            : null
-        }
+        getAnchorRect={() => pointAnchor(contextMenuPos)}
         anchorKey={contextMenuPos ? `${contextMenuPos.x},${contextMenuPos.y}` : undefined}
-        onClose={() => setContextMenuPos(null)}
+        onClose={closeContextMenu}
         width={160}
         offset={0}
         role="menu"
         restoreFocusOnEscape={false}
         className="bg-zinc-900 border border-zinc-700 rounded-md shadow-xl py-1 text-xs select-none"
       >
+        <RenameMenuItem
+          onClick={() => {
+            setContextMenuPos(null);
+            useSidebarTreeStore.getState().startRename(nodeKey);
+          }}
+        />
+        <button
+          onClick={() => {
+            setContextMenuPos(null);
+            duplicateEndpointMutation.mutate();
+          }}
+          disabled={duplicateEndpointMutation.isPending}
+          className={`${menuItemClass} disabled:opacity-50`}
+        >
+          <Copy size={12} className="text-zinc-400" />
+          <span>Duplicate</span>
+        </button>
+        <div className="h-px bg-zinc-800 my-1" />
         <button
           onClick={() => {
             setContextMenuPos(null);
             setShowDeleteModal(true);
           }}
-          className="w-full px-3 py-1.5 text-left text-red-400 hover:bg-red-950/40 flex items-center gap-2"
+          className={menuDangerClass}
         >
           <Trash2 size={12} />
-          <span>Delete Endpoint</span>
+          <span>Delete</span>
         </button>
       </FloatingPortal>
 
@@ -1618,4 +1781,4 @@ const EndpointItem: React.FC<{ endpoint: Endpoint }> = ({ endpoint }) => {
       />
     </div>
   );
-};
+});

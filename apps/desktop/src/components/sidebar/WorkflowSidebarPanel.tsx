@@ -21,6 +21,8 @@ import { FloatingPortal } from '../common/FloatingPortal';
 import { Skeleton } from '../common/Skeleton';
 import { closeAllContextMenus, CONTEXT_MENU_CLOSE_EVENT } from '../../utils/contextMenu';
 import { formatRelativeRunTime } from '../../utils/workflowRunHistory';
+import { isRenameShortcut, isTextEntryTarget } from '../../utils/sidebarTree';
+import { InlineRenameInput } from './InlineRenameInput';
 
 export const WorkflowSidebarPanel: React.FC<{
   isScrolling: boolean;
@@ -51,7 +53,6 @@ export const WorkflowSidebarPanel: React.FC<{
   const [newName, setNewName] = useState('');
   const [createError, setCreateError] = useState<string | null>(null);
   const [renamingId, setRenamingId] = useState<string | null>(null);
-  const [renameValue, setRenameValue] = useState('');
   const [workflowToDelete, setWorkflowToDelete] = useState<{ id: string; name: string } | null>(null);
   const [contextMenu, setContextMenu] = useState<{
     workflow: WorkflowSummary;
@@ -132,8 +133,8 @@ export const WorkflowSidebarPanel: React.FC<{
       queryClient.invalidateQueries({ queryKey: ['workflows', activeWorkspaceId] });
       queryClient.setQueryData(['workflow', updated.id], updated);
       updateOpenWorkflow(updated);
-      setRenamingId(null);
     },
+    onSettled: () => setRenamingId(null),
   });
 
   const deleteMutation = useMutation({
@@ -154,6 +155,20 @@ export const WorkflowSidebarPanel: React.FC<{
     setCreateError(null);
     createMutation.mutate(trimmed);
   };
+
+  // F2 renames the active (selected) workflow, unless focus is in a text field.
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!isRenameShortcut(e) || isTextEntryTarget(e.target as HTMLElement | null)) return;
+      if (renamingId || !activeWorkflowId) return;
+      const target = workflows.find((wf) => wf.id === activeWorkflowId);
+      if (!target) return;
+      e.preventDefault();
+      setRenamingId(target.id);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [workflows, activeWorkflowId, renamingId]);
 
   const filtered = workflows.filter((wf) => {
     const q = searchQuery.trim().toLowerCase();
@@ -362,37 +377,12 @@ export const WorkflowSidebarPanel: React.FC<{
               >
                 {renamingId === wf.id ? (
                   <div className="flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
-                    <input
-                      type="text"
-                      value={renameValue}
-                      onChange={(e) => setRenameValue(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' && renameValue.trim()) {
-                          renameMutation.mutate({ id: wf.id, name: renameValue.trim() });
-                        }
-                        if (e.key === 'Escape') setRenamingId(null);
-                      }}
-                      autoFocus
-                      className="flex-1 min-w-0 bg-zinc-950 border border-zinc-700 rounded px-1.5 py-0.5 text-xs text-zinc-100 focus:outline-none"
+                    <InlineRenameInput
+                      initialValue={wf.name}
+                      isPending={renameMutation.isPending}
+                      onCommit={(name) => renameMutation.mutate({ id: wf.id, name })}
+                      onCancel={() => setRenamingId(null)}
                     />
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (renameValue.trim()) {
-                          renameMutation.mutate({ id: wf.id, name: renameValue.trim() });
-                        }
-                      }}
-                      className="p-0.5 text-emerald-400 hover:text-emerald-300"
-                    >
-                      <Check size={12} />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setRenamingId(null)}
-                      className="p-0.5 text-zinc-400 hover:text-zinc-200"
-                    >
-                      <X size={12} />
-                    </button>
                   </div>
                 ) : (
                   <>
@@ -499,12 +489,12 @@ export const WorkflowSidebarPanel: React.FC<{
                 const target = contextMenu.workflow;
                 setContextMenu(null);
                 setRenamingId(target.id);
-                setRenameValue(target.name);
               }}
               className="w-full px-3 py-1.5 text-left text-zinc-200 hover:bg-zinc-800 flex items-center gap-2"
             >
               <Edit2 size={12} className="text-zinc-400" />
-              <span>Rename</span>
+              <span className="flex-1">Rename</span>
+              <span className="text-[10px] font-mono text-zinc-500">F2</span>
             </button>
             <button
               type="button"
