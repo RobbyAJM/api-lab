@@ -18,10 +18,8 @@ export function useWorkspaceSync() {
   const activeEndpoint = useAppStore((s) => s.activeEndpoint);
   const activeWorkflow = useAppStore((s) => s.activeWorkflow);
   const activeWorkbenchTabKind = useAppStore((s) => s.activeWorkbenchTabKind);
-  const appSettingsOpen = useAppStore((s) => s.appSettingsOpen);
-  const workspaceModalOpen = useAppStore((s) => s.workspaceModalOpen);
+  const activeSystemTabId = useAppStore((s) => s.activeSystemTabId);
   const membersModalOpen = useAppStore((s) => s.membersModalOpen);
-  const envModalOpen = useAppStore((s) => s.envModalOpen);
   const collectionSettingsModal = useAppStore((s) => s.collectionSettingsModal);
   const folderSettingsModal = useAppStore((s) => s.folderSettingsModal);
 
@@ -56,10 +54,8 @@ export function useWorkspaceSync() {
       activeEndpoint,
       activeWorkflow,
       activeWorkbenchTabKind,
-      appSettingsOpen,
-      workspaceModalOpen,
+      activeSystemTabId,
       membersModalOpen,
-      envModalOpen,
       collectionSettingsModal,
       folderSettingsModal,
     });
@@ -67,10 +63,8 @@ export function useWorkspaceSync() {
     activeEndpoint,
     activeWorkflow,
     activeWorkbenchTabKind,
-    appSettingsOpen,
-    workspaceModalOpen,
+    activeSystemTabId,
     membersModalOpen,
-    envModalOpen,
     collectionSettingsModal,
     folderSettingsModal,
   ]);

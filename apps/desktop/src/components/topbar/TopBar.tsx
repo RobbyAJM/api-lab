@@ -23,8 +23,7 @@ import { WindowControls } from '../common/WindowControls';
 export const TopBar: React.FC = () => {
   const setEndpointSearchOpen = useAppStore((s) => s.setEndpointSearchOpen);
   const setMembersModalOpen = useAppStore((s) => s.setMembersModalOpen);
-  const setAppSettingsOpen = useAppStore((s) => s.setAppSettingsOpen);
-  const setAppSettingsTab = useAppStore((s) => s.setAppSettingsTab);
+  const openSystemTab = useAppStore((s) => s.openSystemTab);
   const activeWorkspaceId = useAppStore((s) => s.activeWorkspaceId);
   const { updateStatus, availableUpdate, downloadProgress } = useUpdateStore(
     useShallow((s) => ({
@@ -219,8 +218,7 @@ export const TopBar: React.FC = () => {
           <button
             type="button"
             onClick={() => {
-              setAppSettingsTab('update');
-              setAppSettingsOpen(true);
+              openSystemTab('settings', { section: 'update' });
             }}
             className="flex items-center gap-1 px-2 py-0.5 rounded text-xs font-medium text-primary bg-primary/15 hover:bg-primary/25 border border-primary/35 transition tabular-nums"
             title={updateButtonTooltip}

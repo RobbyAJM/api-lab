@@ -29,9 +29,9 @@ export const CommandPaletteModal: React.FC = () => {
     closeOtherEndpoints,
     closeAllEndpoints,
     setWorkspaceDropdownOpen,
-    setEnvModalOpen,
-    setAppSettingsOpen,
-    setAppSettingsTab,
+    openSystemTab,
+    closeSystemTab,
+    activeSystemTabId,
     setShortcutsHelpOpen,
     setThemeModalOpen,
     setMembersModalOpen,
@@ -91,7 +91,9 @@ export const CommandPaletteModal: React.FC = () => {
         toggleSidebarCollapsed();
         break;
       case 'close_tab':
-        if (activeWorkbenchTabKind === 'workflow' && activeWorkflowId) {
+        if (activeWorkbenchTabKind === 'system' && activeSystemTabId) {
+          closeSystemTab(activeSystemTabId);
+        } else if (activeWorkbenchTabKind === 'workflow' && activeWorkflowId) {
           closeWorkflow(activeWorkflowId);
         } else if (activeEndpointId) {
           closeEndpoint(activeEndpointId);
@@ -110,14 +112,13 @@ export const CommandPaletteModal: React.FC = () => {
         setEndpointSearchOpen(true);
         break;
       case 'open_environment':
-        setEnvModalOpen(true);
+        openSystemTab('environments');
         break;
       case 'open_settings':
-        setAppSettingsOpen(true);
+        openSystemTab('settings');
         break;
       case 'check_for_updates':
-        setAppSettingsTab('update');
-        setAppSettingsOpen(true);
+        openSystemTab('settings', { section: 'update' });
         void useUpdateStore.getState().checkForUpdates({ source: 'manual' });
         break;
       case 'open_shortcuts':

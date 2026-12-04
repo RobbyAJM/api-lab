@@ -61,27 +61,28 @@ export function getAvatarStackPreview(
 export interface ComputeLocationParams {
   activeEndpoint?: Endpoint | null;
   activeWorkflow?: Workflow | null;
-  activeWorkbenchTabKind?: 'endpoint' | 'workflow' | null;
-  appSettingsOpen?: boolean;
-  workspaceModalOpen?: boolean;
+  activeWorkbenchTabKind?: 'endpoint' | 'workflow' | 'system' | null;
+  activeSystemTabId?: 'environments' | 'settings' | 'workspaces' | null;
   membersModalOpen?: boolean;
-  envModalOpen?: boolean;
   collectionSettingsModal?: { isOpen: boolean; collectionId: string } | null;
   folderSettingsModal?: { isOpen: boolean; folderId: string } | null;
 }
 
 export function computeCurrentLocation(params: ComputeLocationParams): PresenceUserLocation {
-  if (params.appSettingsOpen) {
-    return { location_type: 'settings', name: 'Settings' };
-  }
-  if (params.workspaceModalOpen) {
-    return { location_type: 'workspace_settings', name: 'Workspace Settings' };
-  }
+  // Configure Workspace is still a modal and sits on top of any tab.
   if (params.membersModalOpen) {
     return { location_type: 'members', name: 'Workspace Members' };
   }
-  if (params.envModalOpen) {
-    return { location_type: 'environments', name: 'Environments' };
+  if (params.activeWorkbenchTabKind === 'system') {
+    if (params.activeSystemTabId === 'settings') {
+      return { location_type: 'settings', name: 'Settings' };
+    }
+    if (params.activeSystemTabId === 'workspaces') {
+      return { location_type: 'workspace_settings', name: 'Workspaces' };
+    }
+    if (params.activeSystemTabId === 'environments') {
+      return { location_type: 'environments', name: 'Environments' };
+    }
   }
   if (params.collectionSettingsModal?.isOpen) {
     return { location_type: 'collection_settings', name: 'Collection Settings' };

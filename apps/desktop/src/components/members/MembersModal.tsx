@@ -162,69 +162,81 @@ export const MembersModal: React.FC = () => {
       onClick={() => setMembersModalOpen(false)}
     >
       <div
-        className="w-full max-w-xl bg-zinc-900 border border-zinc-800 rounded-md shadow-2xl flex flex-col max-h-[600px] text-zinc-100 overlay-modal-enter"
+        className="w-[920px] max-w-[95vw] h-[640px] max-h-[92vh] bg-zinc-950 border border-zinc-800 rounded-md shadow-2xl flex text-zinc-100 overflow-hidden overlay-modal-enter"
         onClick={(e) => e.stopPropagation()}
       >
+        {/* Section nav */}
+        <nav className="w-52 flex-shrink-0 border-r border-zinc-800/80 flex flex-col select-none">
+          <div className="px-3 py-3 border-b border-zinc-800/80">
+            <div className="text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
+              Configure Workspace
+            </div>
+            <div className="text-xs font-medium text-zinc-200 truncate mt-0.5" title={activeWorkspace?.name}>
+              {activeWorkspace?.name || 'Workspace'}
+            </div>
+          </div>
+          <div className="py-1">
+            <button
+              type="button"
+              onClick={() => setMembersModalTab('general')}
+              className={`w-full h-8 flex items-center gap-2.5 px-3 text-xs text-left transition ${
+                membersModalTab === 'general'
+                  ? 'bg-zinc-900 text-zinc-100 font-medium'
+                  : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-900/50'
+              }`}
+            >
+              <Settings size={13} />
+              <span>General</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setMembersModalTab('members')}
+              className={`w-full h-8 flex items-center gap-2.5 px-3 text-xs text-left transition ${
+                membersModalTab === 'members'
+                  ? 'bg-zinc-900 text-zinc-100 font-medium'
+                  : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-900/50'
+              }`}
+            >
+              <Users size={13} />
+              <span className="flex-1">Members & RBAC</span>
+              {members.length > 0 && (
+                <span className="text-[10px] font-mono text-zinc-500">{members.length}</span>
+              )}
+            </button>
+          </div>
+        </nav>
+
+        <div className="flex-1 flex flex-col min-w-0 min-h-0">
         {/* Header */}
-        <div className="flex items-center justify-between p-4 border-b border-zinc-800">
-          <div>
-            <h2 className="font-semibold text-base text-white">Configure Workspace</h2>
-            <p className="text-xs text-zinc-400">
-              {activeWorkspace?.name
-                ? `Settings and member access for "${activeWorkspace.name}".`
-                : 'Manage workspace settings and members.'}
+        <div className="h-11 flex items-center justify-between px-5 border-b border-zinc-800/80 flex-shrink-0">
+          <div className="flex items-baseline gap-3 min-w-0">
+            <h2 className="text-sm font-semibold text-zinc-100">
+              {membersModalTab === 'general' ? 'General' : 'Members & RBAC'}
+            </h2>
+            <p className="text-xs text-zinc-500 truncate">
+              {membersModalTab === 'general'
+                ? 'Name and workspace-wide settings.'
+                : 'Who can access this workspace, their roles, and invitation links.'}
             </p>
           </div>
           <button
             onClick={() => setMembersModalOpen(false)}
             className="p-1 hover:bg-zinc-800 rounded text-zinc-400 hover:text-zinc-200"
+            title="Close (Esc)"
           >
             <X size={16} />
           </button>
         </div>
 
-        {/* Tab Switcher */}
-        <div className="flex items-center gap-4 px-4 border-b border-zinc-800 bg-zinc-950/40 text-xs flex-shrink-0">
-          <button
-            type="button"
-            onClick={() => setMembersModalTab('general')}
-            className={`py-2.5 font-medium border-b-2 flex items-center gap-1.5 transition ${
-              membersModalTab === 'general'
-                ? 'border-primary text-zinc-100'
-                : 'border-transparent text-zinc-400 hover:text-zinc-200'
-            }`}
-          >
-            <Settings size={13} />
-            <span>General</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setMembersModalTab('members')}
-            className={`py-2.5 font-medium border-b-2 flex items-center gap-1.5 transition ${
-              membersModalTab === 'members'
-                ? 'border-primary text-zinc-100'
-                : 'border-transparent text-zinc-400 hover:text-zinc-200'
-            }`}
-          >
-            <Users size={13} />
-            <span>Members & RBAC</span>
-            {members.length > 0 && (
-              <span className="text-[10px] font-mono px-1.5 py-0.2 rounded-full bg-zinc-800 text-zinc-400 border border-zinc-700">
-                {members.length}
-              </span>
-            )}
-          </button>
-        </div>
-
         {errorMsg && (
-          <div className="mx-4 mt-3 p-2.5 bg-red-950/60 border border-red-800 rounded text-red-300 text-xs">
+          <div className="mx-5 mt-3 p-2.5 bg-red-950/60 border border-red-800 rounded text-red-300 text-xs">
             {errorMsg}
           </div>
         )}
 
         {/* Tab Content */}
         {membersModalTab === 'general' && (
-          <div className="p-4 space-y-4 overflow-y-auto flex-1">
+          <div className="px-5 py-4 space-y-4 overflow-y-auto flex-1 max-w-2xl">
             <div className="p-4 bg-zinc-950/70 border border-zinc-800 rounded-md space-y-3">
               <div>
                 <label className="block text-xs font-semibold text-zinc-200 mb-1">
@@ -284,7 +296,7 @@ export const MembersModal: React.FC = () => {
         )}
 
         {membersModalTab === 'members' && (
-          <div className="p-4 space-y-4 overflow-y-auto flex-1">
+          <div className="px-5 py-4 space-y-5 overflow-y-auto flex-1">
             {/* Admin Invite Generator */}
             {isAdmin && (
               <div className="p-3 bg-zinc-950/70 border border-zinc-800 rounded-md space-y-2.5">
@@ -356,91 +368,99 @@ export const MembersModal: React.FC = () => {
               </div>
             )}
 
-            {/* Members List */}
+            {/* Members table */}
             <div className="space-y-2">
-              <span className="text-xs font-semibold text-zinc-300">Active Members ({members.length})</span>
-              <div className="space-y-1.5">
-                {members.map((m) => (
-                  <div
-                    key={m.id}
-                    className="flex items-center justify-between p-2.5 bg-zinc-950/40 border border-zinc-800/80 rounded text-xs"
-                  >
-                    <div>
-                      <div className="font-medium text-zinc-200">{m.name}</div>
-                      <div className="text-[11px] text-zinc-500">{m.email}</div>
-                    </div>
-
-                    <div className="flex items-center gap-2">
-                      {isAdmin ? (
-                        <Select
-                          value={m.role}
-                          onChange={(val) =>
-                            updateRoleMutation.mutate({
-                              memberId: m.id,
-                              role: val as Role,
-                            })
-                          }
-                          options={[
-                            { value: 'developer', label: 'Developer' },
-                            { value: 'admin', label: 'Admin' },
-                          ]}
-                          size="xs"
-                          className="w-28"
-                        />
-                      ) : (
-                        <span className="px-2 py-0.5 rounded bg-zinc-800 text-zinc-300 font-medium uppercase text-[10px]">
-                          {m.role}
-                        </span>
-                      )}
-
-                      {isAdmin && (
-                        <button
-                          onClick={() => removeMemberMutation.mutate(m.id)}
-                          title="Remove member from workspace"
-                          className="text-zinc-500 hover:text-red-400 p-1"
-                        >
-                          <Trash2 size={13} />
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                ))}
-              </div>
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+                Active members <span className="font-mono text-zinc-600 ml-1">{members.length}</span>
+              </span>
+              <table className="w-full text-xs border-collapse">
+                <thead>
+                  <tr className="text-[10px] uppercase tracking-wider text-zinc-500">
+                    <th className="text-left font-semibold py-1.5 pr-3 border-b border-zinc-800/80">Name</th>
+                    <th className="text-left font-semibold py-1.5 px-3 border-b border-zinc-800/80">Email</th>
+                    <th className="text-left font-semibold py-1.5 px-3 border-b border-zinc-800/80 w-36">Role</th>
+                    <th className="border-b border-zinc-800/80 w-10" />
+                  </tr>
+                </thead>
+                <tbody>
+                  {members.map((m) => (
+                    <tr key={m.id} className="border-b border-zinc-800/50">
+                      <td className="py-2 pr-3 font-medium text-zinc-200 truncate">{m.name}</td>
+                      <td className="py-2 px-3 text-zinc-400 font-mono text-[11px] truncate">{m.email}</td>
+                      <td className="py-1.5 px-3">
+                        {isAdmin ? (
+                          <Select
+                            value={m.role}
+                            onChange={(val) =>
+                              updateRoleMutation.mutate({
+                                memberId: m.id,
+                                role: val as Role,
+                              })
+                            }
+                            options={[
+                              { value: 'developer', label: 'Developer' },
+                              { value: 'admin', label: 'Admin' },
+                            ]}
+                            size="xs"
+                            className="w-28"
+                          />
+                        ) : (
+                          <span className="text-zinc-300 capitalize">{m.role}</span>
+                        )}
+                      </td>
+                      <td className="py-1.5 text-right">
+                        {isAdmin && (
+                          <button
+                            onClick={() => removeMemberMutation.mutate(m.id)}
+                            title="Remove member from workspace"
+                            className="text-zinc-500 hover:text-red-400 p-1"
+                          >
+                            <Trash2 size={13} />
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
 
             {/* Pending Invitations */}
             {isAdmin && invitations.length > 0 && (
-              <div className="space-y-2 pt-2 border-t border-zinc-800">
-                <span className="text-xs font-semibold text-zinc-400">
-                  Pending Invitations ({invitations.length})
+              <div className="space-y-2">
+                <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+                  Pending invitations <span className="font-mono text-zinc-600 ml-1">{invitations.length}</span>
                 </span>
-                <div className="space-y-1">
-                  {invitations.map((inv) => (
-                    <div
-                      key={inv.id}
-                      className="flex items-center justify-between p-2 bg-zinc-950/30 border border-zinc-800/60 rounded text-xs"
-                    >
-                      <div>
-                        <span className="font-medium text-zinc-300 uppercase text-[10px] px-1.5 py-0.5 bg-zinc-800 rounded">
-                          {inv.role}
-                        </span>
-                        <span className="text-[11px] text-zinc-500 ml-2">
-                          {formatInvitationExpiration(inv.expires_at)}
-                        </span>
-                      </div>
-                      <button
-                        onClick={() => revokeInviteMutation.mutate(inv.id)}
-                        className="text-xs text-red-400 hover:text-red-300"
-                      >
-                        Revoke
-                      </button>
-                    </div>
-                  ))}
-                </div>
+                <table className="w-full text-xs border-collapse">
+                  <thead>
+                    <tr className="text-[10px] uppercase tracking-wider text-zinc-500">
+                      <th className="text-left font-semibold py-1.5 pr-3 border-b border-zinc-800/80 w-36">Role</th>
+                      <th className="text-left font-semibold py-1.5 px-3 border-b border-zinc-800/80">Expires</th>
+                      <th className="border-b border-zinc-800/80 w-20" />
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {invitations.map((inv) => (
+                      <tr key={inv.id} className="border-b border-zinc-800/50">
+                        <td className="py-2 pr-3 text-zinc-300 capitalize">{inv.role}</td>
+                        <td className="py-2 px-3 text-zinc-400">{formatInvitationExpiration(inv.expires_at)}</td>
+                        <td className="py-2 text-right">
+                          <button
+                            onClick={() => revokeInviteMutation.mutate(inv.id)}
+                            className="text-xs text-red-400 hover:text-red-300"
+                          >
+                            Revoke
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
               </div>
             )}
           </div>
         )}
+        </div>
       </div>
     </div>
   );

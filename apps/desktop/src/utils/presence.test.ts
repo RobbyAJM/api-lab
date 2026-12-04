@@ -100,16 +100,18 @@ test('computeCurrentLocation: prioritizes modals over active endpoint and idle',
     updated_at: '2026-01-01',
   };
 
-  // App settings modal takes precedence
+  // Focused Settings tab takes precedence over the remembered endpoint
   const locSettings = computeCurrentLocation({
-    appSettingsOpen: true,
+    activeWorkbenchTabKind: 'system',
+    activeSystemTabId: 'settings',
     activeEndpoint: mockHttpEndpoint,
   });
   assert.equal(locSettings.location_type, 'settings');
 
-  // Workspace settings modal takes precedence
+  // Workspaces tab
   const locWs = computeCurrentLocation({
-    workspaceModalOpen: true,
+    activeWorkbenchTabKind: 'system',
+    activeSystemTabId: 'workspaces',
     activeEndpoint: mockHttpEndpoint,
   });
   assert.equal(locWs.location_type, 'workspace_settings');
@@ -120,11 +122,28 @@ test('computeCurrentLocation: prioritizes modals over active endpoint and idle',
   });
   assert.equal(locMembers.location_type, 'members');
 
-  // Environments modal
+  // Environments tab
   const locEnv = computeCurrentLocation({
-    envModalOpen: true,
+    activeWorkbenchTabKind: 'system',
+    activeSystemTabId: 'environments',
   });
   assert.equal(locEnv.location_type, 'environments');
+
+  // A system tab that is open but not focused does not win over the endpoint
+  const locBg = computeCurrentLocation({
+    activeWorkbenchTabKind: 'endpoint',
+    activeSystemTabId: 'environments',
+    activeEndpoint: mockHttpEndpoint,
+  });
+  assert.notEqual(locBg.location_type, 'environments');
+
+  // Members modal sits on top of a focused system tab
+  const locMembersOverTab = computeCurrentLocation({
+    membersModalOpen: true,
+    activeWorkbenchTabKind: 'system',
+    activeSystemTabId: 'workspaces',
+  });
+  assert.equal(locMembersOverTab.location_type, 'members');
 
   // Collection settings modal
   const locCol = computeCurrentLocation({

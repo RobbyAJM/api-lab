@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useAppStore } from '../../store/useAppStore';
 import { apiRequest } from '../../api/client';
 import type { Endpoint, Environment, Workflow, WorkflowSummary } from '@api-lab/api-types';
-import { X, Radio, ArrowDownUp, ArrowLeftRight, AlertTriangle, Plus } from 'lucide-react';
+import { X, Radio, ArrowDownUp, ArrowLeftRight, AlertTriangle, Plus, Layers, Settings, LayoutGrid, type LucideIcon } from 'lucide-react';
 import { closeAllContextMenus, CONTEXT_MENU_CLOSE_EVENT } from '../../utils/contextMenu';
 import { getHttpMethodColor } from '../../utils/httpMethodUtils';
 import { isTabConflicted } from '../../utils/conflictDetector';
@@ -15,6 +15,13 @@ import { useWorkflowRunStore } from '../../store/useWorkflowRunStore';
 import { disconnectFixSession } from '../../utils/fixSessionManager';
 import { isFixSessionActive } from '../../utils/fixSession';
 import { isUntitledEndpoint } from '../../utils/untitledRequest';
+import { SYSTEM_TAB_LABELS, type SystemTabId } from '../../utils/systemTabs';
+
+const SYSTEM_TAB_ICONS: Record<SystemTabId, LucideIcon> = {
+  environments: Layers,
+  settings: Settings,
+  workspaces: LayoutGrid,
+};
 
 export const EndpointTabBar: React.FC = () => {
   const queryClient = useQueryClient();
@@ -34,10 +41,14 @@ export const EndpointTabBar: React.FC = () => {
     isWorkflowDirty,
     activeWorkspaceId,
     openUntitledEndpoint,
+    openSystemTabs,
+    activeSystemTabId,
+    openSystemTab,
+    closeSystemTab,
   } = useAppStore();
 
   const [contextMenu, setContextMenu] = useState<{
-    tabKind: 'endpoint' | 'workflow';
+    tabKind: 'endpoint' | 'workflow' | 'system';
     tabId: string;
     x: number;
     y: number;
@@ -105,7 +116,7 @@ export const EndpointTabBar: React.FC = () => {
     );
   }
 
-  if (openEndpoints.length === 0 && openWorkflows.length === 0) {
+  if (openEndpoints.length === 0 && openWorkflows.length === 0 && openSystemTabs.length === 0) {
     return (
       <div className="flex items-center justify-between h-9 px-3 bg-zinc-950 border-b border-zinc-800/80 select-none flex-shrink-0">
         <button
@@ -186,7 +197,9 @@ export const EndpointTabBar: React.FC = () => {
         <div className="flex items-center overflow-x-auto scrollbar-none flex-1 min-w-0 h-full">
           {openEndpoints.map((ep) => {
             const isActive =
-              activeWorkbenchTabKind !== 'workflow' && ep.id === activeEndpointId;
+              activeWorkbenchTabKind !== 'workflow' &&
+              activeWorkbenchTabKind !== 'system' &&
+              ep.id === activeEndpointId;
             const dirty = isEndpointDirty(ep.id);
             const cachedEndpoints = queryClient.getQueryData<Endpoint[]>(['endpoints', ep.collection_id]);
             const serverEp = cachedEndpoints?.find((item) => item.id === ep.id);
@@ -349,6 +362,55 @@ export const EndpointTabBar: React.FC = () => {
             );
           })}
 
+          {openSystemTabs.map((sysId) => {
+            const isActive = activeWorkbenchTabKind === 'system' && sysId === activeSystemTabId;
+            const Icon = SYSTEM_TAB_ICONS[sysId];
+            const label = SYSTEM_TAB_LABELS[sysId];
+            return (
+              <div
+                key={`sys:${sysId}`}
+                onClick={() => openSystemTab(sysId)}
+                onAuxClick={(e) => {
+                  if (e.button === 1) {
+                    e.preventDefault();
+                    closeSystemTab(sysId);
+                  }
+                }}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  closeAllContextMenus();
+                  setContextMenu({
+                    tabKind: 'system',
+                    tabId: sysId,
+                    x: Math.min(e.clientX, window.innerWidth - 180),
+                    y: e.clientY,
+                  });
+                }}
+                className={`group flex items-center gap-2 px-3 h-full text-xs cursor-pointer transition-colors border-r ${
+                  isActive
+                    ? 'bg-zinc-900 border-zinc-800 text-zinc-100 font-medium border-t border-t-primary'
+                    : 'bg-zinc-950 text-zinc-400 hover:text-zinc-200 hover:bg-zinc-900/60 border-zinc-850'
+                }`}
+                title={label}
+              >
+                <Icon size={12} className={isActive ? 'text-primary' : 'text-zinc-500'} />
+                <span className="truncate max-w-[130px] text-xs font-medium">{label}</span>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    closeSystemTab(sysId);
+                  }}
+                  className="p-0.5 rounded hover:bg-zinc-800 text-zinc-500 hover:text-zinc-200 transition opacity-0 group-hover:opacity-100 ml-0.5"
+                  title="Close tab (Middle click)"
+                >
+                  <X size={12} />
+                </button>
+              </div>
+            );
+          })}
+
           <button
             type="button"
             onClick={() => openUntitledEndpoint()}
@@ -392,7 +454,9 @@ export const EndpointTabBar: React.FC = () => {
               onClick={() => {
                 const { tabId: tid, tabKind } = contextMenu;
                 setContextMenu(null);
-                if (tabKind === 'workflow') {
+                if (tabKind === 'system') {
+                  closeSystemTab(tid as SystemTabId);
+                } else if (tabKind === 'workflow') {
                   const wf = openWorkflows.find((item) => item.id === tid);
                   if (wf) handleAttemptCloseWorkflow(wf);
                 } else {
