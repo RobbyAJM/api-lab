@@ -533,6 +533,78 @@ pub const MAX_FILES_PER_WORKFLOW: i64 = 20;
 pub const MAX_RUNS_PER_WORKFLOW: i64 = 50;
 pub const MAX_WORKFLOW_RUN_SUMMARY_BYTES: usize = 64 * 1024;
 
+/// Canvas / runtime-only keys that never represent a meaningful workflow change.
+const VOLATILE_WORKFLOW_KEYS: &[&str] = &[
+    "viewport",
+    "selected",
+    "dragging",
+    "measured",
+    "positionAbsolute",
+    "resizing",
+    "liveState",
+    "isMissingEndpoint",
+    "nodeType",
+    "updated_at",
+    "created_at",
+];
+
+/// Geometry keys rounded to whole pixels so sub-pixel drags do not count as edits.
+const ROUNDED_GEOMETRY_KEYS: &[&str] = &["x", "y", "width", "height"];
+
+/// Returns a canonical copy of a workflow definition: volatile keys and `null` members are
+/// dropped and geometry is rounded. Object key order is irrelevant for `Value` equality.
+#[must_use]
+pub fn canonicalize_workflow_definition(value: &serde_json::Value) -> serde_json::Value {
+    use serde_json::Value;
+    match value {
+        Value::Object(map) => {
+            let mut out = serde_json::Map::with_capacity(map.len());
+            for (key, val) in map {
+                if VOLATILE_WORKFLOW_KEYS.contains(&key.as_str()) || val.is_null() {
+                    continue;
+                }
+                let canon = match val {
+                    Value::Number(n) if ROUNDED_GEOMETRY_KEYS.contains(&key.as_str()) => n
+                        .as_f64()
+                        .map(|f| Value::from(f.round() as i64))
+                        .unwrap_or_else(|| val.clone()),
+                    _ => canonicalize_workflow_definition(val),
+                };
+                out.insert(key.clone(), canon);
+            }
+            Value::Object(out)
+        }
+        Value::Array(items) => Value::Array(items.iter().map(canonicalize_workflow_definition).collect()),
+        other => other.clone(),
+    }
+}
+
+/// True when the saved workflow content (name, description, canonical definition) differs.
+#[must_use]
+pub fn workflow_content_changed(
+    current_name: &str,
+    current_description: &str,
+    current_definition: &serde_json::Value,
+    next_name: &str,
+    next_description: &str,
+    next_definition: &serde_json::Value,
+) -> bool {
+    current_name.trim() != next_name.trim()
+        || current_description.trim() != next_description.trim()
+        || canonicalize_workflow_definition(current_definition)
+            != canonicalize_workflow_definition(next_definition)
+}
+
+/// Next persisted version: only increments when the content actually changed.
+#[must_use]
+pub fn next_workflow_version(current_version: i32, content_changed: bool) -> i32 {
+    if content_changed {
+        current_version.saturating_add(1)
+    } else {
+        current_version
+    }
+}
+
 /// Resolves the workflow version recorded for a run: prefers an explicit positive
 /// version captured by the client at run start, falling back to the current DB version.
 #[must_use]
@@ -1002,6 +1074,39 @@ pub struct WsSyncEvent {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn workflow_version_only_bumps_on_content_change() {
+        let saved = serde_json::json!({
+            "schema_version": 1,
+            "nodes": [{"id": "n1", "type": "start", "position": {"x": 10.0, "y": 20.0}, "data": {"label": "Start"}}],
+            "edges": [],
+            "settings": {"stop_on_failure": true}
+        });
+        // Same content, different key order, volatile fields, sub-pixel position, nulls
+        let same = serde_json::json!({
+            "settings": {"stop_on_failure": true},
+            "edges": [],
+            "viewport": {"x": 4, "y": 2, "zoom": 1.2},
+            "nodes": [{"data": {"label": "Start"}, "selected": true, "position": {"y": 20.3, "x": 9.8},
+                       "type": "start", "id": "n1", "measured": {"width": 200}, "width": null}],
+            "schema_version": 1
+        });
+        assert!(!workflow_content_changed("WF", "d", &saved, " WF ", "d ", &same));
+        assert_eq!(next_workflow_version(4, false), 4);
+
+        let moved = serde_json::json!({
+            "schema_version": 1,
+            "nodes": [{"id": "n1", "type": "start", "position": {"x": 60.0, "y": 20.0}, "data": {"label": "Start"}}],
+            "edges": [],
+            "settings": {"stop_on_failure": true}
+        });
+        assert!(workflow_content_changed("WF", "d", &saved, "WF", "d", &moved));
+        assert!(workflow_content_changed("WF", "d", &saved, "WF2", "d", &saved));
+        assert!(workflow_content_changed("WF", "d", &saved, "WF", "other", &saved));
+        assert_eq!(next_workflow_version(4, true), 5);
+        assert_eq!(next_workflow_version(i32::MAX, true), i32::MAX);
+    }
     use chrono::TimeZone;
 
     #[test]

@@ -58,6 +58,8 @@ export interface ProjectedCanvasNode {
   position: { x: number; y: number };
   width?: number;
   height?: number;
+  /** Loop container id; React Flow renders the node relative to (and above) its parent */
+  parentId?: string;
   selected: boolean;
   measured?: NodeMeasuredSize;
   data: ProjectedCanvasNodeData;
@@ -598,6 +600,7 @@ export function projectWorkflowNodesToReactFlow(params: {
         id: node.id,
         type: 'workflowNode',
         position: node.position,
+        ...(node.parentId ? { parentId: node.parentId } : {}),
         ...(node.width !== undefined ? { width: node.width } : {}),
         ...(node.height !== undefined ? { height: node.height } : {}),
         selected,

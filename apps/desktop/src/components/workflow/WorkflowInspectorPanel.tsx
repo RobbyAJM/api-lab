@@ -30,6 +30,8 @@ import { apiRequest } from '../../api/client';
 import { useAppStore } from '../../store/useAppStore';
 import type { WorkflowNodeLiveState } from '../../store/useWorkflowRunStore';
 import type { WorkflowNodeOutput } from '../../utils/workflowExpressions';
+import { formatNodeOutputBody } from '../../utils/workflowConsole';
+import { FormattedBodyViewer } from '../response/FormattedBodyViewer';
 import {
   extractResponsePathSuggestions,
   resolveNodeSampleResponse,
@@ -50,6 +52,11 @@ import {
   formatEndpointSummaryTarget,
   formatFileSize,
 } from '../../utils/workflowSchema';
+import {
+  LOOP_DEFAULT_COUNT,
+  LOOP_MAX_ITERATIONS,
+  normalizeLoopCount,
+} from '../../utils/workflowLoop';
 import type { WorkflowInspectorTab } from './WorkflowCanvasContext';
 
 const HTTP_METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'] as const;
@@ -1231,6 +1238,48 @@ export const WorkflowInspectorPanel: React.FC<WorkflowInspectorPanelProps> = ({
                     className="w-full bg-zinc-900 border border-zinc-800 rounded-[4px] px-2 py-1.5 text-[11px] font-mono text-zinc-200"
                   />
                 </div>
+              </div>
+            )}
+
+            {/* Loop / For Config */}
+            {node.type === 'loop' && (
+              <div className="space-y-2.5 border-t border-zinc-800/70 pt-3">
+                <div>
+                  <label
+                    htmlFor={`loop-count-${node.id}`}
+                    className="block text-[10px] font-semibold uppercase tracking-wider text-zinc-500 mb-1"
+                  >
+                    Iterations (N times)
+                  </label>
+                  <input
+                    id={`loop-count-${node.id}`}
+                    type="number"
+                    min={0}
+                    max={LOOP_MAX_ITERATIONS}
+                    step={1}
+                    value={data.loop_count ?? LOOP_DEFAULT_COUNT}
+                    onChange={(e) =>
+                      onUpdateNodeData(node.id, { loop_count: normalizeLoopCount(e.target.value) })
+                    }
+                    className="w-full bg-zinc-900 border border-zinc-800 rounded-[4px] px-2 py-1.5 text-xs font-mono text-zinc-200"
+                  />
+                  <p className="mt-1 text-[10px] text-zinc-500 leading-relaxed">
+                    Inner nodes run once per iteration. Use {'{{loop.index}}'} (0-based),{' '}
+                    {'{{loop.iteration}}'} (1-based) and {'{{loop.count}}'}. Done outputs an array of
+                    per-iteration results. Max {LOOP_MAX_ITERATIONS}.
+                  </p>
+                </div>
+                <label className="flex items-center justify-between gap-2 text-[11px] text-zinc-300 cursor-pointer">
+                  <span>Continue after a failed iteration</span>
+                  <input
+                    type="checkbox"
+                    checked={data.loop_continue_on_error === true}
+                    onChange={(e) =>
+                      onUpdateNodeData(node.id, { loop_continue_on_error: e.target.checked })
+                    }
+                    className="rounded border-zinc-700 bg-zinc-950 accent-amber-500"
+                  />
+                </label>
               </div>
             )}
 
@@ -2439,13 +2488,7 @@ export const WorkflowInspectorPanel: React.FC<WorkflowInspectorPanelProps> = ({
                     <div className="text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
                       Last Payload / Message
                     </div>
-                    <pre className="p-2 rounded-[4px] bg-zinc-900 border border-zinc-800 text-[11px] font-mono text-zinc-200 overflow-auto max-h-72 whitespace-pre-wrap break-all select-text">
-                      {liveState.output.fix_message
-                        ? liveState.output.fix_message.raw
-                        : typeof liveState.output.body === 'object'
-                        ? JSON.stringify(liveState.output.body, null, 2)
-                        : liveState.output.body_text || ''}
-                    </pre>
+                    <NodeOutputViewer output={liveState.output} nodeType={node.type} />
                   </div>
                 )}
               </>
@@ -2454,5 +2497,21 @@ export const WorkflowInspectorPanel: React.FC<WorkflowInspectorPanelProps> = ({
         )}
       </div>
     </aside>
+  );
+};
+
+/** Output tab payload with the same auto-detected syntax highlighting as the response viewer. */
+const NodeOutputViewer: React.FC<{ output: WorkflowNodeOutput; nodeType: WorkflowNode['type'] }> = ({
+  output,
+  nodeType,
+}) => {
+  const formatted = useMemo(() => formatNodeOutputBody(output, nodeType), [output, nodeType]);
+  if (formatted.isEmpty) {
+    return <p className="text-zinc-500 text-xs">Empty payload.</p>;
+  }
+  return (
+    <div className="rounded-[4px] bg-zinc-900 border border-zinc-800 max-h-72 overflow-auto text-[11px] font-mono select-text">
+      <FormattedBodyViewer content={formatted.text} format={formatted.format} />
+    </div>
   );
 };
