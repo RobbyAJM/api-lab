@@ -143,6 +143,10 @@ import { WorkflowCollectionImportModal } from './WorkflowCollectionImportModal';
 import { WorkflowFilesDrawer } from './WorkflowFilesDrawer';
 import { WorkflowInspectorPanel } from './WorkflowInspectorPanel';
 import { WorkflowExecutionConsole } from './WorkflowExecutionConsole';
+import { WorkflowCollabCursors } from './WorkflowCollabCursors';
+import { EndpointConflictAlert } from '../request/EndpointConflictAlert';
+import { useWorkflowCollab } from '../../hooks/useWorkflowCollab';
+import { clientToFlowPoint } from '../../utils/workflowCollab';
 
 const NODE_TYPES = {
   workflowNode: WorkflowNodeCard,
@@ -1488,6 +1492,49 @@ const WorkflowEditorInner: React.FC<{ workflow: Workflow }> = ({ workflow }) => 
     ]
   );
 
+  // --- Real-time collaboration (logic lives in useWorkflowCollab / utils/workflowCollab) ---
+  const { getViewport } = useReactFlow();
+  const savedDigestRef = useRef(savedDefinitionDigest);
+  savedDigestRef.current = savedDefinitionDigest;
+  const workflowPropRef = useRef(workflow);
+  workflowPropRef.current = workflow;
+  const handleCollabRemoteSaved = useCallback(
+    (version: number, savedDefinition: WorkflowDefinition) => {
+      setCurrentVersion(version);
+      currentVersionRef.current = version;
+      setConflictRemote(null);
+      draftSyncRef.current?.markSaved(savedDefinition);
+      clearWorkflowDraft(workflow.id);
+      updateOpenWorkflow({ ...workflowPropRef.current, version, definition: savedDefinition });
+    },
+    [workflow.id, clearWorkflowDraft, updateOpenWorkflow]
+  );
+  const collab = useWorkflowCollab({
+    workflowId: workflow.id,
+    definition,
+    getDefinition: useCallback(() => definitionRef.current, []),
+    applyRemoteDefinition: useCallback((next: WorkflowDefinition) => updateDefinition(next), [updateDefinition]),
+    normalizeDefinition: useCallback(
+      (def: WorkflowDefinition) => normalizeWorkflowDefinition(def, createDefaultWorkflowDefinition),
+      []
+    ),
+    hasLocalDraft: useCallback(
+      () => normalizeWorkflowDefinitionForDirtyCheck(definitionRef.current) !== savedDigestRef.current,
+      []
+    ),
+    onRemoteSaved: handleCollabRemoteSaved,
+    selectedNodeId: primarySelectedNodeId,
+    inspectorOpen: rightDrawer === 'inspector',
+  });
+  const { reportPointer } = collab;
+  const handleCanvasPointerMove = useCallback(
+    (e: React.MouseEvent<HTMLDivElement>) => {
+      reportPointer(clientToFlowPoint(e, e.currentTarget.getBoundingClientRect(), getViewport()));
+    },
+    [reportPointer, getViewport]
+  );
+  const handleCanvasPointerLeave = useCallback(() => reportPointer(null), [reportPointer]);
+
   const currentNodeIds = useMemo(
     () => new Set(definition.nodes.map((n) => n.id)),
     [definition.nodes]
@@ -1548,6 +1595,7 @@ const WorkflowEditorInner: React.FC<{ workflow: Workflow }> = ({ workflow }) => 
                 · {statusMessage}
               </span>
             )}
+            <EndpointConflictAlert users={collab.others} subject="workflow" />
           </div>
 
           <div className="flex items-center gap-1.5 flex-shrink-0">
@@ -1692,6 +1740,8 @@ const WorkflowEditorInner: React.FC<{ workflow: Workflow }> = ({ workflow }) => 
             onDragOver={handleCanvasDragOver}
             onDragLeave={handleCanvasDragLeave}
             onDrop={handleCanvasDrop}
+            onMouseMove={handleCanvasPointerMove}
+            onMouseLeave={handleCanvasPointerLeave}
             className={`flex-1 relative min-w-0 min-h-0 transition-shadow ${
               isDragOverCanvas ? 'ring-2 ring-inset ring-primary/60' : ''
             }`}
@@ -1738,6 +1788,12 @@ const WorkflowEditorInner: React.FC<{ workflow: Workflow }> = ({ workflow }) => 
                 zoomable
               />
             </ReactFlow>
+
+            <WorkflowCollabCursors
+              cursors={collab.cursors}
+              participants={collab.participants}
+              nodes={definition.nodes}
+            />
 
             {/* Top-Right Floating Vertical Utility Rail (matching reference images 1 & 2) */}
             <div className="absolute top-3 right-3 z-10 flex flex-col bg-zinc-900/95 border border-zinc-800 rounded-[6px] p-1 gap-0.5 shadow-lg select-none">

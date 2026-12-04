@@ -1,22 +1,36 @@
 import React from 'react';
 import { AlertTriangle } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
-import { findConflictingUsers, formatConflictWarning } from '../../utils/presence';
+import type { PresenceUser } from '@api-lab/api-types';
+import {
+  findConflictingUsers,
+  formatConflictWarning,
+  type PresenceSubject,
+} from '../../utils/presence';
 
 interface EndpointConflictAlertProps {
-  endpointId: string;
+  /** Endpoint whose viewers are derived from workspace presence. */
+  endpointId?: string;
+  /** Explicit list of other users (e.g. live workflow collaborators); overrides `endpointId`. */
+  users?: PresenceUser[];
+  subject?: PresenceSubject;
 }
 
-export const EndpointConflictAlert: React.FC<EndpointConflictAlertProps> = ({ endpointId }) => {
+/** Presence pill listing the other users who have this endpoint / workflow open. */
+export const EndpointConflictAlert: React.FC<EndpointConflictAlertProps> = ({
+  endpointId,
+  users,
+  subject = 'endpoint',
+}) => {
   const onlineUsers = useAppStore((s) => s.onlineUsers);
   const currentUser = useAppStore((s) => s.user);
 
-  const conflicts = findConflictingUsers(onlineUsers, currentUser?.id, endpointId);
+  const conflicts = users ?? findConflictingUsers(onlineUsers, currentUser?.id, endpointId);
   if (conflicts.length === 0) {
     return null;
   }
 
-  const warning = formatConflictWarning(conflicts);
+  const warning = formatConflictWarning(conflicts, subject);
 
   return (
     <div
