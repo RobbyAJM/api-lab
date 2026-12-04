@@ -5,6 +5,9 @@ import {
   validateEnvironmentName,
   filterVariables,
   duplicateEnvironment,
+  serializeVariablesToBulkText,
+  parseBulkVariables,
+  diffBulkVariables,
 } from './environmentManager.ts';
 import type { VariableResponse } from '@api-lab/api-types';
 
@@ -118,4 +121,57 @@ test('duplicateEnvironment: works when source environment has zero variables', a
   assert.equal(result.newEnvironment.name, 'STAGING [Duplicate]');
   assert.equal(result.copiedVariablesCount, 0);
   assert.equal(calls.length, 1);
+});
+
+function bulkVar(id: string, key: string, value: string, is_sensitive = false): VariableResponse {
+  return { id, environment_id: 'env', key, value, is_sensitive, created_at: '', updated_at: '' };
+}
+
+test('serializeVariablesToBulkText: skips sensitive variables', () => {
+  const text = serializeVariablesToBulkText([
+    bulkVar('1', 'HOST', 'localhost'),
+    bulkVar('2', 'TOKEN', 'secret', true),
+    bulkVar('3', 'Q', 'a=b'),
+  ]);
+  assert.equal(text, 'HOST=localhost\nQ=a=b');
+});
+
+test('parseBulkVariables: parses lines, keeps = in values, ignores comments', () => {
+  const res = parseBulkVariables('# comment\nHOST=localhost\n\n  PORT = 8080\nQ=a=b\r\nEMPTY=');
+  assert.deepEqual(res.errors, []);
+  assert.deepEqual(res.entries, [
+    { key: 'HOST', value: 'localhost' },
+    { key: 'PORT', value: ' 8080' },
+    { key: 'Q', value: 'a=b' },
+    { key: 'EMPTY', value: '' },
+  ]);
+});
+
+test('parseBulkVariables: reports missing =, empty key and duplicates', () => {
+  const res = parseBulkVariables('NOEQ\n=x\nA=1\nA=2');
+  assert.equal(res.entries.length, 1);
+  assert.deepEqual(res.errors, [
+    'Line 1: expected KEY=value',
+    'Line 2: key is empty',
+    'Line 4: duplicate key "A"',
+  ]);
+});
+
+test('diffBulkVariables: creates, updates, removes plain vars and never touches sensitive', () => {
+  const existing = [
+    bulkVar('1', 'HOST', 'localhost'),
+    bulkVar('2', 'PORT', '80'),
+    bulkVar('3', 'OLD', 'x'),
+    bulkVar('4', 'TOKEN', 'secret', true),
+  ];
+  const diff = diffBulkVariables(existing, [
+    { key: 'HOST', value: 'localhost' },
+    { key: 'PORT', value: '8080' },
+    { key: 'NEW', value: 'n' },
+    { key: 'TOKEN', value: 'leak' },
+  ]);
+  assert.deepEqual(diff.create, [{ key: 'NEW', value: 'n' }]);
+  assert.deepEqual(diff.update, [{ id: '2', key: 'PORT', value: '8080', is_sensitive: false }]);
+  assert.deepEqual(diff.remove, ['3']);
+  assert.deepEqual(diff.conflicts, ['TOKEN']);
 });

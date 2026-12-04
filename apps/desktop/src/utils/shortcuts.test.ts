@@ -579,3 +579,31 @@ test('toggle_sidebar: registered shortcut, Ctrl/Cmd+B matching, palette action',
   assert.ok(palette);
   assert.equal(palette.keyLabel, 'Ctrl + B');
 });
+
+test('groupShortcuts: groups every shortcut by category in fixed order', async () => {
+  const { groupShortcuts } = await import('./shortcuts.ts');
+  const groups = groupShortcuts(getAllShortcuts());
+  assert.deepEqual(groups.map((g) => g.category), ['Request', 'Navigation', 'General']);
+  const total = groups.reduce((n, g) => n + g.items.length, 0);
+  assert.equal(total, getAllShortcuts().length);
+});
+
+test('groupShortcuts: filters by description and key label, drops empty groups', async () => {
+  const { groupShortcuts } = await import('./shortcuts.ts');
+  const byKey = groupShortcuts(getAllShortcuts(), 'ctrl + k');
+  assert.equal(byKey.length, 1);
+  assert.equal(byKey[0].items.length, 1);
+  assert.equal(byKey[0].items[0].id, 'open_endpoint_search');
+  const byWords = groupShortcuts(getAllShortcuts(), 'zoom reset');
+  assert.deepEqual(byWords.flatMap((g) => g.items.map((i) => i.id)), ['zoom_reset']);
+  assert.deepEqual(groupShortcuts(getAllShortcuts(), 'nothing-matches-this'), []);
+});
+
+test('groupShortcuts: unknown categories are kept after known ones', async () => {
+  const { groupShortcuts } = await import('./shortcuts.ts');
+  const custom = [
+    { id: 'x', keyLabel: 'X', macKeyLabel: 'X', description: 'x', category: 'Zeta' as never },
+    { id: 'y', keyLabel: 'Y', macKeyLabel: 'Y', description: 'y', category: 'General' as const },
+  ];
+  assert.deepEqual(groupShortcuts(custom).map((g) => g.category), ['General', 'Zeta']);
+});

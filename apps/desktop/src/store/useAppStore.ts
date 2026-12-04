@@ -64,6 +64,15 @@ import {
   SIDEBAR_COLLAPSED_STORAGE_KEY,
 } from '../utils/sidebarLayout';
 import type { ExecutedRequestMeta } from '../utils/responseViewerUtils';
+import {
+  openSystemTabInState,
+  closeSystemTabInState,
+  resolveNonSystemFallbackKind,
+  parseStoredSystemTabs,
+  serializeSystemTabs,
+  SYSTEM_TABS_STORAGE_KEY,
+  type SystemTabId,
+} from '../utils/systemTabs';
 
 export interface StreamMessageItem {
   id: string;
@@ -73,7 +82,8 @@ export interface StreamMessageItem {
 }
 
 export type SidebarTab = 'collections' | 'workflows';
-export type WorkbenchTabKind = 'endpoint' | 'workflow';
+export type WorkbenchTabKind = 'endpoint' | 'workflow' | 'system';
+export type { SystemTabId } from '../utils/systemTabs';
 export type AppSettingsTab = 'profile' | 'appearance' | 'general' | 'shortcuts' | 'update';
 
 interface AppState {
@@ -160,17 +170,38 @@ interface AppState {
   clearStreamMessages: () => void;
   stopStreaming: () => Promise<void>;
 
+  // System tabs (Environments, Settings, Workspaces) — singleton workbench tabs
+  openSystemTabs: SystemTabId[];
+  activeSystemTabId: SystemTabId | null;
+  /** Kind that was active before a system tab took focus; used to step back out. */
+  previousWorkbenchTabKind: 'endpoint' | 'workflow' | null;
+  /** Environment the Environments tab should select next time it renders. */
+  environmentsFocusId: string | null;
+  /** One-shot request for the Workspaces tab to open its Create or Join row. */
+  workspacesIntent: 'create' | 'join' | null;
+  openSystemTab: (
+    id: SystemTabId,
+    opts?: {
+      section?: AppSettingsTab;
+      environmentId?: string | null;
+      workspacesIntent?: 'create' | 'join';
+    }
+  ) => void;
+  closeSystemTab: (id: SystemTabId) => void;
+  /** Focuses the tab that was active before the current system tab (keeps it open). */
+  leaveSystemTab: () => void;
+  /** Opens the tab when it is not the active one, otherwise steps back out of it. */
+  toggleSystemTab: (id: SystemTabId, opts?: { section?: AppSettingsTab }) => void;
+  clearEnvironmentsFocus: () => void;
+  clearWorkspacesIntent: () => void;
+
   // Modals
-  appSettingsOpen: boolean;
   appSettingsTab: AppSettingsTab;
-  setAppSettingsOpen: (open: boolean) => void;
   setAppSettingsTab: (tab: AppSettingsTab) => void;
   authModalOpen: boolean;
   authModalTab: 'login' | 'register' | 'forgot' | 'reset';
-  envModalOpen: boolean;
   membersModalOpen: boolean;
   membersModalTab: 'general' | 'members';
-  workspaceModalOpen: boolean;
   workspaceDropdownOpen: boolean;
   endpointSearchOpen: boolean;
   commandPaletteOpen: boolean;
@@ -226,10 +257,8 @@ interface AppState {
 
   openAuthModal: (tab?: 'login' | 'register' | 'forgot' | 'reset') => void;
   closeAuthModal: () => void;
-  setEnvModalOpen: (open: boolean) => void;
   setMembersModalOpen: (open: boolean, tab?: 'general' | 'members') => void;
   setMembersModalTab: (tab: 'general' | 'members') => void;
-  setWorkspaceModalOpen: (open: boolean) => void;
   setWorkspaceDropdownOpen: (open: boolean) => void;
   setEndpointSearchOpen: (open: boolean) => void;
   setCommandPaletteOpen: (open: boolean) => void;
@@ -266,6 +295,39 @@ if (typeof window !== 'undefined') {
 
 const initialWorkspaceId = getStoredActiveWorkspaceId();
 const initialTabState = initialWorkspaceId ? getStoredWorkspaceTabs(initialWorkspaceId) : null;
+const initialSystemTabs =
+  typeof window !== 'undefined'
+    ? parseStoredSystemTabs(localStorage.getItem(SYSTEM_TABS_STORAGE_KEY))
+    : parseStoredSystemTabs(null);
+
+function persistSystemTabs(state: {
+  openSystemTabs: SystemTabId[];
+  activeSystemTabId: SystemTabId | null;
+  activeWorkbenchTabKind: WorkbenchTabKind | null;
+}): void {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.setItem(
+      SYSTEM_TABS_STORAGE_KEY,
+      serializeSystemTabs({
+        openSystemTabs: state.openSystemTabs,
+        activeSystemTabId: state.activeSystemTabId,
+        systemActive: state.activeWorkbenchTabKind === 'system',
+      })
+    );
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+/** Keeps a focused system tab focused when endpoint/workspace state changes underneath it. */
+function keepSystemKind(
+  state: { activeWorkbenchTabKind: WorkbenchTabKind | null; activeSystemTabId: SystemTabId | null },
+  otherwise: WorkbenchTabKind | null
+): WorkbenchTabKind | null {
+  return state.activeWorkbenchTabKind === 'system' && state.activeSystemTabId ? 'system' : otherwise;
+}
+
 const initialSidebarTab: SidebarTab =
   typeof window !== 'undefined' && localStorage.getItem('api_lab_sidebar_tab') === 'workflows'
     ? 'workflows'
@@ -311,10 +373,99 @@ export const useAppStore = create<AppState>((set, get) => ({
     set((state) => ({
       onlineUsers: state.onlineUsers.filter((u) => u.user_id !== userId),
     })),
-  appSettingsOpen: false,
-  appSettingsTab: 'profile',
-  setAppSettingsOpen: (open: boolean) => set({ appSettingsOpen: open }),
-  setAppSettingsTab: (tab) => set({ appSettingsTab: tab }),
+  appSettingsTab:
+    typeof window !== 'undefined' &&
+    ['profile', 'appearance', 'general', 'shortcuts', 'update'].includes(
+      localStorage.getItem('api_lab_settings_section') || ''
+    )
+      ? (localStorage.getItem('api_lab_settings_section') as AppSettingsTab)
+      : 'profile',
+  setAppSettingsTab: (tab) => {
+    if (typeof window !== 'undefined') localStorage.setItem('api_lab_settings_section', tab);
+    set({ appSettingsTab: tab });
+  },
+
+  openSystemTabs: initialSystemTabs.openSystemTabs,
+  activeSystemTabId: initialSystemTabs.activeSystemTabId,
+  previousWorkbenchTabKind: null,
+  environmentsFocusId: null,
+  workspacesIntent: null,
+  openSystemTab: (id, opts) => {
+    if (opts?.section) get().setAppSettingsTab(opts.section);
+    set((state) => {
+      const next = openSystemTabInState(
+        { openSystemTabs: state.openSystemTabs, activeSystemTabId: state.activeSystemTabId },
+        id
+      );
+      const update = {
+        ...next,
+        activeWorkbenchTabKind: 'system' as const,
+        previousWorkbenchTabKind:
+          state.activeWorkbenchTabKind === 'system'
+            ? state.previousWorkbenchTabKind
+            : state.activeWorkbenchTabKind,
+        environmentsFocusId:
+          opts?.environmentId !== undefined ? opts.environmentId : state.environmentsFocusId,
+        workspacesIntent: opts?.workspacesIntent ?? state.workspacesIntent,
+      };
+      persistSystemTabs(update);
+      return update;
+    });
+  },
+  closeSystemTab: (id) => {
+    set((state) => {
+      const next = closeSystemTabInState(
+        { openSystemTabs: state.openSystemTabs, activeSystemTabId: state.activeSystemTabId },
+        id
+      );
+      let kind = state.activeWorkbenchTabKind;
+      if (kind === 'system' && state.activeSystemTabId === id) {
+        kind = next.activeSystemTabId
+          ? 'system'
+          : resolveNonSystemFallbackKind({
+              activeEndpointId: state.activeEndpointId,
+              openEndpointIds: state.openEndpoints.map((e) => e.id),
+              activeWorkflowId: state.activeWorkflowId,
+              openWorkflowIds: state.openWorkflows.map((w) => w.id),
+              preferredKind: state.previousWorkbenchTabKind,
+            });
+      }
+      const update = { ...next, activeWorkbenchTabKind: kind };
+      persistSystemTabs(update);
+      return update;
+    });
+  },
+  leaveSystemTab: () => {
+    set((state) => {
+      if (state.activeWorkbenchTabKind !== 'system') return state;
+      const kind = resolveNonSystemFallbackKind({
+        activeEndpointId: state.activeEndpointId,
+        openEndpointIds: state.openEndpoints.map((e) => e.id),
+        activeWorkflowId: state.activeWorkflowId,
+        openWorkflowIds: state.openWorkflows.map((w) => w.id),
+        preferredKind: state.previousWorkbenchTabKind,
+      });
+      // Nothing to step back to: stay on the system tab rather than show an empty view.
+      if (!kind) return state;
+      const update = { activeWorkbenchTabKind: kind };
+      persistSystemTabs({ ...state, ...update });
+      return update;
+    });
+  },
+  toggleSystemTab: (id, opts) => {
+    const state = get();
+    if (state.activeWorkbenchTabKind === 'system' && state.activeSystemTabId === id) {
+      if (opts?.section && state.appSettingsTab !== opts.section) {
+        state.setAppSettingsTab(opts.section);
+        return;
+      }
+      state.leaveSystemTab();
+    } else {
+      state.openSystemTab(id, opts);
+    }
+  },
+  clearEnvironmentsFocus: () => set({ environmentsFocusId: null }),
+  clearWorkspacesIntent: () => set({ workspacesIntent: null }),
   themeModalOpen: false,
   setThemeModalOpen: (open: boolean) => set({ themeModalOpen: open }),
   setTheme: (themeId: string) => {
@@ -380,7 +531,11 @@ export const useAppStore = create<AppState>((set, get) => ({
   openWorkflows: [],
   activeWorkflowId: null,
   activeWorkflow: null,
-  activeWorkbenchTabKind: initialTabState?.activeEndpointId ? 'endpoint' : null,
+  activeWorkbenchTabKind: initialSystemTabs.systemActive
+    ? 'system'
+    : initialTabState?.activeEndpointId
+    ? 'endpoint'
+    : null,
   workflowDrafts: {},
 
   lastHttpResponse: null,
@@ -474,10 +629,8 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   authModalOpen: !getAuthToken(),
   authModalTab: 'login',
-  envModalOpen: false,
   membersModalOpen: false,
   membersModalTab: 'general',
-  workspaceModalOpen: false,
 
   setAuth: (token, user, workspace) => {
     setAuthToken(token);
@@ -520,6 +673,9 @@ export const useAppStore = create<AppState>((set, get) => ({
       activeWorkflowId: null,
       activeWorkflow: null,
       activeWorkbenchTabKind: null,
+      openSystemTabs: [],
+      activeSystemTabId: null,
+      previousWorkbenchTabKind: null,
       workflowDrafts: {},
       endpointResponses: {},
       lastHttpResponse: null,
@@ -604,7 +760,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       openWorkflows: [],
       activeWorkflowId: null,
       activeWorkflow: null,
-      activeWorkbenchTabKind: activeTabState.activeEndpointId ? 'endpoint' : null,
+      activeWorkbenchTabKind: keepSystemKind(state, activeTabState.activeEndpointId ? 'endpoint' : null),
       workflowDrafts: {},
       endpointDrafts: activeTabState.endpointDrafts || {},
       endpointResponses: activeTabState.endpointResponses || {},
@@ -664,7 +820,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       openWorkflows: [],
       activeWorkflowId: null,
       activeWorkflow: null,
-      activeWorkbenchTabKind: activeTabState.activeEndpointId ? 'endpoint' : null,
+      activeWorkbenchTabKind: keepSystemKind(state, activeTabState.activeEndpointId ? 'endpoint' : null),
       workflowDrafts: {},
       endpointDrafts: activeTabState.endpointDrafts || {},
       endpointResponses: activeTabState.endpointResponses || {},
@@ -947,11 +1103,10 @@ export const useAppStore = create<AppState>((set, get) => ({
         ...tabState,
         activeWorkflowId: fallbackToWorkflow ? fallbackWf?.id ?? null : state.activeWorkflowId,
         activeWorkflow: fallbackToWorkflow ? fallbackWf : state.activeWorkflow,
-        activeWorkbenchTabKind: nextActiveId
-          ? 'endpoint'
-          : fallbackToWorkflow
-          ? 'workflow'
-          : null,
+        activeWorkbenchTabKind: keepSystemKind(
+          state,
+          nextActiveId ? 'endpoint' : fallbackToWorkflow ? 'workflow' : null
+        ),
         lastHttpResponse: targetResp?.http ?? null,
         lastGrpcResponse: targetResp?.grpc ?? null,
         streamMessages: targetResp?.streamMessages ?? [],
@@ -1018,12 +1173,16 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (wsId) {
       setStoredWorkspaceTabs(wsId, tabState);
     }
+    persistSystemTabs({ openSystemTabs: [], activeSystemTabId: null, activeWorkbenchTabKind: null });
     set({
       ...tabState,
       openWorkflows: [],
       activeWorkflowId: null,
       activeWorkflow: null,
       activeWorkbenchTabKind: null,
+      openSystemTabs: [],
+      activeSystemTabId: null,
+      previousWorkbenchTabKind: null,
       workflowDrafts: {},
       lastHttpResponse: null,
       lastGrpcResponse: null,
@@ -1160,14 +1319,12 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   openAuthModal: (tab = 'login') => set({ authModalOpen: true, authModalTab: tab }),
   closeAuthModal: () => set({ authModalOpen: false }),
-  setEnvModalOpen: (open) => set({ envModalOpen: open }),
   setMembersModalOpen: (open, tab) =>
     set((state) => ({
       membersModalOpen: open,
       membersModalTab: tab !== undefined ? tab : (open ? state.membersModalTab : 'general'),
     })),
   setMembersModalTab: (tab) => set({ membersModalTab: tab }),
-  setWorkspaceModalOpen: (open) => set({ workspaceModalOpen: open }),
   workspaceDropdownOpen: false,
   setWorkspaceDropdownOpen: (open) => set({ workspaceDropdownOpen: open }),
   endpointSearchOpen: false,
@@ -1230,3 +1387,15 @@ export const useAppStore = create<AppState>((set, get) => ({
   revealFolder: (folderId: string) => set({ revealedFolderId: folderId }),
   clearRevealedFolder: () => set({ revealedFolderId: null }),
 }));
+
+// Persist open system tabs (and whether one is focused) whenever they change,
+// including when focus moves to an endpoint/workflow tab.
+useAppStore.subscribe((state, prev) => {
+  if (
+    state.openSystemTabs !== prev.openSystemTabs ||
+    state.activeSystemTabId !== prev.activeSystemTabId ||
+    (state.activeWorkbenchTabKind === 'system') !== (prev.activeWorkbenchTabKind === 'system')
+  ) {
+    persistSystemTabs(state);
+  }
+});

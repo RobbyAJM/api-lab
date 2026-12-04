@@ -12,8 +12,7 @@ export const ProfileDropdown: React.FC = () => {
   const user = useAppStore((s) => s.user);
   const logout = useAppStore((s) => s.logout);
   const openAuthModal = useAppStore((s) => s.openAuthModal);
-  const setAppSettingsOpen = useAppStore((s) => s.setAppSettingsOpen);
-  const setAppSettingsTab = useAppStore((s) => s.setAppSettingsTab);
+  const openSystemTab = useAppStore((s) => s.openSystemTab);
 
   const token = useAppStore((s) => s.token);
 
@@ -74,8 +73,7 @@ export const ProfileDropdown: React.FC = () => {
             type="button"
             onClick={() => {
               setOpen(false);
-              setAppSettingsTab('profile');
-              setAppSettingsOpen(true);
+              openSystemTab('settings', { section: 'profile' });
             }}
             className="w-full px-3.5 py-2 flex items-center gap-2.5 text-xs text-zinc-300 hover:bg-zinc-800/80 hover:text-zinc-100 transition"
           >

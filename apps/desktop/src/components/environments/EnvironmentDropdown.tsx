@@ -48,7 +48,7 @@ export function EnvironmentDropdown({
     activeWorkspaceId,
     activeEnvironmentId: storeEnvId,
     setActiveEnvironmentId: setStoreEnvId,
-    setEnvModalOpen,
+    openSystemTab,
   } = useAppStore();
 
   const activeEnvironmentId = propValue !== undefined ? propValue : storeEnvId;
@@ -209,7 +209,7 @@ export function EnvironmentDropdown({
               type="button"
               onClick={() => {
                 setIsOpen(false);
-                setEnvModalOpen(true);
+                openSystemTab('environments', { environmentId: activeEnvironmentId ?? null });
               }}
               className="w-full flex items-center justify-between px-2 py-1.5 rounded text-xs text-zinc-400 hover:text-zinc-200 hover:bg-zinc-900/80 transition cursor-pointer"
             >

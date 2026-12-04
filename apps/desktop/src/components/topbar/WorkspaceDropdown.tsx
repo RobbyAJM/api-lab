@@ -29,7 +29,7 @@ export const WorkspaceDropdown: React.FC = () => {
   const workspaces = useAppStore((s) => s.workspaces);
   const activeWorkspaceId = useAppStore((s) => s.activeWorkspaceId);
   const setActiveWorkspaceId = useAppStore((s) => s.setActiveWorkspaceId);
-  const setWorkspaceModalOpen = useAppStore((s) => s.setWorkspaceModalOpen);
+  const openSystemTab = useAppStore((s) => s.openSystemTab);
   const token = useAppStore((s) => s.token);
   const user = useAppStore((s) => s.user);
 
@@ -155,7 +155,7 @@ export const WorkspaceDropdown: React.FC = () => {
             type="button"
             onClick={() => {
               handleClose();
-              setWorkspaceModalOpen(true);
+              openSystemTab('workspaces', { workspacesIntent: 'create' });
             }}
             className="px-2.5 py-1 bg-zinc-800 hover:bg-zinc-700 text-zinc-200 rounded text-xs font-medium transition flex items-center gap-1 flex-shrink-0"
             title="Create Workspace"
@@ -221,7 +221,7 @@ export const WorkspaceDropdown: React.FC = () => {
             type="button"
             onClick={() => {
               handleClose();
-              setWorkspaceModalOpen(true);
+              openSystemTab('workspaces');
             }}
             className="w-full px-2.5 py-1.5 flex items-center gap-2 text-xs text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/50 rounded transition"
           >

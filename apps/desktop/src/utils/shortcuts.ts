@@ -74,21 +74,21 @@ export const SHORTCUTS: ShortcutDefinition[] = [
     id: 'open_environment',
     keyLabel: 'Ctrl + E',
     macKeyLabel: '⌘ + E',
-    description: 'Open environment variables modal',
+    description: 'Open Environments & Variables tab',
     category: 'General',
   },
   {
     id: 'open_settings',
     keyLabel: 'Ctrl + ,',
     macKeyLabel: '⌘ + ,',
-    description: 'Open App Settings dialog',
+    description: 'Open App Settings tab',
     category: 'General',
   },
   {
     id: 'close_tab',
     keyLabel: 'Ctrl + W',
     macKeyLabel: '⌘ + W',
-    description: 'Close active endpoint tab',
+    description: 'Close active tab',
     category: 'Navigation',
   },
   {
@@ -158,6 +158,51 @@ export const SHORTCUTS: ShortcutDefinition[] = [
 
 export function getAllShortcuts(): ShortcutDefinition[] {
   return SHORTCUTS;
+}
+
+export interface ShortcutGroup {
+  category: string;
+  items: ShortcutDefinition[];
+}
+
+const SHORTCUT_CATEGORY_ORDER = ['Request', 'Navigation', 'General'];
+
+/**
+ * Groups shortcuts by category for display, filtered by a free-text query that
+ * matches description and Windows/macOS key labels (all keywords must match).
+ * Categories come from the data so new ones are never silently dropped; known
+ * categories keep a fixed order and unknown ones follow alphabetically.
+ */
+export function groupShortcuts(shortcuts: ShortcutDefinition[], query = ''): ShortcutGroup[] {
+  const q = query.trim().toLowerCase();
+  const keywords = q.split(/\s+/).filter(Boolean);
+  const compactQuery = q.replace(/\s+/g, '');
+  const compact = (v: string) => v.toLowerCase().replace(/\s+/g, '');
+  const matches = keywords.length
+    ? shortcuts.filter((s) => {
+        // Key combos ("ctrl+k", "Ctrl + K") match against the labels as a whole.
+        if (compact(s.keyLabel).includes(compactQuery) || compact(s.macKeyLabel).includes(compactQuery)) {
+          return true;
+        }
+        const text = `${s.description} ${s.category}`.toLowerCase();
+        return keywords.every((kw) => text.includes(kw));
+      })
+    : shortcuts;
+
+  const byCategory = new Map<string, ShortcutDefinition[]>();
+  for (const s of matches) {
+    const list = byCategory.get(s.category);
+    if (list) list.push(s);
+    else byCategory.set(s.category, [s]);
+  }
+
+  const rank = (c: string) => {
+    const i = SHORTCUT_CATEGORY_ORDER.indexOf(c);
+    return i === -1 ? SHORTCUT_CATEGORY_ORDER.length : i;
+  };
+  return [...byCategory.keys()]
+    .sort((a, b) => rank(a) - rank(b) || a.localeCompare(b))
+    .map((category) => ({ category, items: byCategory.get(category)! }));
 }
 
 export interface KeyboardEventLike {
@@ -463,7 +508,7 @@ export const COMMAND_PALETTE_ACTIONS: PaletteCommandAction[] = [
     id: 'cmd_open_settings',
     actionId: 'open_settings',
     title: 'Settings',
-    description: 'Open desktop app settings dialog',
+    description: 'Open desktop app settings tab',
     category: 'Settings',
     keyLabel: 'Ctrl + ,',
   },

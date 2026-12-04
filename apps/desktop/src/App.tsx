@@ -15,26 +15,29 @@ import { FixSessionView } from './components/request/FixSessionView';
 import { WorkflowEditorView } from './components/workflow/WorkflowEditorView';
 import { ResponseViewer } from './components/response/ResponseViewer';
 import { AuthModal } from './components/auth/AuthModal';
-import { EnvironmentModal } from './components/environments/EnvironmentModal';
 import { EditVariableModal } from './components/common/EditVariableModal';
 import { ReflectionFolderSettingsModal } from './components/collections/ReflectionFolderSettingsModal';
 import { SwaggerFolderSettingsModal } from './components/collections/SwaggerFolderSettingsModal';
 import { FolderSettingsModal } from './components/collections/FolderSettingsModal';
 import { CollectionSettingsModal } from './components/collections/CollectionSettingsModal';
 import { MembersModal } from './components/members/MembersModal';
-import { WorkspaceSettingsModal } from './components/workspaces/WorkspaceSettingsModal';
 import { CommandPaletteModal } from './components/common/CommandPaletteModal';
 import { EndpointSearchModal } from './components/common/EndpointSearchModal';
 import { ShortcutsHelpModal } from './components/common/ShortcutsHelpModal';
 import { ThemePickerModal } from './components/common/ThemePickerModal';
-import { AppSettingsModal } from './components/settings/AppSettingsModal';
+import { SystemTabView } from './components/common/SystemTabView';
 import { TopBar } from './components/topbar/TopBar';
 import { BackendUnavailableModal } from './components/common/BackendUnavailableModal';
 import { EmptyWorkspaceView } from './components/common/EmptyWorkspaceView';
 import { ContextMenuHost } from './components/common/ContextMenu';
 import { matchesShortcut, getTabNumberFromEvent } from './utils/shortcuts';
 import { applyZoom, calculateNextZoom, parseStoredZoom, ZOOM_STORAGE_KEY } from './utils/zoom';
-import { getAdjacentEndpoint } from './utils/tabManager';
+import {
+  buildWorkbenchTabOrder,
+  findActiveWorkbenchIndex,
+  getAdjacentWorkbenchTab,
+  type WorkbenchTabRef,
+} from './utils/systemTabs';
 import { BACKEND_STATUS_EVENT } from './api/client';
 import { testServerConnection, getServerUrl } from './utils/serverConfig';
 import type { UserSummary, WorkspaceSummary } from '@api-lab/api-types';
@@ -63,12 +66,13 @@ export const App: React.FC = () => {
     activeWorkbenchTabKind,
     closeWorkflow,
     openAuthModal,
-    envModalOpen,
-    setEnvModalOpen,
     membersModalOpen,
     setMembersModalOpen,
-    workspaceModalOpen,
-    setWorkspaceModalOpen,
+    openSystemTabs,
+    activeSystemTabId,
+    openSystemTab,
+    closeSystemTab,
+    toggleSystemTab,
     workspaceDropdownOpen,
     setWorkspaceDropdownOpen,
     endpointSearchOpen,
@@ -79,8 +83,6 @@ export const App: React.FC = () => {
     setShortcutsHelpOpen,
     themeModalOpen,
     setThemeModalOpen,
-    appSettingsOpen,
-    setAppSettingsOpen,
     backendUnavailable,
     setBackendUnavailable,
   } = useAppStore(
@@ -102,12 +104,13 @@ export const App: React.FC = () => {
       activeWorkbenchTabKind: s.activeWorkbenchTabKind,
       closeWorkflow: s.closeWorkflow,
       openAuthModal: s.openAuthModal,
-      envModalOpen: s.envModalOpen,
-      setEnvModalOpen: s.setEnvModalOpen,
       membersModalOpen: s.membersModalOpen,
       setMembersModalOpen: s.setMembersModalOpen,
-      workspaceModalOpen: s.workspaceModalOpen,
-      setWorkspaceModalOpen: s.setWorkspaceModalOpen,
+      openSystemTabs: s.openSystemTabs,
+      activeSystemTabId: s.activeSystemTabId,
+      openSystemTab: s.openSystemTab,
+      closeSystemTab: s.closeSystemTab,
+      toggleSystemTab: s.toggleSystemTab,
       workspaceDropdownOpen: s.workspaceDropdownOpen,
       setWorkspaceDropdownOpen: s.setWorkspaceDropdownOpen,
       endpointSearchOpen: s.endpointSearchOpen,
@@ -118,8 +121,6 @@ export const App: React.FC = () => {
       setShortcutsHelpOpen: s.setShortcutsHelpOpen,
       themeModalOpen: s.themeModalOpen,
       setThemeModalOpen: s.setThemeModalOpen,
-      appSettingsOpen: s.appSettingsOpen,
-      setAppSettingsOpen: s.setAppSettingsOpen,
       backendUnavailable: s.backendUnavailable,
       setBackendUnavailable: s.setBackendUnavailable,
     }))
@@ -238,6 +239,23 @@ export const App: React.FC = () => {
 
   // Global Keyboard Shortcuts
   useEffect(() => {
+    const tabOrder = buildWorkbenchTabOrder(
+      openEndpoints.map((ep) => ep.id),
+      openWorkflows.map((wf) => wf.id),
+      openSystemTabs
+    );
+    const activateTab = (ref: WorkbenchTabRef) => {
+      if (ref.kind === 'system') {
+        openSystemTab(ref.id);
+      } else if (ref.kind === 'workflow') {
+        const wf = openWorkflows.find((w) => w.id === ref.id);
+        if (wf) openWorkflow(wf);
+      } else {
+        const ep = openEndpoints.find((x) => x.id === ref.id);
+        if (ep) openEndpoint(ep);
+      }
+    };
+
     const handleGlobalKeyDown = (e: KeyboardEvent) => {
       // Zoom Controls (Ctrl/Cmd + +, Ctrl/Cmd + -, Ctrl/Cmd + 0)
       if (matchesShortcut(e, 'zoom_in')) {
@@ -307,20 +325,22 @@ export const App: React.FC = () => {
           setShortcutsHelpOpen(!shortcutsHelpOpen);
         }
       }
-      // 3. Open / Toggle Environments (Ctrl + E)
+      // 3. Open / Toggle Environments tab (Ctrl + E)
       else if (matchesShortcut(e, 'open_environment')) {
         e.preventDefault();
-        setEnvModalOpen(!envModalOpen);
+        toggleSystemTab('environments');
       }
-      // Open / Toggle App Settings (Ctrl + ,)
+      // Open / Toggle App Settings tab (Ctrl + ,)
       else if (matchesShortcut(e, 'open_settings')) {
         e.preventDefault();
-        setAppSettingsOpen(!appSettingsOpen);
+        toggleSystemTab('settings');
       }
       // 4. Close Active Tab (Ctrl + W) - force close even if unsaved
       else if (matchesShortcut(e, 'close_tab')) {
         e.preventDefault();
-        if (activeWorkbenchTabKind === 'workflow' && activeWorkflowId) {
+        if (activeWorkbenchTabKind === 'system' && activeSystemTabId) {
+          closeSystemTab(activeSystemTabId);
+        } else if (activeWorkbenchTabKind === 'workflow' && activeWorkflowId) {
           closeWorkflow(activeWorkflowId);
         } else if (activeEndpointId) {
           closeEndpoint(activeEndpointId);
@@ -338,18 +358,12 @@ export const App: React.FC = () => {
         e.preventDefault();
         closeAllEndpoints();
       }
-      // 7. Tab Navigation: Ctrl + 1..9 (switch tab by number across endpoints + workflows)
+      // 7. Tab Navigation: Ctrl + 1..9 (switch tab by number across endpoints, workflows, system tabs)
       else if (!e.shiftKey && !e.altKey && (e.ctrlKey || e.metaKey) && getTabNumberFromEvent(e) !== null) {
         const tabIdx = getTabNumberFromEvent(e)!;
-        if (tabIdx < openEndpoints.length) {
+        if (tabIdx < tabOrder.length) {
           e.preventDefault();
-          openEndpoint(openEndpoints[tabIdx]);
-        } else {
-          const wfIdx = tabIdx - openEndpoints.length;
-          if (wfIdx >= 0 && wfIdx < openWorkflows.length) {
-            e.preventDefault();
-            openWorkflow(openWorkflows[wfIdx]);
-          }
+          activateTab(tabOrder[tabIdx]);
         }
       }
       // 8. Tab Navigation: Previous tab (Ctrl + [) / Next tab (Ctrl + ])
@@ -364,9 +378,14 @@ export const App: React.FC = () => {
         if (!e.defaultPrevented && !isEditor) {
           e.preventDefault();
           const dir = matchesShortcut(e, 'prev_tab') ? 'prev' : 'next';
-          const targetEp = getAdjacentEndpoint(openEndpoints, activeEndpointId, dir);
-          if (targetEp) {
-            openEndpoint(targetEp);
+          const activeIdx = findActiveWorkbenchIndex(tabOrder, activeWorkbenchTabKind, {
+            endpoint: activeEndpointId,
+            workflow: activeWorkflowId,
+            system: activeSystemTabId,
+          });
+          const target = getAdjacentWorkbenchTab(tabOrder, activeIdx, dir);
+          if (target) {
+            activateTab(target);
           }
         }
       }
@@ -378,24 +397,15 @@ export const App: React.FC = () => {
         } else if (commandPaletteOpen) {
           e.preventDefault();
           setCommandPaletteOpen(false);
-        } else if (appSettingsOpen) {
-          e.preventDefault();
-          setAppSettingsOpen(false);
         } else if (shortcutsHelpOpen) {
           e.preventDefault();
           setShortcutsHelpOpen(false);
         } else if (themeModalOpen) {
           e.preventDefault();
           setThemeModalOpen(false);
-        } else if (envModalOpen) {
-          e.preventDefault();
-          setEnvModalOpen(false);
         } else if (membersModalOpen) {
           e.preventDefault();
           setMembersModalOpen(false);
-        } else if (workspaceModalOpen) {
-          e.preventDefault();
-          setWorkspaceModalOpen(false);
         }
       }
     };
@@ -405,12 +415,14 @@ export const App: React.FC = () => {
   }, [
     endpointSearchOpen,
     commandPaletteOpen,
-    appSettingsOpen,
     shortcutsHelpOpen,
     themeModalOpen,
-    envModalOpen,
     membersModalOpen,
-    workspaceModalOpen,
+    openSystemTabs,
+    activeSystemTabId,
+    openSystemTab,
+    closeSystemTab,
+    toggleSystemTab,
     openEndpoints,
     openEndpoint,
     activeEndpointId,
@@ -421,12 +433,9 @@ export const App: React.FC = () => {
     closeWorkflow,
     setEndpointSearchOpen,
     setCommandPaletteOpen,
-    setAppSettingsOpen,
     setShortcutsHelpOpen,
     setThemeModalOpen,
-    setEnvModalOpen,
     setMembersModalOpen,
-    setWorkspaceModalOpen,
     closeEndpoint,
     closeOtherEndpoints,
     closeAllEndpoints,
@@ -438,19 +447,16 @@ export const App: React.FC = () => {
       {/* Modals */}
       <BackendUnavailableModal />
       <AuthModal />
-      <EnvironmentModal />
       <EditVariableModal />
       <ReflectionFolderSettingsModal />
       <SwaggerFolderSettingsModal />
       <FolderSettingsModal />
       <CollectionSettingsModal />
       <MembersModal />
-      <WorkspaceSettingsModal />
       <EndpointSearchModal />
       <CommandPaletteModal />
       <ShortcutsHelpModal />
       <ThemePickerModal />
-      <AppSettingsModal />
       <ContextMenuHost />
 
       {/* Top Bar spanning full width */}
@@ -467,7 +473,9 @@ export const App: React.FC = () => {
         <main className="flex-1 flex flex-col min-w-0 bg-zinc-950 overflow-hidden">
           <EndpointTabBar />
 
-          {activeWorkbenchTabKind === 'workflow' && activeWorkflow ? (
+          {activeWorkbenchTabKind === 'system' && activeSystemTabId ? (
+            <SystemTabView id={activeSystemTabId} />
+          ) : activeWorkbenchTabKind === 'workflow' && activeWorkflow ? (
             <WorkflowEditorView key={activeWorkflow.id} workflow={activeWorkflow} />
           ) : activeEndpoint ? (
             activeEndpoint.protocol === 'fix' ? (

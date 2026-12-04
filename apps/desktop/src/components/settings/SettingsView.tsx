@@ -8,6 +8,7 @@ import {
   Download,
   Check,
   RefreshCw,
+  type LucideIcon,
 } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
 import { useUpdateStore } from '../../store/useUpdateStore';
@@ -22,15 +23,62 @@ import { DiceBearPlayground } from './DiceBearPlayground';
 import { UpdateSettingsTab } from './UpdateSettingsTab';
 import { THEMES } from '../../utils/theme';
 import { getServerUrl, setServerUrl, testServerConnection } from '../../utils/serverConfig';
-import { getAllShortcuts } from '../../utils/shortcuts';
+import { ShortcutsList } from '../common/ShortcutsList';
+import type { AppSettingsTab } from '../../store/useAppStore';
 import { formatVersionLabel } from '../../utils/appVersion';
 import { useClientVersion, useServerVersion } from '../../hooks/useAppVersion';
 import type { UserSummary } from '@api-lab/api-types';
 
-export const AppSettingsModal: React.FC = () => {
+const SECTIONS: Array<{
+  id: AppSettingsTab;
+  label: string;
+  title: string;
+  description: string;
+  icon: LucideIcon;
+}> = [
+  {
+    id: 'profile',
+    label: 'Profile & Avatar',
+    title: 'Profile & Avatar',
+    description: 'Your display name and generated avatar, visible to workspace members.',
+    icon: UserIcon,
+  },
+  {
+    id: 'appearance',
+    label: 'Appearance',
+    title: 'Appearance & Themes',
+    description: 'Color theme for the desktop interface. Applies instantly.',
+    icon: Palette,
+  },
+  {
+    id: 'general',
+    label: 'Connection',
+    title: 'Server Connection',
+    description: 'Backend server used for sync, collaboration and API calls.',
+    icon: Server,
+  },
+  {
+    id: 'shortcuts',
+    label: 'Shortcuts',
+    title: 'Keyboard Shortcuts',
+    description: 'Every shortcut available in the workbench.',
+    icon: Keyboard,
+  },
+  {
+    id: 'update',
+    label: 'Update',
+    title: 'Software Update',
+    description: 'Check for and install new desktop releases.',
+    icon: Download,
+  },
+];
+
+/**
+ * App Settings as a full-height workbench tab: flush section nav on the left,
+ * section header + content on the right. The selected section is remembered.
+ */
+export const SettingsView: React.FC = () => {
   const {
-    appSettingsOpen,
-    setAppSettingsOpen,
     appSettingsTab,
     setAppSettingsTab,
     user,
@@ -63,11 +111,8 @@ export const AppSettingsModal: React.FC = () => {
 
   const clientVersion = useClientVersion();
   const { data: serverVersionInfo, isFetching: isFetchingServerVersion } = useServerVersion(
-    appSettingsOpen ? getServerUrl() : undefined
+    getServerUrl()
   );
-
-  // Shortcuts Tab State
-  const [shortcutSearch, setShortcutSearch] = useState('');
 
   const hasAvailableUpdate = useUpdateStore(
     (s) =>
@@ -78,7 +123,7 @@ export const AppSettingsModal: React.FC = () => {
   );
 
   useEffect(() => {
-    if (appSettingsOpen && user) {
+    if (user) {
       setName(user.name || '');
       const parsed = parseAvatar(user.avatar);
       setStyle(parsed.style);
@@ -91,9 +136,7 @@ export const AppSettingsModal: React.FC = () => {
       setConnStatus(null);
       setTestedServerVersion(null);
     }
-  }, [appSettingsOpen, user]);
-
-  if (!appSettingsOpen) return null;
+  }, [user]);
 
   const currentWorkspace = workspaces.find((w) => w.id === activeWorkspaceId);
   const previewAvatar = formatAvatar(style, seed, avatarOptions);
@@ -156,126 +199,64 @@ export const AppSettingsModal: React.FC = () => {
     }
   };
 
-  const allShortcuts = getAllShortcuts();
-  const isMac = typeof navigator !== 'undefined' && /Mac/i.test(navigator.userAgent || '');
-  const filteredShortcuts = allShortcuts.filter(
-    (s) =>
-      s.description.toLowerCase().includes(shortcutSearch.toLowerCase()) ||
-      s.keyLabel.toLowerCase().includes(shortcutSearch.toLowerCase()) ||
-      s.macKeyLabel.toLowerCase().includes(shortcutSearch.toLowerCase())
-  );
+  const section = SECTIONS.find((x) => x.id === appSettingsTab) ?? SECTIONS[0];
+  // Forms read best at a bounded width; grids and lists use more of the tab.
+  const contentWidth =
+    appSettingsTab === 'general'
+      ? 'max-w-xl'
+      : appSettingsTab === 'shortcuts' || appSettingsTab === 'update'
+      ? 'max-w-3xl'
+      : 'max-w-6xl';
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm select-none overlay-backdrop-enter"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) setAppSettingsOpen(false);
-      }}
-    >
-      <div className="flex h-[650px] w-[960px] max-w-[96vw] max-h-[92vh] rounded-lg border border-zinc-800 bg-zinc-950 shadow-2xl overflow-hidden overlay-modal-enter">
-        {/* Left Sidebar Tabs */}
-        <div className="w-48 bg-zinc-900/60 border-r border-zinc-800/80 flex flex-col p-2 space-y-1 flex-shrink-0">
-          <div className="px-3 py-2 text-xs font-semibold text-zinc-400 uppercase tracking-wider">
-            Settings
-          </div>
-
-          <button
-            type="button"
-            onClick={() => setAppSettingsTab('profile')}
-            className={`w-full flex items-center gap-2.5 px-3 py-2 rounded text-xs font-medium transition ${
-              appSettingsTab === 'profile'
-                ? 'bg-zinc-800 text-zinc-100'
-                : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-900'
-            }`}
-          >
-            <UserIcon size={14} />
-            <span>Profile & Avatar</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setAppSettingsTab('appearance')}
-            className={`w-full flex items-center gap-2.5 px-3 py-2 rounded text-xs font-medium transition ${
-              appSettingsTab === 'appearance'
-                ? 'bg-zinc-800 text-zinc-100'
-                : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-900'
-            }`}
-          >
-            <Palette size={14} />
-            <span>Appearance</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setAppSettingsTab('general')}
-            className={`w-full flex items-center gap-2.5 px-3 py-2 rounded text-xs font-medium transition ${
-              appSettingsTab === 'general'
-                ? 'bg-zinc-800 text-zinc-100'
-                : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-900'
-            }`}
-          >
-            <Server size={14} />
-            <span>Connection</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setAppSettingsTab('shortcuts')}
-            className={`w-full flex items-center gap-2.5 px-3 py-2 rounded text-xs font-medium transition ${
-              appSettingsTab === 'shortcuts'
-                ? 'bg-zinc-800 text-zinc-100'
-                : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-900'
-            }`}
-          >
-            <Keyboard size={14} />
-            <span>Shortcuts</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setAppSettingsTab('update')}
-            className={`w-full flex items-center justify-between gap-2.5 px-3 py-2 rounded text-xs font-medium transition ${
-              appSettingsTab === 'update'
-                ? 'bg-zinc-800 text-zinc-100'
-                : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-900'
-            }`}
-          >
-            <span className="flex items-center gap-2.5">
-              <Download size={14} />
-              <span>Update</span>
-            </span>
-            {hasAvailableUpdate && (
-              <span
-                className="w-1.5 h-1.5 rounded-full bg-primary flex-shrink-0"
-                title="Update available"
-              />
-            )}
-          </button>
+    <div className="flex-1 flex min-h-0 bg-zinc-950 text-zinc-100 select-none">
+      {/* Section nav */}
+      <nav
+        aria-label="Settings sections"
+        className="w-56 flex-shrink-0 border-r border-zinc-800/80 flex flex-col min-h-0"
+      >
+        <div className="h-10 flex items-center px-3 border-b border-zinc-800/80 text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+          Settings
         </div>
+        <div className="flex-1 overflow-y-auto py-1">
+          {SECTIONS.map((item) => {
+            const Icon = item.icon;
+            const selected = item.id === appSettingsTab;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setAppSettingsTab(item.id)}
+                aria-current={selected ? 'page' : undefined}
+                className={`w-full h-8 flex items-center gap-2.5 px-3 text-xs text-left transition ${
+                  selected
+                    ? 'bg-zinc-900 text-zinc-100 font-medium'
+                    : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-900/50'
+                }`}
+              >
+                <Icon size={13} />
+                <span className="flex-1 truncate">{item.label}</span>
+                {item.id === 'update' && hasAvailableUpdate && (
+                  <span className="w-1.5 h-1.5 rounded-full bg-primary flex-shrink-0" title="Update available" />
+                )}
+              </button>
+            );
+          })}
+        </div>
+        <div className="px-3 py-2 border-t border-zinc-800/80 text-[10px] font-mono text-zinc-500 tabular-nums">
+          Client {formatVersionLabel(clientVersion)}
+        </div>
+      </nav>
 
-        {/* Right Main Content */}
-        <div className="flex-1 flex flex-col min-w-0 bg-zinc-950 overflow-hidden">
-          {/* Header */}
-          <div className="flex items-center justify-between px-6 py-4 border-b border-zinc-800/80 flex-shrink-0">
-            <h2 className="text-sm font-semibold text-zinc-100">
-              {appSettingsTab === 'profile' && 'User Profile & DiceBear Playground'}
-              {appSettingsTab === 'appearance' && 'Appearance & Themes'}
-              {appSettingsTab === 'general' && 'Server Connection'}
-              {appSettingsTab === 'shortcuts' && 'Keyboard Shortcuts'}
-              {appSettingsTab === 'update' && 'Software Update'}
-            </h2>
-            <button
-              type="button"
-              onClick={() => setAppSettingsOpen(false)}
-              className="p-1 text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800 rounded transition"
-              title="Close (Esc)"
-            >
-              <X size={16} />
-            </button>
-          </div>
+      {/* Section content */}
+      <div className="flex-1 flex flex-col min-w-0 min-h-0">
+        <header className="h-10 flex items-center gap-3 px-6 border-b border-zinc-800/80 flex-shrink-0">
+          <h2 className="text-sm font-semibold text-zinc-100">{section.title}</h2>
+          <p className="text-xs text-zinc-500 truncate">{section.description}</p>
+        </header>
 
-          {/* Tab Panel */}
-          <div className="flex-1 overflow-y-auto p-6 min-h-0">
+        <div className="flex-1 overflow-y-auto min-h-0 select-text">
+          <div className={`${contentWidth} px-6 py-5`}>
             {appSettingsTab === 'profile' && (
               <form onSubmit={handleSaveProfile} className="space-y-4">
                 {/* Top Profile Summary Bar */}
@@ -336,17 +317,13 @@ export const AppSettingsModal: React.FC = () => {
             {/* Appearance & Themes Tab with verified swatch palette */}
             {appSettingsTab === 'appearance' && (
               <div className="space-y-4">
-                <p className="text-xs text-zinc-400">
-                  Select a color theme for the API Lab desktop interface.
-                </p>
-
-                <div className="space-y-3.5 max-h-[420px] overflow-y-auto pr-1">
+                <div className="space-y-3.5">
                   {/* Dark Themes */}
                   <div>
                     <div className="px-1 pb-1 text-[10px] font-mono tracking-wider uppercase text-zinc-500 font-semibold border-b border-zinc-800/60 mb-2">
                       Dark Themes
                     </div>
-                    <div className="grid grid-cols-2 gap-2">
+                    <div className="grid grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4 gap-2">
                       {THEMES.filter((t) => !t.isLight).map((theme) => {
                         const isSelected = theme.id === activeThemeId;
                         return (
@@ -395,7 +372,7 @@ export const AppSettingsModal: React.FC = () => {
                     <div className="px-1 pb-1 text-[10px] font-mono tracking-wider uppercase text-zinc-500 font-semibold border-b border-zinc-800/60 mb-2">
                       Light Themes
                     </div>
-                    <div className="grid grid-cols-2 gap-2">
+                    <div className="grid grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4 gap-2">
                       {THEMES.filter((t) => t.isLight).map((theme) => {
                         const isSelected = theme.id === activeThemeId;
                         return (
@@ -443,11 +420,7 @@ export const AppSettingsModal: React.FC = () => {
             )}
 
             {appSettingsTab === 'general' && (
-              <div className="space-y-4 max-w-md">
-                <p className="text-xs text-zinc-400">
-                  Configure the backend server URL used for synchronization and API calls.
-                </p>
-
+              <div className="space-y-4">
                 <div>
                   <label className="block text-xs font-medium text-zinc-300 mb-1">API Server URL</label>
                   <input
@@ -525,28 +498,7 @@ export const AppSettingsModal: React.FC = () => {
               </div>
             )}
 
-            {appSettingsTab === 'shortcuts' && (
-              <div className="space-y-3">
-                <input
-                  type="text"
-                  value={shortcutSearch}
-                  onChange={(e) => setShortcutSearch(e.target.value)}
-                  placeholder="Filter shortcuts..."
-                  className="w-full bg-zinc-900 border border-zinc-800 rounded px-2.5 py-1.5 text-xs text-zinc-200 focus:outline-none focus:border-blue-500"
-                />
-
-                <div className="max-h-[360px] overflow-y-auto divide-y divide-zinc-800/50">
-                  {filteredShortcuts.map((sc) => (
-                    <div key={sc.id} className="py-2 px-1 flex items-center justify-between gap-4">
-                      <span className="text-xs text-zinc-300">{sc.description}</span>
-                      <kbd className="px-2 py-0.5 rounded bg-zinc-800 text-[11px] font-mono text-zinc-300 border border-zinc-700/60 shadow-xs">
-                        {isMac ? sc.macKeyLabel : sc.keyLabel}
-                      </kbd>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
+            {appSettingsTab === 'shortcuts' && <ShortcutsList filterable />}
 
             {appSettingsTab === 'update' && <UpdateSettingsTab />}
           </div>

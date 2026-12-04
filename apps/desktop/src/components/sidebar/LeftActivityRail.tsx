@@ -11,25 +11,19 @@ export const LeftActivityRail: React.FC = () => {
     sidebarTab,
     sidebarCollapsed,
     selectRailTab,
-    envModalOpen,
-    setEnvModalOpen,
     shortcutsHelpOpen,
     setShortcutsHelpOpen,
-    appSettingsOpen,
-    setAppSettingsOpen,
-    setAppSettingsTab,
+    activeSystemTab,
+    toggleSystemTab,
   } = useAppStore(
     useShallow((s) => ({
       sidebarTab: s.sidebarTab,
       sidebarCollapsed: s.sidebarCollapsed,
       selectRailTab: s.selectRailTab,
-      envModalOpen: s.envModalOpen,
-      setEnvModalOpen: s.setEnvModalOpen,
       shortcutsHelpOpen: s.shortcutsHelpOpen,
       setShortcutsHelpOpen: s.setShortcutsHelpOpen,
-      appSettingsOpen: s.appSettingsOpen,
-      setAppSettingsOpen: s.setAppSettingsOpen,
-      setAppSettingsTab: s.setAppSettingsTab,
+      activeSystemTab: s.activeWorkbenchTabKind === 'system' ? s.activeSystemTabId : null,
+      toggleSystemTab: s.toggleSystemTab,
     }))
   );
 
@@ -38,6 +32,8 @@ export const LeftActivityRail: React.FC = () => {
   );
 
   const isMac = isMacOS();
+  const envTabActive = activeSystemTab === 'environments';
+  const settingsTabActive = activeSystemTab === 'settings';
   const isCollectionsActive = sidebarTab === 'collections' && !sidebarCollapsed;
   const isWorkflowsActive = sidebarTab === 'workflows' && !sidebarCollapsed;
 
@@ -98,12 +94,12 @@ export const LeftActivityRail: React.FC = () => {
 
         <button
           type="button"
-          onClick={() => setEnvModalOpen(!envModalOpen)}
+          onClick={() => toggleSystemTab('environments')}
           aria-label="Environments"
-          aria-pressed={envModalOpen}
+          aria-pressed={envTabActive}
           title="Environments (Ctrl+E)"
           className={`relative w-9 h-9 rounded-[5px] flex items-center justify-center transition-colors ${
-            envModalOpen
+            envTabActive
               ? 'bg-zinc-900 text-primary'
               : 'text-zinc-400 hover:text-zinc-100 hover:bg-zinc-900/60'
           }`}
@@ -131,15 +127,12 @@ export const LeftActivityRail: React.FC = () => {
 
         <button
           type="button"
-          onClick={() => {
-            setAppSettingsTab('profile');
-            setAppSettingsOpen(!appSettingsOpen);
-          }}
+          onClick={() => toggleSystemTab('settings')}
           aria-label="App Settings"
-          aria-pressed={appSettingsOpen}
+          aria-pressed={settingsTabActive}
           title="App Settings (Ctrl+,)"
           className={`w-9 h-9 rounded-[5px] flex items-center justify-center transition-colors ${
-            appSettingsOpen
+            settingsTabActive
               ? 'bg-zinc-900 text-primary'
               : 'text-zinc-500 hover:text-zinc-200 hover:bg-zinc-900/60'
           }`}
