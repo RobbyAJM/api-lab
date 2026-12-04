@@ -68,3 +68,21 @@ test('formatInvitationExpiration: handles null, undefined, and valid timestamps'
   assert.match(formatted, /^Expires /);
   assert.ok(formatted.includes('2026') || formatted.includes('11') || formatted.includes('15'));
 });
+
+test('buildCreateInvitationPayload: includes trimmed custom code, omits blank', async () => {
+  const { buildCreateInvitationPayload } = await import('./invitation.ts');
+  const withCode = buildCreateInvitationPayload({ role: 'developer', neverExpires: true, code: '  qa-team-01 ' });
+  assert.equal(withCode.code, 'qa-team-01');
+  assert.equal(withCode.never_expires, true);
+  const blank = buildCreateInvitationPayload({ role: 'developer', neverExpires: true, code: '   ' });
+  assert.equal('code' in blank, false);
+});
+
+test('getInvitationCodeState: never / active / expired', async () => {
+  const { getInvitationCodeState } = await import('./invitation.ts');
+  const now = Date.parse('2026-12-05T12:00:00Z');
+  assert.equal(getInvitationCodeState(null, now), 'never');
+  assert.equal(getInvitationCodeState('2026-12-06T00:00:00Z', now), 'active');
+  assert.equal(getInvitationCodeState('2026-12-05T11:59:59Z', now), 'expired');
+  assert.equal(getInvitationCodeState('garbage', now), 'expired');
+});

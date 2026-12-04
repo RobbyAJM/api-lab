@@ -106,6 +106,37 @@ pub struct JoinWorkspaceDto {
     pub token: String,
 }
 
+/// A member shown as an avatar in the Workspaces overview.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceMemberPreview {
+    pub user_id: Uuid,
+    pub name: String,
+    pub avatar: String,
+}
+
+/// Per-workspace stats for the Workspaces tab (`GET /workspaces/overview`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkspaceOverview {
+    pub id: Uuid,
+    pub name: String,
+    pub role: Role,
+    pub created_at: DateTime<Utc>,
+    /// When the requesting user joined this workspace.
+    pub joined_at: DateTime<Utc>,
+    pub member_count: i64,
+    /// First few members by join date (at most `WORKSPACE_MEMBER_PREVIEW_LIMIT`).
+    pub members: Vec<WorkspaceMemberPreview>,
+    pub collection_count: i64,
+    pub endpoint_count: i64,
+    pub workflow_count: i64,
+    pub environment_count: i64,
+    /// Latest edit to the workspace or anything in it.
+    pub last_activity_at: DateTime<Utc>,
+}
+
+/// How many member avatars the overview returns per workspace.
+pub const WORKSPACE_MEMBER_PREVIEW_LIMIT: i64 = 5;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MemberResponse {
     pub id: Uuid,
@@ -114,6 +145,9 @@ pub struct MemberResponse {
     pub name: String,
     pub role: Role,
     pub created_at: DateTime<Utc>,
+    /// DiceBear avatar spec (e.g. `bottts:seed`).
+    #[serde(default)]
+    pub avatar: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -128,9 +162,41 @@ pub struct CreateInvitationDto {
     #[serde(default, deserialize_with = "deserialize_double_option")]
     pub expires_at: Option<Option<DateTime<Utc>>>,
     pub never_expires: Option<bool>,
+    /// Optional admin-chosen invitation code; a random one is generated when absent/blank.
+    #[serde(default)]
+    pub code: Option<String>,
+}
+
+/// Shortest custom invitation code accepted (codes can be used to register, so keep them guessable-resistant).
+pub const INVITATION_CODE_MIN_LEN: usize = 8;
+/// Longest invitation code accepted (generated codes are 64 hex chars).
+pub const INVITATION_CODE_MAX_LEN: usize = 64;
+
+/// Validates an invitation code (generated or custom): trimmed, 8–64 chars of
+/// `A–Z a–z 0–9 - _`. Case-sensitive. Returns the trimmed code.
+pub fn normalize_invitation_code(raw: &str) -> Result<String, &'static str> {
+    let code = raw.trim();
+    if code.len() < INVITATION_CODE_MIN_LEN {
+        return Err("invitation code must be at least 8 characters");
+    }
+    if code.len() > INVITATION_CODE_MAX_LEN {
+        return Err("invitation code must be at most 64 characters");
+    }
+    if !code.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+        return Err("invitation code may only contain letters, numbers, '-' and '_'");
+    }
+    Ok(code.to_string())
 }
 
 impl CreateInvitationDto {
+    /// The custom code to use, if one was given (blank counts as none).
+    pub fn custom_code(&self) -> Result<Option<String>, &'static str> {
+        match self.code.as_deref().map(str::trim) {
+            None | Some("") => Ok(None),
+            Some(raw) => normalize_invitation_code(raw).map(Some),
+        }
+    }
+
     pub fn resolve_expiry(&self, now: DateTime<Utc>) -> Result<Option<DateTime<Utc>>, &'static str> {
         if self.never_expires.unwrap_or(false) || self.expires_at == Some(None) {
             return Ok(None);
@@ -162,6 +228,9 @@ pub struct InvitationResponse {
     pub expires_at: Option<DateTime<Utc>>,
     pub status: InvitationStatus,
     pub created_at: DateTime<Utc>,
+    /// Display name of the admin who created it (list endpoint only).
+    #[serde(default)]
+    pub inviter_name: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1420,5 +1489,30 @@ mod tests {
             false,
         );
         assert_eq!(normal_type, CollectionType::Normal);
+    }
+
+    #[test]
+    fn invitation_code_validation() {
+        assert_eq!(normalize_invitation_code("  team-2026_A  ").unwrap(), "team-2026_A");
+        assert!(normalize_invitation_code("short").is_err());
+        assert!(normalize_invitation_code("has space inside").is_err());
+        assert!(normalize_invitation_code("emoji🙂code").is_err());
+        assert!(normalize_invitation_code(&"a".repeat(65)).is_err());
+        assert!(normalize_invitation_code(&"f".repeat(64)).is_ok(), "generated hex codes stay valid");
+    }
+
+    #[test]
+    fn create_invitation_custom_code() {
+        let dto: CreateInvitationDto = serde_json::from_str(r#"{"role":"developer"}"#).unwrap();
+        assert_eq!(dto.custom_code().unwrap(), None);
+        let dto: CreateInvitationDto =
+            serde_json::from_str(r#"{"role":"developer","code":"   "}"#).unwrap();
+        assert_eq!(dto.custom_code().unwrap(), None);
+        let dto: CreateInvitationDto =
+            serde_json::from_str(r#"{"role":"developer","code":" nutrade-qa "}"#).unwrap();
+        assert_eq!(dto.custom_code().unwrap(), Some("nutrade-qa".into()));
+        let dto: CreateInvitationDto =
+            serde_json::from_str(r#"{"role":"developer","code":"bad code"}"#).unwrap();
+        assert!(dto.custom_code().is_err());
     }
 }

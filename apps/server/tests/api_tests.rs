@@ -1935,3 +1935,264 @@ async fn test_workflows_crud_same_workspace_and_blob_files() {
     assert_eq!(nested.folder_path, vec!["Manager", "Sessions"]);
     assert_eq!(nested.collection_type, rust_core::models::CollectionType::Swagger);
 }
+
+#[tokio::test]
+async fn test_workspace_overview_counts_members_and_activity() {
+    let app = setup_app().await;
+    let owner_email = format!("ov_owner_{}@example.com", Uuid::new_v4());
+    let member_email = format!("ov_member_{}@example.com", Uuid::new_v4());
+
+    // Owner registers (gets a personal workspace)
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/auth/register")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({ "email": owner_email, "name": "Overview Owner", "password": "Password123!" })
+                        .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let owner: AuthResponse = parse_body(res.into_body()).await;
+    let owner_token = owner.token;
+    let ws_id = owner.workspace.unwrap().id;
+
+    // Add a collection so counts and activity move
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/workspaces/{ws_id}/collections"))
+                .header(header::AUTHORIZATION, format!("Bearer {owner_token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(json!({ "name": "Overview API" }).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+
+    // Second member joins via invitation
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/workspaces/{ws_id}/invitations"))
+                .header(header::AUTHORIZATION, format!("Bearer {owner_token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(json!({ "role": "developer", "expires_in_days": 7 }).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let invite: InvitationResponse = parse_body(res.into_body()).await;
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/invitations/accept")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "email": member_email,
+                        "name": "Overview Member",
+                        "password": "Password123!",
+                        "invitation_token": invite.token.unwrap()
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+
+    // Overview as owner
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/v1/workspaces/overview")
+                .header(header::AUTHORIZATION, format!("Bearer {owner_token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let list: Vec<WorkspaceOverview> = parse_body(res.into_body()).await;
+    let ov = list.iter().find(|w| w.id == ws_id).expect("owner workspace in overview");
+
+    assert_eq!(ov.role, Role::Admin);
+    assert_eq!(ov.member_count, 2);
+    let names: Vec<&str> = ov.members.iter().map(|m| m.name.as_str()).collect();
+    assert_eq!(names, vec!["Overview Owner", "Overview Member"], "ordered by join date");
+    assert!(ov.members.iter().all(|m| !m.avatar.is_empty()));
+    assert_eq!(ov.collection_count, 1);
+    assert_eq!(ov.endpoint_count, 0);
+    assert!(ov.last_activity_at >= ov.created_at);
+
+    // Unauthenticated request is rejected
+    let res = app
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/v1/workspaces/overview")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+}
+
+async fn register_for_test(app: &axum::Router, prefix: &str, name: &str) -> AuthResponse {
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/auth/register")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "email": format!("{prefix}_{}@example.com", Uuid::new_v4()),
+                        "name": name,
+                        "password": "Password123!"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    parse_body(res.into_body()).await
+}
+
+async fn post_invite(app: &axum::Router, token: &str, ws_id: Uuid, body: Value) -> axum::response::Response {
+    app.clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/workspaces/{ws_id}/invitations"))
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap()
+}
+
+async fn list_invites(app: &axum::Router, token: &str, ws_id: Uuid) -> Vec<InvitationResponse> {
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(format!("/api/v1/workspaces/{ws_id}/invitations"))
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    parse_body(res.into_body()).await
+}
+
+#[tokio::test]
+async fn test_invitation_codes_are_viewable_custom_and_expired_stay_listed() {
+    let (app, pool) = setup_app_with_pool().await;
+    let owner = register_for_test(&app, "inv_owner", "Code Owner").await;
+    let ws_id = owner.workspace.unwrap().id;
+
+    // Generated code is returned and stays visible in the list afterwards
+    let res = post_invite(&app, &owner.token, ws_id, json!({ "role": "developer" })).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let generated: InvitationResponse = parse_body(res.into_body()).await;
+    let generated_code = generated.token.clone().unwrap();
+    assert_eq!(generated_code.len(), 64);
+
+    // Custom code (unique per run) is accepted and trimmed
+    let custom = format!("team-{}", &Uuid::new_v4().simple().to_string()[..10]);
+    let res = post_invite(
+        &app,
+        &owner.token,
+        ws_id,
+        json!({ "role": "admin", "code": format!("  {custom}  "), "never_expires": true }),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let custom_inv: InvitationResponse = parse_body(res.into_body()).await;
+    assert_eq!(custom_inv.token.as_deref(), Some(custom.as_str()));
+    assert_eq!(custom_inv.expires_at, None);
+
+    // Same custom code again is rejected
+    let res = post_invite(&app, &owner.token, ws_id, json!({ "role": "developer", "code": custom })).await;
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+
+    // Invalid custom code is rejected
+    let res = post_invite(&app, &owner.token, ws_id, json!({ "role": "developer", "code": "bad code" })).await;
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+
+    // Expire the generated one: it must still be listed, with its code, until revoked
+    sqlx::query!(
+        "UPDATE invitations SET expires_at = NOW() - INTERVAL '1 hour' WHERE id = $1",
+        generated.id
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let listed = list_invites(&app, &owner.token, ws_id).await;
+    let exp = listed.iter().find(|i| i.id == generated.id).expect("expired code still listed");
+    assert_eq!(exp.token.as_deref(), Some(generated_code.as_str()));
+    assert!(exp.expires_at.unwrap() < chrono::Utc::now());
+    assert_eq!(exp.inviter_name.as_deref(), Some("Code Owner"));
+    assert!(listed.iter().any(|i| i.id == custom_inv.id));
+
+    // A second user joins with the custom code
+    let joiner = register_for_test(&app, "inv_joiner", "Code Joiner").await;
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/workspaces/join")
+                .header(header::AUTHORIZATION, format!("Bearer {}", joiner.token))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(json!({ "token": custom }).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+
+    // Used code leaves the list; revoking the expired one removes it too
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("DELETE")
+                .uri(format!("/api/v1/workspaces/{ws_id}/invitations/{}", generated.id))
+                .header(header::AUTHORIZATION, format!("Bearer {}", owner.token))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let listed = list_invites(&app, &owner.token, ws_id).await;
+    assert!(listed.iter().all(|i| i.id != generated.id && i.id != custom_inv.id));
+}

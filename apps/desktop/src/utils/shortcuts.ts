@@ -399,6 +399,7 @@ export type PaletteActionId =
   | 'open_endpoint_search'
   | 'open_environment'
   | 'open_settings'
+  | 'open_workspaces'
   | 'check_for_updates'
   | 'open_shortcuts'
   | 'open_theme_picker'
@@ -499,16 +500,23 @@ export const COMMAND_PALETTE_ACTIONS: PaletteCommandAction[] = [
   {
     id: 'cmd_open_environment',
     actionId: 'open_environment',
-    title: 'Environment Variables',
-    description: 'Open environment variables manager',
+    title: 'Environments & Variables',
+    description: 'Open the Environments & Variables tab',
     category: 'Workspace',
     keyLabel: 'Ctrl + E',
   },
   {
+    id: 'cmd_open_workspaces',
+    actionId: 'open_workspaces',
+    title: 'Workspaces',
+    description: 'Open the Workspaces tab to create, join or configure workspaces',
+    category: 'Workspace',
+  },
+  {
     id: 'cmd_open_settings',
     actionId: 'open_settings',
-    title: 'Settings',
-    description: 'Open desktop app settings tab',
+    title: 'App Settings',
+    description: 'Open the App Settings tab (profile, appearance, connection, shortcuts, update)',
     category: 'Settings',
     keyLabel: 'Ctrl + ,',
   },

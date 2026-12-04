@@ -39,6 +39,7 @@ pub fn create_router(state: SharedState) -> Router {
         // Workspaces
         .route("/workspaces", get(workspaces::list_workspaces).post(workspaces::create_workspace))
         .route("/workspaces/join", post(workspaces::join_workspace))
+        .route("/workspaces/overview", get(workspaces::list_workspace_overviews))
         .route(
             "/workspaces/{workspace_id}",
             patch(workspaces::update_workspace).delete(workspaces::delete_workspace),

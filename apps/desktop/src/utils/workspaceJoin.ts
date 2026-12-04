@@ -4,42 +4,47 @@ export interface TokenValidationResult {
   token: string;
 }
 
+export const INVITATION_CODE_MIN_LENGTH = 8;
+export const INVITATION_CODE_MAX_LENGTH = 64;
+const INVITATION_CODE_PATTERN = /^[A-Za-z0-9_-]+$/;
+
+/**
+ * Validates an invitation code the same way the server does: trimmed, 8–64
+ * characters of letters, numbers, `-` and `_`. Generated codes (64 hex chars)
+ * and admin-chosen custom codes both pass. Codes are case-sensitive.
+ */
 export function validateInvitationToken(rawToken: string): TokenValidationResult {
   const token = (rawToken || '').trim();
 
   if (!token) {
-    return {
-      valid: false,
-      error: 'Invitation token is required.',
-      token: '',
-    };
+    return { valid: false, error: 'Invitation code is required.', token: '' };
   }
-
-  if (token.length !== 64) {
+  if (token.length < INVITATION_CODE_MIN_LENGTH) {
     return {
       valid: false,
-      error: `Invitation token must be exactly 64 characters (currently ${token.length}).`,
+      error: `Invitation code must be at least ${INVITATION_CODE_MIN_LENGTH} characters (currently ${token.length}).`,
       token,
     };
   }
-
-  if (!/^[0-9a-fA-F]{64}$/.test(token)) {
+  if (token.length > INVITATION_CODE_MAX_LENGTH) {
     return {
       valid: false,
-      error: 'Invitation token must contain only hexadecimal characters (0-9, a-f).',
+      error: `Invitation code must be at most ${INVITATION_CODE_MAX_LENGTH} characters (currently ${token.length}).`,
       token,
     };
   }
-
-  return {
-    valid: true,
-    error: null,
-    token: token.toLowerCase(),
-  };
+  if (!INVITATION_CODE_PATTERN.test(token)) {
+    return {
+      valid: false,
+      error: "Invitation code may only contain letters, numbers, '-' and '_'.",
+      token,
+    };
+  }
+  return { valid: true, error: null, token };
 }
 
 export function formatJoinErrorMessage(err: unknown): string {
-  if (!err) return 'Failed to join workspace. Please verify your token.';
+  if (!err) return 'Failed to join workspace. Please verify your invitation code.';
 
   const message = typeof err === 'object' && err !== null && 'message' in err
     ? String((err as { message: unknown }).message)
@@ -52,7 +57,7 @@ export function formatJoinErrorMessage(err: unknown): string {
   }
 
   if (lower.includes('format')) {
-    return 'Invalid invitation token format. Expected 64 hexadecimal characters.';
+    return "Invalid invitation code format. Use 8–64 letters, numbers, '-' or '_'.";
   }
 
   if (lower.includes('expired') || lower.includes('no longer valid')) {
@@ -60,8 +65,8 @@ export function formatJoinErrorMessage(err: unknown): string {
   }
 
   if (lower.includes('invalid') || lower.includes('not found')) {
-    return 'Invalid invitation token.';
+    return 'Invalid invitation code.';
   }
 
-  return message || 'Failed to join workspace. Please verify your token.';
+  return message || 'Failed to join workspace. Please verify your invitation code.';
 }

@@ -61,6 +61,7 @@ import {
   parseStoredSidebarCollapsed,
   resolveRailTabSelection,
   resolveSidebarToggle,
+  resolveSystemTabSidebar,
   SIDEBAR_COLLAPSED_STORAGE_KEY,
 } from '../utils/sidebarLayout';
 import type { ExecutedRequestMeta } from '../utils/responseViewerUtils';
@@ -96,6 +97,8 @@ interface AppState {
 
   sidebarTab: SidebarTab;
   sidebarCollapsed: boolean;
+  /** User's sidebar collapsed state from before a system tab auto-hid it (null when not on one). */
+  sidebarCollapsedBeforeSystem: boolean | null;
   setSidebarTab: (tab: SidebarTab) => void;
   setSidebarCollapsed: (collapsed: boolean) => void;
   toggleSidebarCollapsed: () => void;
@@ -493,7 +496,9 @@ export const useAppStore = create<AppState>((set, get) => ({
   workspaceTabs: initialWorkspaceId && initialTabState ? { [initialWorkspaceId]: initialTabState } : {},
 
   sidebarTab: initialSidebarTab,
-  sidebarCollapsed: initialSidebarCollapsed,
+  // System tabs hide the sidebar; the user's own state is restored when leaving them.
+  sidebarCollapsed: initialSystemTabs.systemActive ? true : initialSidebarCollapsed,
+  sidebarCollapsedBeforeSystem: initialSystemTabs.systemActive ? initialSidebarCollapsed : null,
   setSidebarTab: (tab) => {
     if (typeof window !== 'undefined') {
       localStorage.setItem('api_lab_sidebar_tab', tab);
@@ -1397,5 +1402,27 @@ useAppStore.subscribe((state, prev) => {
     (state.activeWorkbenchTabKind === 'system') !== (prev.activeWorkbenchTabKind === 'system')
   ) {
     persistSystemTabs(state);
+  }
+});
+
+// Hide the sidebar while a system tab is focused and restore the user's own
+// collapsed/expanded state when focus goes back to an endpoint or workflow.
+useAppStore.subscribe((state, prev) => {
+  const transition = resolveSystemTabSidebar(
+    prev.activeWorkbenchTabKind === 'system',
+    state.activeWorkbenchTabKind === 'system',
+    state.sidebarCollapsed,
+    state.sidebarCollapsedBeforeSystem
+  );
+  if (!transition) return;
+  if (transition.persist) {
+    useAppStore.setState({ sidebarCollapsedBeforeSystem: transition.saved });
+    useAppStore.getState().setSidebarCollapsed(transition.collapsed);
+  } else {
+    // Not persisted: the stored preference stays the user's choice across restarts.
+    useAppStore.setState({
+      sidebarCollapsed: transition.collapsed,
+      sidebarCollapsedBeforeSystem: transition.saved,
+    });
   }
 });

@@ -379,14 +379,14 @@ export const AuthModal: React.FC = () => {
           <form onSubmit={handleRegisterInvite} className="space-y-3">
             <h3 className="text-sm font-medium text-zinc-200">Join Workspace via Invitation</h3>
             <div>
-              <label className="block text-xs text-zinc-400 mb-1">Invitation Token</label>
+              <label className="block text-xs text-zinc-400 mb-1">Invitation Code</label>
               <input
                 type="text"
                 required
                 value={invitationToken}
                 onChange={(e) => setInvitationToken(e.target.value)}
                 className="w-full px-3 py-2 bg-zinc-950 border border-zinc-800 rounded text-xs font-mono focus:outline-none focus:border-zinc-700"
-                placeholder="paste 64-character token"
+                placeholder="paste invitation code"
               />
             </div>
             <div>

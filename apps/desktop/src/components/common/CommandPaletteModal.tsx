@@ -117,6 +117,9 @@ export const CommandPaletteModal: React.FC = () => {
       case 'open_settings':
         openSystemTab('settings');
         break;
+      case 'open_workspaces':
+        openSystemTab('workspaces');
+        break;
       case 'check_for_updates':
         openSystemTab('settings', { section: 'update' });
         void useUpdateStore.getState().checkForUpdates({ source: 'manual' });

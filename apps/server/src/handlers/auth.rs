@@ -157,7 +157,7 @@ pub async fn accept_invitation(
         ));
     }
 
-    let token_hash = hash_token_sha256(&dto.invitation_token);
+    let token_hash = hash_token_sha256(dto.invitation_token.trim());
 
     let mut tx = state.pool.begin().await.map_err(ApiError::Database)?;
 

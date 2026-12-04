@@ -94,3 +94,34 @@ describe('sidebar toggle labels', () => {
     assert.equal(getRailTabTitle('Collections', true, true), 'Collections (click or ⌘B to collapse sidebar)');
   });
 });
+
+it('resolveSystemTabSidebar: entering a system tab collapses and remembers expanded state', async () => {
+  const { resolveSystemTabSidebar } = await import('./sidebarLayout.ts');
+  assert.deepEqual(resolveSystemTabSidebar(false, true, false, null), {
+    collapsed: true,
+    saved: false,
+    persist: false,
+  });
+});
+
+it('resolveSystemTabSidebar: leaving restores the remembered state (expanded or collapsed)', async () => {
+  const { resolveSystemTabSidebar } = await import('./sidebarLayout.ts');
+  assert.deepEqual(resolveSystemTabSidebar(true, false, true, false), {
+    collapsed: false,
+    saved: null,
+    persist: true,
+  });
+  // User had collapsed it before: stays collapsed even if they expanded it on the system tab.
+  assert.deepEqual(resolveSystemTabSidebar(true, false, false, true), {
+    collapsed: true,
+    saved: null,
+    persist: true,
+  });
+});
+
+it('resolveSystemTabSidebar: no-op when staying on the same side; falls back without memory', async () => {
+  const { resolveSystemTabSidebar } = await import('./sidebarLayout.ts');
+  assert.equal(resolveSystemTabSidebar(true, true, true, false), null);
+  assert.equal(resolveSystemTabSidebar(false, false, false, null), null);
+  assert.equal(resolveSystemTabSidebar(true, false, true, null)?.collapsed, true);
+});

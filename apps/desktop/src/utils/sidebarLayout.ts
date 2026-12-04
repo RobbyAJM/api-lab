@@ -85,3 +85,34 @@ export function getRailTabTitle(label: string, isActive: boolean, isMac: boolean
   const shortcut = getSidebarToggleShortcutLabel(isMac);
   return isActive ? `${label} (click or ${shortcut} to collapse sidebar)` : `${label} (${shortcut} toggles sidebar)`;
 }
+
+export interface SystemTabSidebarTransition {
+  /** Sidebar collapsed state to apply now. */
+  collapsed: boolean;
+  /** User's own collapsed state to remember while a system tab is focused (null when not on one). */
+  saved: boolean | null;
+  /** True when leaving a system tab: the restored value is the user's choice and should be persisted. */
+  persist: boolean;
+}
+
+/**
+ * Sidebar behaviour when focus moves into or out of a system tab
+ * (Environments, Settings, Workspaces). Entering hides the sidebar and
+ * remembers the user's state; leaving restores exactly that state, so a user
+ * who had collapsed the sidebar keeps it collapsed. Returns null when focus
+ * stays on the same side (nothing to do).
+ */
+export function resolveSystemTabSidebar(
+  wasSystem: boolean,
+  isSystem: boolean,
+  currentCollapsed: boolean,
+  saved: boolean | null
+): SystemTabSidebarTransition | null {
+  if (!wasSystem && isSystem) {
+    return { collapsed: true, saved: currentCollapsed, persist: false };
+  }
+  if (wasSystem && !isSystem) {
+    return { collapsed: saved ?? currentCollapsed, saved: null, persist: true };
+  }
+  return null;
+}

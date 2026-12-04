@@ -1,12 +1,20 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useShallow } from 'zustand/react/shallow';
 import { useAppStore } from '../../store/useAppStore';
 import { apiRequest } from '../../api/client';
 import { FloatingPortal } from '../common/FloatingPortal';
-import { filterWorkspaces, getWorkspaceInitials, sortWorkspaces } from '../../utils/workspacePicker';
+import {
+  attachWorkspaceOverviews,
+  filterWorkspaces,
+  getMemberAvatarStack,
+  getWorkspaceInitials,
+  sortWorkspaces,
+} from '../../utils/workspacePicker';
+import { formatRelativeRunTime } from '../../utils/workflowRunHistory';
+import { getDiceBearUrl } from '../../utils/dicebear';
 import { validateInvitationToken, formatJoinErrorMessage } from '../../utils/workspaceJoin';
-import type { WorkspaceSummary } from '@api-lab/api-types';
+import type { WorkspaceMemberPreview, WorkspaceOverview, WorkspaceSummary } from '@api-lab/api-types';
 import { X, Plus, UserPlus, Search, Star, MoreHorizontal, Settings, Trash2, Users } from 'lucide-react';
 
 const FAVORITES_KEY = 'api_lab_favorite_workspaces';
@@ -15,6 +23,62 @@ const inputCls =
   'bg-zinc-950 border border-zinc-800 rounded-[3px] px-2 py-1 text-xs text-zinc-100 placeholder-zinc-600 focus:outline-none focus:border-zinc-600';
 const barBtnCls =
   'flex items-center gap-1.5 h-6 px-2 rounded-[3px] text-xs text-zinc-300 hover:text-zinc-100 hover:bg-zinc-800 transition disabled:opacity-40';
+
+/** One member picture as a small rounded card; falls back to the initial. */
+const MemberTile: React.FC<{ member: WorkspaceMemberPreview; z: number }> = ({ member, z }) => {
+  const [failed, setFailed] = useState(false);
+  return (
+    <span
+      className="relative w-6 h-6 rounded-[5px] ring-2 ring-zinc-950 bg-zinc-800 overflow-hidden flex items-center justify-center flex-shrink-0"
+      style={{ zIndex: z }}
+      title={member.name}
+    >
+      {failed ? (
+        <span className="text-[10px] font-mono font-bold text-zinc-300">
+          {(member.name.trim()[0] || 'U').toUpperCase()}
+        </span>
+      ) : (
+        <img
+          src={getDiceBearUrl(member.avatar || 'bottts:api-lab')}
+          alt=""
+          loading="lazy"
+          onError={() => setFailed(true)}
+          className="w-full h-full object-cover"
+        />
+      )}
+    </span>
+  );
+};
+
+/** Overlapping stack of member cards with a "+N" card for the rest. */
+const MemberStack: React.FC<{ members: WorkspaceMemberPreview[]; count: number }> = ({ members, count }) => {
+  const { shown, overflow } = getMemberAvatarStack(members, count, 5);
+  const label = `${count} member${count === 1 ? '' : 's'}: ${members.map((m) => m.name).join(', ')}${
+    overflow > 0 ? ` and ${overflow} more` : ''
+  }`;
+  return (
+    <div className="flex items-center gap-2" title={label}>
+      <div className="flex items-center -space-x-1.5">
+        {shown.map((m, i) => (
+          <MemberTile key={m.user_id} member={m} z={shown.length - i + 1} />
+        ))}
+        {overflow > 0 && (
+          <span className="relative w-6 h-6 rounded-[5px] ring-2 ring-zinc-950 bg-zinc-800 flex items-center justify-center text-[10px] font-mono font-semibold text-zinc-300 flex-shrink-0">
+            +{overflow}
+          </span>
+        )}
+      </div>
+      <span className="text-zinc-500 tabular-nums">{count}</span>
+    </div>
+  );
+};
+
+const formatCreated = (iso: string) => {
+  const t = Date.parse(iso);
+  return Number.isNaN(t)
+    ? '—'
+    : new Date(t).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
+};
 
 function loadFavorites(): string[] {
   try {
@@ -149,7 +213,17 @@ export const WorkspacesView: React.FC = () => {
     setMembersModalOpen(true, tab);
   }
 
-  const rows = sortWorkspaces(filterWorkspaces(workspaces, search), activeWorkspaceId, favorites);
+  // Stats come from one extra call; rows still render from the session list if it fails.
+  const { data: overviews, isLoading: overviewsLoading } = useQuery<WorkspaceOverview[]>({
+    queryKey: ['workspaces', 'overview'],
+    queryFn: () => apiRequest<WorkspaceOverview[]>('/workspaces/overview'),
+    staleTime: 30_000,
+  });
+
+  const rows = attachWorkspaceOverviews(
+    sortWorkspaces(filterWorkspaces(workspaces, search), activeWorkspaceId, favorites),
+    overviews
+  );
   const activeMenuWs = menuWsId ? workspaces.find((w) => w.id === menuWsId) ?? null : null;
 
   return (
@@ -224,7 +298,7 @@ export const WorkspacesView: React.FC = () => {
           onSubmit={submitJoin}
           className="flex items-center gap-2 px-3 py-2 border-b border-zinc-800/80 bg-zinc-900/50 flex-shrink-0"
         >
-          <span className="text-xs text-zinc-400 w-28">Invitation token</span>
+          <span className="text-xs text-zinc-400 w-28">Invitation code</span>
           <input
             type="text"
             value={joinToken}
@@ -233,7 +307,7 @@ export const WorkspacesView: React.FC = () => {
               if (joinError) setJoinError(null);
             }}
             onKeyDown={(e) => e.key === 'Escape' && setStrip(null)}
-            placeholder="Paste the 64-character token from a workspace admin"
+            placeholder="Paste the invitation code from a workspace admin"
             autoFocus
             className={`${inputCls} flex-1 max-w-xl font-mono`}
           />
@@ -254,19 +328,31 @@ export const WorkspacesView: React.FC = () => {
       {/* Table */}
       <div className="flex-1 overflow-auto min-h-0">
         <table className="w-full text-xs border-collapse">
-          <thead className="sticky top-0 z-10 bg-zinc-950">
+          <thead className="sticky top-0 z-20 bg-zinc-950">
             <tr className="text-[10px] uppercase tracking-wider text-zinc-500">
               <th className="w-10 h-7 border-b border-zinc-800/80" />
               <th className="text-left font-semibold px-2 h-7 border-b border-zinc-800/80">Name</th>
-              <th className="text-left font-semibold px-3 h-7 border-b border-zinc-800/80 w-36">Your role</th>
-              <th className="text-left font-semibold px-3 h-7 border-b border-zinc-800/80 w-32">Status</th>
+              <th className="text-left font-semibold px-3 h-7 border-b border-zinc-800/80 w-48">Members</th>
+              <th className="text-right font-semibold px-3 h-7 border-b border-zinc-800/80 w-24">Collections</th>
+              <th className="text-right font-semibold px-3 h-7 border-b border-zinc-800/80 w-24">Endpoints</th>
+              <th className="text-right font-semibold px-3 h-7 border-b border-zinc-800/80 w-24 hidden lg:table-cell">Workflows</th>
+              <th className="text-right font-semibold px-3 h-7 border-b border-zinc-800/80 w-28 hidden lg:table-cell">Environments</th>
+              <th className="text-left font-semibold px-3 h-7 border-b border-zinc-800/80 w-28">Last activity</th>
+              <th className="text-left font-semibold px-3 h-7 border-b border-zinc-800/80 w-32 hidden xl:table-cell">Created</th>
+              <th className="text-left font-semibold px-3 h-7 border-b border-zinc-800/80 w-24">Your role</th>
               <th className="h-7 border-b border-zinc-800/80 w-56" />
             </tr>
           </thead>
           <tbody>
-            {rows.map((ws) => {
+            {rows.map(({ workspace: ws, overview: ov }) => {
               const isActive = ws.id === activeWorkspaceId;
               const isFav = favorites.includes(ws.id);
+              const stat = (n: number | undefined) =>
+                n === undefined ? (
+                  <span className="text-zinc-700">{overviewsLoading ? '·' : '—'}</span>
+                ) : (
+                  <span className={n === 0 ? 'text-zinc-600' : 'text-zinc-300'}>{n.toLocaleString()}</span>
+                );
               return (
                 <tr
                   key={ws.id}
@@ -291,25 +377,44 @@ export const WorkspacesView: React.FC = () => {
                       <Star size={13} fill={isFav ? 'currentColor' : 'none'} />
                     </button>
                   </td>
-                  <td className="px-2 h-11">
+                  <td className="px-2 h-12">
                     <div className="flex items-center gap-2.5 min-w-0">
                       <div className="w-7 h-7 rounded-[3px] bg-zinc-800 border border-zinc-700/80 flex items-center justify-center text-[11px] font-semibold text-zinc-200 flex-shrink-0 font-mono tracking-wider">
                         {getWorkspaceInitials(ws.name)}
                       </div>
                       <span className="font-medium text-zinc-200 truncate">{ws.name}</span>
+                      {isActive && (
+                        <span className="inline-flex items-center gap-1 text-[11px] text-emerald-400 flex-shrink-0">
+                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+                          Active
+                        </span>
+                      )}
                     </div>
                   </td>
-                  <td className="px-3 text-zinc-400 capitalize">{ws.role}</td>
                   <td className="px-3">
-                    {isActive ? (
-                      <span className="inline-flex items-center gap-1.5 text-emerald-400">
-                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
-                        Active
-                      </span>
-                    ) : (
-                      <span className="text-zinc-600 group-hover:text-zinc-400">Click to switch</span>
-                    )}
+                    {ov ? <MemberStack members={ov.members} count={ov.member_count} /> : stat(undefined)}
                   </td>
+                  <td className="px-3 text-right font-mono tabular-nums">{stat(ov?.collection_count)}</td>
+                  <td className="px-3 text-right font-mono tabular-nums">{stat(ov?.endpoint_count)}</td>
+                  <td className="px-3 text-right font-mono tabular-nums hidden lg:table-cell">
+                    {stat(ov?.workflow_count)}
+                  </td>
+                  <td className="px-3 text-right font-mono tabular-nums hidden lg:table-cell">
+                    {stat(ov?.environment_count)}
+                  </td>
+                  <td
+                    className="px-3 text-zinc-400 whitespace-nowrap"
+                    title={ov ? new Date(ov.last_activity_at).toLocaleString() : undefined}
+                  >
+                    {ov ? formatRelativeRunTime(ov.last_activity_at) : stat(undefined)}
+                  </td>
+                  <td
+                    className="px-3 text-zinc-500 whitespace-nowrap hidden xl:table-cell"
+                    title={ov ? `You joined ${formatCreated(ov.joined_at)}` : undefined}
+                  >
+                    {ov ? formatCreated(ov.created_at) : stat(undefined)}
+                  </td>
+                  <td className="px-3 text-zinc-400 capitalize">{ws.role}</td>
                   <td className="px-3 text-right" onClick={(e) => e.stopPropagation()}>
                     <div className="flex items-center justify-end gap-1">
                       <button
