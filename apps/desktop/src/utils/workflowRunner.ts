@@ -35,6 +35,24 @@ import {
 } from './workflowRequestBuilders.ts';
 import { runAfterHook, runBeforeHook } from './hookRunner.ts';
 import { executeEvaluateScript } from './workflowEvaluate.ts';
+import {
+  aggregateLoopResults,
+  buildLoopIterationVariables,
+  getLoopChildNodes,
+  getLoopEntryNodes,
+  normalizeLoopCount,
+  shouldContinueLoop,
+  summarizeLoopIteration,
+  type LoopIterationResult,
+  type LoopProgress,
+} from './workflowLoop.ts';
+import {
+  GLOBAL_VARIABLE_SCOPE,
+  WorkflowScopeRegistry,
+  resolveEntryScope,
+  scopedVariableEntryKey,
+  type WorkflowVariableScopeInfo,
+} from './workflowVariableScope.ts';
 
 export type WorkflowNodeRuntimeStatus =
   | 'idle'
@@ -53,6 +71,26 @@ export interface WorkflowRuntimeVariableEntry {
   scope: WorkflowVariableScope;
   source?: string;
   syncedToEnvironment?: boolean;
+  /** Start node whose scope owns this variable (undefined = workflow-level) */
+  startNodeId?: string;
+  startNodeLabel?: string;
+}
+
+/**
+ * Per-branch execution context threaded through `executeNode`.
+ * `variables` may be an isolated copy (stream trigger / loop iteration); `scopeVars` is always the
+ * owning Start node's scope record so updates persist for the rest of that entry point's run.
+ */
+export interface WorkflowLocalContext {
+  variables: Record<string, string>;
+  nodes: Record<string, WorkflowNodeOutput>;
+  scopeVars?: Record<string, string>;
+  scope?: WorkflowVariableScopeInfo;
+  trigger?: WorkflowNodeOutput;
+  triggerIndex?: number;
+  loop?: { nodeId: string; index: number; count: number };
+  /** Collects steps produced by the current loop iteration */
+  iterationSink?: WorkflowStepTrace[];
 }
 
 export interface WorkflowStepRequestSnapshot {
@@ -90,6 +128,12 @@ export interface WorkflowStepTrace {
   finishedAt: string;
   durationMs: number;
   triggerIndex?: number;
+  /** Entry (Start) node that triggered this step */
+  startNodeId?: string;
+  startNodeLabel?: string;
+  /** Loop container + zero-based iteration that produced this step */
+  loopNodeId?: string;
+  loopIndex?: number;
   request?: WorkflowStepRequestSnapshot;
   output?: WorkflowNodeOutput;
   assertions: WorkflowAssertionResult[];
@@ -123,6 +167,11 @@ export type WorkflowRuntimeEvent =
   | {
       type: 'step_completed';
       step: WorkflowStepTrace;
+    }
+  | {
+      type: 'loop_progress';
+      nodeId: string;
+      progress: LoopProgress;
     }
   | {
       type: 'variables_updated';
@@ -419,10 +468,12 @@ export async function executeWorkflow(
   let hadFailure = false;
   let hadError = false;
 
-  // Initialize shared runtime variables from definition + start nodes
+  // Aggregate view of runtime variables (last write wins) for the console + run result.
+  // Actual reads/writes during execution go through per-Start-node scopes (see workflowVariableScope).
   const sharedVariables: Record<string, string> = {};
   const sharedVariableEntries: Record<string, WorkflowRuntimeVariableEntry> = {};
   const sharedEnvironmentUpdates: Record<string, string> = {};
+  const scopeRegistry = new WorkflowScopeRegistry(definition);
 
   for (const item of definition.variables || []) {
     if (item.enabled !== false && item.key?.trim()) {
@@ -434,16 +485,19 @@ export async function executeWorkflow(
   }
   for (const node of nodes) {
     if (node.type === 'start') {
+      const scope = resolveEntryScope(node);
       for (const item of node.data.variables || []) {
         if (item.enabled !== false && item.key?.trim()) {
           const k = item.key.trim();
           const v = item.value ?? '';
           sharedVariables[k] = v;
-          sharedVariableEntries[k] = {
+          sharedVariableEntries[scopedVariableEntryKey(k, scope)] = {
             key: k,
             value: v,
             scope: 'local',
             source: node.data.label || 'Start',
+            startNodeId: scope.startNodeId,
+            startNodeLabel: scope.startNodeLabel,
           };
         }
       }
@@ -468,8 +522,11 @@ export async function executeWorkflow(
     localUpdates?: Record<string, string>;
     source: string;
     nodeId?: string;
+    ctx?: WorkflowLocalContext;
   }) => {
-    const { targetLocalVars, envUpdates, localUpdates, source, nodeId } = params;
+    const { targetLocalVars, envUpdates, localUpdates, source, nodeId, ctx } = params;
+    const scope = ctx?.scope ?? GLOBAL_VARIABLE_SCOPE;
+    const scopeVars = ctx?.scopeVars;
     let changed = false;
 
     if (localUpdates) {
@@ -477,12 +534,15 @@ export async function executeWorkflow(
         if (envUpdates && Object.prototype.hasOwnProperty.call(envUpdates, k)) continue;
         const val = String(rawVal);
         targetLocalVars[k] = val;
+        if (scopeVars && scopeVars !== targetLocalVars) scopeVars[k] = val;
         sharedVariables[k] = val;
-        sharedVariableEntries[k] = {
+        sharedVariableEntries[scopedVariableEntryKey(k, scope)] = {
           key: k,
           value: val,
           scope: 'local',
           source,
+          startNodeId: scope.startNodeId,
+          startNodeLabel: scope.startNodeLabel,
         };
         changed = true;
         const preview = val.length > 80 ? `${val.slice(0, 80)}…` : val;
@@ -494,6 +554,7 @@ export async function executeWorkflow(
       for (const [k, rawVal] of Object.entries(envUpdates)) {
         const val = String(rawVal);
         targetLocalVars[k] = val;
+        if (scopeVars && scopeVars !== targetLocalVars) scopeVars[k] = val;
         sharedVariables[k] = val;
         sharedEnvironmentUpdates[k] = val;
         sharedVariableEntries[k] = {
@@ -517,6 +578,20 @@ export async function executeWorkflow(
         environmentUpdates: { ...sharedEnvironmentUpdates },
       });
     }
+  };
+
+  /** Tags a finished step with its entry scope / loop iteration and records it. */
+  const recordStep = (step: WorkflowStepTrace, ctx?: WorkflowLocalContext) => {
+    if (ctx?.scope?.startNodeId) {
+      step.startNodeId = ctx.scope.startNodeId;
+      step.startNodeLabel = ctx.scope.startNodeLabel;
+    }
+    if (ctx?.loop) {
+      step.loopNodeId = ctx.loop.nodeId;
+      step.loopIndex = ctx.loop.index;
+    }
+    steps.push(step);
+    ctx?.iterationSink?.push(step);
   };
 
   const pulseEdge = (edgeId: string, tone: 'active' | 'pass' | 'fail' | 'trigger') => {
@@ -570,12 +645,7 @@ export async function executeWorkflow(
     outEdges: WorkflowEdge[],
     tone: 'active' | 'pass' | 'fail' | 'trigger',
     prevOutput: WorkflowNodeOutput | undefined,
-    localCtx: {
-      variables: Record<string, string>;
-      nodes: Record<string, WorkflowNodeOutput>;
-      trigger?: WorkflowNodeOutput;
-      triggerIndex?: number;
-    }
+    localCtx: WorkflowLocalContext
   ): Promise<void> {
     if (options.signal.aborted || outEdges.length === 0) return;
 
@@ -593,12 +663,7 @@ export async function executeWorkflow(
   async function executeNode(
     node: WorkflowNode,
     prevOutput: WorkflowNodeOutput | undefined,
-    localCtx: {
-      variables: Record<string, string>;
-      nodes: Record<string, WorkflowNodeOutput>;
-      trigger?: WorkflowNodeOutput;
-      triggerIndex?: number;
-    }
+    localCtx: WorkflowLocalContext
   ): Promise<void> {
     if (options.signal.aborted) return;
     if (node.type === 'file_asset' || node.type === 'note') return;
@@ -667,6 +732,7 @@ export async function executeWorkflow(
 
           recordVariableUpdates({
             targetLocalVars: localCtx.variables,
+            ctx: localCtx,
             envUpdates: preRes.environmentUpdates,
             localUpdates: preRes.localUpdates,
             source: `Pre-script · ${node.data.label}`,
@@ -726,6 +792,7 @@ export async function executeWorkflow(
 
           recordVariableUpdates({
             targetLocalVars: localCtx.variables,
+            ctx: localCtx,
             envUpdates: postRes.environmentUpdates,
             localUpdates: postRes.localUpdates,
             source: `Post-script · ${node.data.label}`,
@@ -770,6 +837,7 @@ export async function executeWorkflow(
         if (Object.keys(extracted).length > 0) {
           recordVariableUpdates({
             targetLocalVars: localCtx.variables,
+            ctx: localCtx,
             localUpdates: extracted,
             source: `Extract · ${node.data.label}`,
             nodeId: node.id,
@@ -785,6 +853,7 @@ export async function executeWorkflow(
 
         recordVariableUpdates({
           targetLocalVars: localCtx.variables,
+          ctx: localCtx,
           envUpdates: evalRes.environmentUpdates,
           localUpdates: evalRes.localUpdates,
           source: `Assert · ${node.data.label}`,
@@ -849,7 +918,7 @@ export async function executeWorkflow(
           logs: [...stepLogs, ...evalRes.logs],
           error: stepError,
         };
-        steps.push(step);
+        recordStep(step, localCtx);
         emit({ type: 'step_completed', step });
 
         if (stepOk) {
@@ -887,7 +956,7 @@ export async function executeWorkflow(
           logs: stepLogs,
           error: msg,
         };
-        steps.push(step);
+        recordStep(step, localCtx);
         emit({ type: 'step_completed', step });
         const failEdges = getOutgoingEdges(edges, node.id, ['failure']);
         if (failEdges.length > 0) {
@@ -923,6 +992,7 @@ export async function executeWorkflow(
 
           recordVariableUpdates({
             targetLocalVars: localCtx.variables,
+            ctx: localCtx,
             envUpdates: preRes.environmentUpdates,
             localUpdates: preRes.localUpdates,
             source: `Pre-script · ${node.data.label}`,
@@ -976,6 +1046,7 @@ export async function executeWorkflow(
 
           recordVariableUpdates({
             targetLocalVars: localCtx.variables,
+            ctx: localCtx,
             envUpdates: postRes.environmentUpdates,
             localUpdates: postRes.localUpdates,
             source: `Post-script · ${node.data.label}`,
@@ -1019,6 +1090,7 @@ export async function executeWorkflow(
         if (Object.keys(extracted).length > 0) {
           recordVariableUpdates({
             targetLocalVars: localCtx.variables,
+            ctx: localCtx,
             localUpdates: extracted,
             source: `Extract · ${node.data.label}`,
             nodeId: node.id,
@@ -1033,6 +1105,7 @@ export async function executeWorkflow(
 
         recordVariableUpdates({
           targetLocalVars: localCtx.variables,
+          ctx: localCtx,
           envUpdates: evalRes.environmentUpdates,
           localUpdates: evalRes.localUpdates,
           source: `Assert · ${node.data.label}`,
@@ -1100,7 +1173,7 @@ export async function executeWorkflow(
           logs: [...stepLogs, ...evalRes.logs],
           error: stepError,
         };
-        steps.push(step);
+        recordStep(step, localCtx);
         emit({ type: 'step_completed', step });
 
         if (stepOk) {
@@ -1138,7 +1211,7 @@ export async function executeWorkflow(
           logs: stepLogs,
           error: msg,
         };
-        steps.push(step);
+        recordStep(step, localCtx);
         emit({ type: 'step_completed', step });
         const failEdges = getOutgoingEdges(edges, node.id, ['failure']);
         if (failEdges.length > 0) {
@@ -1192,7 +1265,7 @@ export async function executeWorkflow(
           assertions: [],
           logs: [`Sent FIX: ${resolvedMsg}`],
         };
-        steps.push(step);
+        recordStep(step, localCtx);
         emit({ type: 'step_completed', step });
 
         const nextEdges = getOutgoingEdges(edges, node.id, ['success', null, undefined]);
@@ -1220,7 +1293,7 @@ export async function executeWorkflow(
           logs: [],
           error: msg,
         };
-        steps.push(step);
+        recordStep(step, localCtx);
         emit({ type: 'step_completed', step });
       }
       return;
@@ -1235,6 +1308,7 @@ export async function executeWorkflow(
 
       recordVariableUpdates({
         targetLocalVars: localCtx.variables,
+        ctx: localCtx,
         envUpdates: evalRes.environmentUpdates,
         localUpdates: evalRes.localUpdates,
         source: `${node.type === 'condition' ? 'Condition' : 'Assert'} · ${node.data.label}`,
@@ -1290,7 +1364,7 @@ export async function executeWorkflow(
         logs: evalRes.logs,
         error: assertError,
       };
-      steps.push(step);
+      recordStep(step, localCtx);
       emit({ type: 'step_completed', step });
 
       if (node.type === 'assert') {
@@ -1304,6 +1378,11 @@ export async function executeWorkflow(
           : getOutgoingEdges(edges, node.id, ['false']);
         await runDownstreamEdges(nextEdges, evalRes.passed ? 'pass' : 'active', prevOutput, localCtx);
       }
+      return;
+    }
+
+    if (node.type === 'loop') {
+      await executeLoopNode(node, prevOutput, localCtx, stepStartMs, stepStartedAt);
       return;
     }
 
@@ -1328,6 +1407,7 @@ export async function executeWorkflow(
           logs.push(...evalRes.logs);
           recordVariableUpdates({
             targetLocalVars: localCtx.variables,
+            ctx: localCtx,
             envUpdates: evalRes.environmentUpdates,
             localUpdates: evalRes.localUpdates,
             source: `Transform · ${node.data.label}`,
@@ -1341,6 +1421,7 @@ export async function executeWorkflow(
           if (Object.keys(extracted).length > 0) {
             recordVariableUpdates({
               targetLocalVars: localCtx.variables,
+              ctx: localCtx,
               localUpdates: extracted,
               source: `Transform · ${node.data.label}`,
               nodeId: node.id,
@@ -1364,7 +1445,7 @@ export async function executeWorkflow(
           assertions: [],
           logs,
         };
-        steps.push(step);
+        recordStep(step, localCtx);
         emit({ type: 'step_completed', step });
 
         const nextEdges = getOutgoingEdges(edges, node.id, ['next', null, undefined]);
@@ -1394,7 +1475,7 @@ export async function executeWorkflow(
           logs: [],
           error: msg,
         };
-        steps.push(step);
+        recordStep(step, localCtx);
         emit({ type: 'step_completed', step });
       }
       return;
@@ -1413,6 +1494,7 @@ export async function executeWorkflow(
       for (const line of evalOut.logs) emitLog('info', `[Evaluate] ${line}`, node.id);
       recordVariableUpdates({
         targetLocalVars: localCtx.variables,
+        ctx: localCtx,
         envUpdates: evalOut.environmentUpdates,
         localUpdates: evalOut.localUpdates,
         source: `Evaluate · ${node.data.label}`,
@@ -1520,7 +1602,7 @@ export async function executeWorkflow(
         logs: evalOut.logs,
         error: stepError,
       };
-      steps.push(step);
+      recordStep(step, localCtx);
       emit({ type: 'step_completed', step });
 
       const tone = evalOut.passed ? 'pass' : 'fail';
@@ -1598,7 +1680,7 @@ export async function executeWorkflow(
         logs: [],
         error: displayError,
       };
-      steps.push(step);
+      recordStep(step, localCtx);
       emit({ type: 'step_completed', step });
       return;
     }
@@ -1615,16 +1697,143 @@ export async function executeWorkflow(
   }
 
   /**
+   * Executes a Loop container: runs its child sub-graph `loop_count` times (sequentially),
+   * exposing `{{loop.index}}` / `{{loop.iteration}}` / `{{loop.count}}`, emitting real
+   * `loop_progress` events per finished iteration and outputting the array of iteration results.
+   */
+  async function executeLoopNode(
+    node: WorkflowNode,
+    prevOutput: WorkflowNodeOutput | undefined,
+    localCtx: WorkflowLocalContext,
+    stepStartMs: number,
+    stepStartedAt: string
+  ): Promise<void> {
+    const total = normalizeLoopCount(node.data.loop_count);
+    const continueOnError = node.data.loop_continue_on_error === true;
+    const entries = getLoopEntryNodes(nodes, edges, node.id);
+    const childCount = getLoopChildNodes(nodes, node.id).length;
+    const iterations: LoopIterationResult[] = [];
+    let failedCount = 0;
+
+    const emitProgress = () => {
+      emit({
+        type: 'loop_progress',
+        nodeId: node.id,
+        progress: { completed: iterations.length, total, failed: failedCount },
+      });
+    };
+
+    emit({ type: 'node_status', nodeId: node.id, status: 'running', detail: `0 / ${total}` });
+    emitProgress();
+    if (childCount === 0) {
+      emitLog('warn', `[${node.data.label}] Loop has no inner nodes; iterations produce no output`, node.id);
+    }
+
+    for (let index = 0; index < total; index++) {
+      if (options.signal.aborted) break;
+      const sink: WorkflowStepTrace[] = [];
+      const iterCtx: WorkflowLocalContext = {
+        ...localCtx,
+        variables: buildLoopIterationVariables(localCtx.variables, index, total),
+        nodes: { ...localCtx.nodes },
+        loop: { nodeId: node.id, index, count: total },
+        iterationSink: sink,
+      };
+      await Promise.all(entries.map((entry) => executeNode(entry, prevOutput, iterCtx)));
+      const aborted = options.signal.aborted;
+      const result = summarizeLoopIteration(index, sink, aborted);
+      // A cancelled iteration that produced no failure is dropped from the output
+      if (result.status === 'stopped') break;
+      iterations.push(result);
+      if (result.status === 'failed') failedCount++;
+      // Parent's own context also sees the latest iteration outputs (e.g. for downstream nodes)
+      Object.assign(localCtx.nodes, iterCtx.nodes);
+      emitProgress();
+      emit({
+        type: 'node_status',
+        nodeId: node.id,
+        status: 'running',
+        detail: `${iterations.length} / ${total}${failedCount ? ` · ${failedCount} failed` : ''}`,
+      });
+      if (!shouldContinueLoop(result, continueOnError, options.signal.aborted)) break;
+    }
+
+    const aggregate = aggregateLoopResults(total, iterations, options.signal.aborted);
+    const results = aggregate.iterations;
+    const output: WorkflowNodeOutput = {
+      nodeId: node.id,
+      protocol: 'utility',
+      status_text: `${aggregate.completed} / ${total}`,
+      body: results,
+      body_text: JSON.stringify(results),
+      result: results,
+      ...(aggregate.status === 'failed'
+        ? { error: `${aggregate.failed} of ${total} iteration(s) failed` }
+        : {}),
+    };
+    localCtx.nodes[node.id] = output;
+    sharedNodeOutputs[node.id] = output;
+
+    if (aggregate.status === 'stopped') {
+      emit({
+        type: 'node_status',
+        nodeId: node.id,
+        status: 'stopped',
+        detail: `Stopped at ${aggregate.completed} / ${total}`,
+        output,
+      });
+      return;
+    }
+
+    const passed = aggregate.status === 'passed';
+    if (!passed) hadFailure = true;
+    const stepError = passed ? undefined : output.error;
+    if (stepError) emitLog('error', `[${node.data.label}] ${stepError}`, node.id);
+    emit({
+      type: 'node_status',
+      nodeId: node.id,
+      status: passed ? 'passed' : 'failed',
+      detail: `${aggregate.completed} / ${total}${aggregate.failed ? ` · ${aggregate.failed} failed` : ''}`,
+      output,
+    });
+    const step: WorkflowStepTrace = {
+      id: createTraceId(),
+      nodeId: node.id,
+      nodeLabel: node.data.label,
+      nodeType: node.type,
+      status: passed ? 'passed' : 'failed',
+      startedAt: stepStartedAt,
+      finishedAt: new Date().toISOString(),
+      durationMs: Date.now() - stepStartMs,
+      triggerIndex: localCtx.triggerIndex,
+      output,
+      assertions: [],
+      logs: [`Completed ${aggregate.completed} of ${total} iteration(s)`],
+      error: stepError,
+    };
+    recordStep(step, localCtx);
+    emit({ type: 'step_completed', step });
+
+    if (passed) {
+      await runDownstreamEdges(getOutgoingEdges(edges, node.id, ['done', null, undefined]), 'pass', output, localCtx);
+      return;
+    }
+    const failEdges = getOutgoingEdges(edges, node.id, ['failure']);
+    if (failEdges.length > 0) {
+      await runDownstreamEdges(failEdges, 'fail', output, localCtx);
+    } else if (!stopOnFailure) {
+      await runDownstreamEdges(getOutgoingEdges(edges, node.id, ['done', null, undefined]), 'fail', output, localCtx);
+    }
+  }
+
+  /**
    * Executes a gRPC Stream listener node with incoming message filtering,
    * rate/concurrency guard, inline assertions, downstream triggers, and test-mode timeout.
    */
   async function executeGrpcStreamNode(
     node: WorkflowNode,
     exprCtx: WorkflowExpressionContext,
-    localCtx: {
-      variables: Record<string, string>;
-      nodes: Record<string, WorkflowNodeOutput>;
-    }
+    localCtx: WorkflowLocalContext
   ): Promise<void> {
     const streamId = `wf:${runId}:${node.id}`;
     const stepStartedAt = new Date().toISOString();
@@ -1657,7 +1866,7 @@ export async function executeWorkflow(
         logs: [],
         error: msg,
       };
-      steps.push(step);
+      recordStep(step, localCtx);
       emit({ type: 'step_completed', step });
       return errOutput;
     };
@@ -1686,6 +1895,7 @@ export async function executeWorkflow(
       for (const line of preRes.logs) emitLog('info', `[Pre] ${line}`, node.id);
       recordVariableUpdates({
         targetLocalVars: localCtx.variables,
+        ctx: localCtx,
         envUpdates: preRes.environmentUpdates,
         localUpdates: preRes.localUpdates,
         source: `Pre-script · ${node.data.label}`,
@@ -1752,7 +1962,7 @@ export async function executeWorkflow(
 
       const runPromise = (async () => {
         try {
-          const isolatedVars = { ...sharedVariables, ...localCtx.variables };
+          const isolatedVars = { ...localCtx.scopeVars, ...localCtx.variables };
           const isolatedNodes = { ...sharedNodeOutputs, ...localCtx.nodes, [node.id]: msgOutput };
           const triggerCtx: WorkflowExpressionContext = {
             env: options.envVariables,
@@ -1766,6 +1976,7 @@ export async function executeWorkflow(
           if (Object.keys(extracted).length > 0) {
             recordVariableUpdates({
               targetLocalVars: isolatedVars,
+              ctx: localCtx,
               localUpdates: extracted,
               source: `Extract · ${node.data.label}`,
               nodeId: node.id,
@@ -1777,6 +1988,7 @@ export async function executeWorkflow(
           });
           recordVariableUpdates({
             targetLocalVars: isolatedVars,
+            ctx: localCtx,
             envUpdates: assertRes.environmentUpdates,
             localUpdates: assertRes.localUpdates,
             source: `Assert · ${node.data.label}`,
@@ -1823,11 +2035,12 @@ export async function executeWorkflow(
             logs: assertRes.logs,
             error: stepError,
           };
-          steps.push(step);
+          recordStep(step, localCtx);
           emit({ type: 'step_completed', step });
 
           const msgEdges = getOutgoingEdges(edges, node.id, ['on_message', null, undefined]);
           await runDownstreamEdges(msgEdges, 'trigger', msgOutput, {
+            ...localCtx,
             variables: isolatedVars,
             nodes: isolatedNodes,
             trigger: msgOutput,
@@ -1895,7 +2108,7 @@ export async function executeWorkflow(
           } else {
             const filterCtx: WorkflowExpressionContext = {
               env: options.envVariables,
-              variables: { ...sharedVariables, ...localCtx.variables },
+              variables: { ...localCtx.scopeVars, ...localCtx.variables },
               nodes: { ...sharedNodeOutputs, ...localCtx.nodes, [node.id]: msgOutput },
               prev: msgOutput,
               trigger: msgOutput,
@@ -1969,10 +2182,7 @@ export async function executeWorkflow(
   async function executeFixSessionNode(
     node: WorkflowNode,
     exprCtx: WorkflowExpressionContext,
-    localCtx: {
-      variables: Record<string, string>;
-      nodes: Record<string, WorkflowNodeOutput>;
-    }
+    localCtx: WorkflowLocalContext
   ): Promise<void> {
     const sessionId = `wf:${runId}:${node.id}`;
     const stepStartedAt = new Date().toISOString();
@@ -2005,7 +2215,7 @@ export async function executeWorkflow(
         logs: [],
         error: msg,
       };
-      steps.push(step);
+      recordStep(step, localCtx);
       emit({ type: 'step_completed', step });
       return errOutput;
     };
@@ -2081,7 +2291,7 @@ export async function executeWorkflow(
 
       const runPromise = (async () => {
         try {
-          const isolatedVars = { ...sharedVariables, ...localCtx.variables };
+          const isolatedVars = { ...localCtx.scopeVars, ...localCtx.variables };
           const isolatedNodes = { ...sharedNodeOutputs, ...localCtx.nodes, [node.id]: msgOutput };
           const triggerCtx: WorkflowExpressionContext = {
             env: options.envVariables,
@@ -2095,6 +2305,7 @@ export async function executeWorkflow(
           if (Object.keys(extracted).length > 0) {
             recordVariableUpdates({
               targetLocalVars: isolatedVars,
+              ctx: localCtx,
               localUpdates: extracted,
               source: `Extract · ${node.data.label}`,
               nodeId: node.id,
@@ -2106,6 +2317,7 @@ export async function executeWorkflow(
           });
           recordVariableUpdates({
             targetLocalVars: isolatedVars,
+            ctx: localCtx,
             envUpdates: assertRes.environmentUpdates,
             localUpdates: assertRes.localUpdates,
             source: `Assert · ${node.data.label}`,
@@ -2152,11 +2364,12 @@ export async function executeWorkflow(
             logs: assertRes.logs,
             error: stepError,
           };
-          steps.push(step);
+          recordStep(step, localCtx);
           emit({ type: 'step_completed', step });
 
           const msgEdges = getOutgoingEdges(edges, node.id, ['on_message', null, undefined]);
           await runDownstreamEdges(msgEdges, 'trigger', msgOutput, {
+            ...localCtx,
             variables: isolatedVars,
             nodes: isolatedNodes,
             trigger: msgOutput,
@@ -2224,7 +2437,7 @@ export async function executeWorkflow(
                   logonEdges,
                   'pass',
                   { nodeId: node.id, protocol: 'fix', status_text: 'LOGGED_ON' },
-                  { variables: { ...sharedVariables, ...localCtx.variables }, nodes: { ...sharedNodeOutputs, ...localCtx.nodes } }
+                  { ...localCtx, variables: { ...localCtx.scopeVars, ...localCtx.variables }, nodes: { ...sharedNodeOutputs, ...localCtx.nodes } }
                 );
               }
             })();
@@ -2270,7 +2483,7 @@ export async function executeWorkflow(
             } else {
               const filterCtx: WorkflowExpressionContext = {
                 env: options.envVariables,
-                variables: { ...sharedVariables, ...localCtx.variables },
+                variables: { ...localCtx.scopeVars, ...localCtx.variables },
                 nodes: { ...sharedNodeOutputs, ...localCtx.nodes, [node.id]: msgOutput },
                 prev: msgOutput,
                 trigger: msgOutput,
@@ -2345,17 +2558,22 @@ export async function executeWorkflow(
     (n) =>
       n.type !== 'file_asset' &&
       n.type !== 'note' &&
+      !n.parentId && // nodes inside a Loop container run per iteration, not as entry points
       (n.type === 'start' || (incomingNonFileCount.get(n.id) || 0) === 0)
   );
 
   try {
     await Promise.all(
-      entryNodes.map((root) =>
-        executeNode(root, undefined, {
-          variables: sharedVariables,
+      entryNodes.map((root) => {
+        const scope = resolveEntryScope(root);
+        const scopeVars = scopeRegistry.get(scope);
+        return executeNode(root, undefined, {
+          variables: scopeVars,
+          scopeVars,
+          scope,
           nodes: sharedNodeOutputs,
-        })
-      )
+        });
+      })
     );
   } finally {
     await cleanupActiveListeners();

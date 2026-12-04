@@ -584,7 +584,10 @@ export const SyncReflectionModal: React.FC<SyncReflectionModalProps> = ({
                       className="flex items-center gap-1.5 text-red-400 font-mono text-[11px] p-1.5 bg-red-950/20 rounded border border-red-900/40"
                     >
                       <MinusCircle size={12} className="flex-shrink-0" />
-                      <span>Remove Method: <strong>{m.methodName}</strong></span>
+                      <span>
+                        {m.reason === 'duplicate' ? 'Remove Duplicate Method: ' : 'Remove Method: '}
+                        <strong>{m.methodName}</strong>
+                      </span>
                     </div>
                   ))}
 
@@ -633,6 +636,14 @@ export const SyncReflectionModal: React.FC<SyncReflectionModalProps> = ({
                             {removedCount > 0 && (
                               <span className="px-1.5 py-0.2 rounded bg-red-950/80 border border-red-800/60 text-red-400">
                                 -{removedCount}
+                              </span>
+                            )}
+                            {u.mergedDuplicates && u.mergedDuplicates.length > 0 && (
+                              <span
+                                className="px-1.5 py-0.2 rounded bg-zinc-800 border border-zinc-700/60 text-zinc-300"
+                                title={`Merges ${u.mergedDuplicates.length} duplicate(s) into this method`}
+                              >
+                                merged {u.mergedDuplicates.length}
                               </span>
                             )}
                             {streamChanged && (

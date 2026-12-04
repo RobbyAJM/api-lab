@@ -25,6 +25,8 @@ interface WorkflowNodeFrameProps {
   isMissingEndpoint?: boolean;
   settingsCount?: number;
   className?: string;
+  /** Background surface class (Loop containers use a translucent surface so children read on top) */
+  surfaceClassName?: string;
   children: React.ReactNode;
 }
 
@@ -51,6 +53,7 @@ export const WorkflowNodeFrame: React.FC<WorkflowNodeFrameProps> = ({
   isMissingEndpoint,
   settingsCount,
   className = '',
+  surfaceClassName = 'bg-zinc-900',
   children,
 }) => {
   const {
@@ -129,7 +132,7 @@ export const WorkflowNodeFrame: React.FC<WorkflowNodeFrameProps> = ({
       onMouseEnter={handleEnter}
       onMouseLeave={handleLeave}
       style={frameStyle}
-      className={`workflow-node-card workflow-node-enter relative flex flex-col bg-zinc-900 border rounded-[6px] text-zinc-200 select-none transition-colors duration-150 ${statusBorderClass} ${
+      className={`workflow-node-card workflow-node-enter relative flex flex-col ${surfaceClassName} border rounded-[6px] text-zinc-200 select-none transition-colors duration-150 ${statusBorderClass} ${
         resizing ? 'ring-1 ring-primary/50' : ''
       } ${className}`}
     >

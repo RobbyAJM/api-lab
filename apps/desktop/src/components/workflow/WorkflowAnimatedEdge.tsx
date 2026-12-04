@@ -5,7 +5,7 @@ import {
   getBezierPath,
   type EdgeProps,
 } from '@xyflow/react';
-import { X } from 'lucide-react';
+import { Trash2 } from 'lucide-react';
 
 export interface WorkflowAnimatedEdgeData {
   animateEdges?: boolean;
@@ -92,8 +92,9 @@ const WorkflowAnimatedEdgeInner: React.FC<EdgeProps> = ({
           d={edgePath}
           fill="none"
           stroke={strokeColor}
-          strokeOpacity={0.2}
-          strokeWidth={5}
+          strokeOpacity={0.28}
+          strokeWidth={7}
+          strokeLinecap="round"
         />
       )}
 
@@ -124,7 +125,7 @@ const WorkflowAnimatedEdgeInner: React.FC<EdgeProps> = ({
         </circle>
       )}
 
-      {(chipText || countSuffix || selected) && (
+      {(chipText || countSuffix) && (
         <EdgeLabelRenderer>
           <div
             style={{
@@ -151,20 +152,34 @@ const WorkflowAnimatedEdgeInner: React.FC<EdgeProps> = ({
                 {countSuffix}
               </span>
             )}
-            {selected && edgeData.onDeleteEdge && (
+          </div>
+        </EdgeLabelRenderer>
+      )}
+
+      {/* Delete affordance floats just above the selected connection's midpoint */}
+      {selected && edgeData.onDeleteEdge && (
+        <EdgeLabelRenderer>
+          <div
+            style={{
+              position: 'absolute',
+              transform: `translate(-50%, calc(-100% - ${chipText || countSuffix ? 14 : 8}px)) translate(${labelX}px,${labelY}px)`,
+              pointerEvents: 'all',
+            }}
+            className="nodrag nopan"
+          >
               <button
                 type="button"
                 onClick={(e) => {
                   e.stopPropagation();
                   edgeData.onDeleteEdge?.(id);
                 }}
-                className="p-0.5 rounded bg-zinc-900 border border-zinc-700 text-zinc-400 hover:text-red-400 hover:border-red-700/70 transition-colors"
-                title="Delete connection"
+                className="flex items-center gap-1 h-5 px-1.5 rounded-[4px] bg-zinc-900 border border-zinc-700 text-[10px] font-medium text-zinc-300 shadow-lg hover:text-red-300 hover:border-red-700/70 transition-colors"
+                title="Delete connection (Del)"
                 aria-label="Delete connection"
               >
-                <X size={10} />
+                <Trash2 size={10} />
+                <span>Delete</span>
               </button>
-            )}
           </div>
         </EdgeLabelRenderer>
       )}

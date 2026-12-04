@@ -1172,10 +1172,11 @@ describe('workflowRunner', () => {
     assert.equal(res.variableEntries['IDEMPOTENCY_KEY']?.source, 'Pre-script · Create Order');
     assert.equal(res.variableEntries['LAST_ORDER_ID']?.scope, 'environment');
     assert.equal(res.variableEntries['LAST_ORDER_ID']?.source, 'Post-script · Create Order');
-    assert.equal(res.variableEntries['LOCAL_TRACE']?.scope, 'local');
-    assert.equal(res.variableEntries['EPHEMERAL_FLAG']?.scope, 'local');
-    assert.equal(res.variableEntries['extracted_order']?.scope, 'local');
-    assert.equal(res.variableEntries['extracted_order']?.source, 'Extract · Create Order');
+    // Local variables are scoped to the Start node that produced them (key: startNodeId::name)
+    assert.equal(res.variableEntries['s::LOCAL_TRACE']?.scope, 'local');
+    assert.equal(res.variableEntries['s::EPHEMERAL_FLAG']?.scope, 'local');
+    assert.equal(res.variableEntries['s::extracted_order']?.scope, 'local');
+    assert.equal(res.variableEntries['s::extracted_order']?.source, 'Extract · Create Order');
 
     // 5. Console log events surface [Env] and [Local] notifications
     const logMessages = events

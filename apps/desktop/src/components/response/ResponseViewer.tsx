@@ -2,6 +2,7 @@ import React, { useState, useRef, useEffect } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useAppStore } from '../../store/useAppStore';
 import { apiRequest } from '../../api/client';
+import { isUntitledEndpoint } from '../../utils/untitledRequest';
 import type { Endpoint, SavedResponse, VariableResponse } from '@api-lab/api-types';
 import {
   Save,
@@ -157,6 +158,8 @@ export const ResponseViewer: React.FC<{ endpoint: Endpoint }> = ({ endpoint }) =
         return null;
       }
     },
+    // Untitled requests are not persisted yet, so there is nothing to fetch
+    enabled: !isUntitledEndpoint(endpoint),
   });
 
   // Save current response mutation
@@ -537,9 +540,13 @@ export const ResponseViewer: React.FC<{ endpoint: Endpoint }> = ({ endpoint }) =
               {/* Save Response Button */}
               <button
                 onClick={handleSaveCurrent}
-                disabled={saveResponseMutation.isPending}
+                disabled={saveResponseMutation.isPending || isUntitledEndpoint(endpoint)}
                 className="p-1 text-zinc-400 hover:text-zinc-200 hover:bg-zinc-900 rounded transition disabled:opacity-50"
-                title="Save response to workspace"
+                title={
+                  isUntitledEndpoint(endpoint)
+                    ? 'Save the request to a collection first'
+                    : 'Save response to workspace'
+                }
               >
                 <Save size={12} className="text-primary" />
               </button>

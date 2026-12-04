@@ -14,7 +14,16 @@ import {
   DEFAULT_SWAGGER_BASE_URL,
   DEFAULT_SWAGGER_PATH,
 } from '../../utils/swaggerGenerator';
-import type { Collection, CollectionFolder, Endpoint, VariableResponse } from '@api-lab/api-types';
+import type {
+  Collection,
+  CollectionAuthSettings,
+  CollectionFolder,
+  Endpoint,
+  VariableResponse,
+} from '@api-lab/api-types';
+import { resolveInheritedAuth } from '../../utils/folderSettings';
+import { authFormFromSettings, withFolderAuth, type AuthFormState } from '../../utils/folderAuth';
+import { FolderAuthPanel, FolderSettingsTabs } from './FolderAuthPanel';
 import { X, Settings, Save, Info } from 'lucide-react';
 
 export const SwaggerFolderSettingsModal: React.FC = () => {
@@ -76,6 +85,12 @@ export const SwaggerFolderSettingsModal: React.FC = () => {
   const [baseUrl, setBaseUrl] = useState('');
   const [swaggerPath, setSwaggerPath] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const [activeTab, setActiveTab] = useState<'general' | 'auth'>('general');
+  const [authForm, setAuthForm] = useState<AuthFormState>(() => authFormFromSettings(undefined));
+
+  useEffect(() => {
+    setActiveTab('general');
+  }, [folderId]);
 
   useEffect(() => {
     if (folder) {
@@ -83,9 +98,16 @@ export const SwaggerFolderSettingsModal: React.FC = () => {
       const cfg = getFolderSwaggerConfig(folder, collection?.settings);
       setBaseUrl(cfg?.baseUrl || '');
       setSwaggerPath(cfg?.swaggerPath || '');
+      setAuthForm(authFormFromSettings(folder.settings?.auth as CollectionAuthSettings | undefined));
       setError(null);
     }
   }, [folder, collection]);
+
+  // What this folder would inherit when its auth is set to "inherit"
+  const parentResolvedAuth = useMemo(
+    () => (folder ? resolveInheritedAuth(collection, folders, folder.parent_folder_id) : null),
+    [folder, collection, folders]
+  );
 
   const fullSwaggerUrl = combineSwaggerUrl(baseUrl, swaggerPath);
   const resolvedPreviewUrl = normalizeSwaggerUrl(fullSwaggerUrl, previewVariables);
@@ -115,7 +137,7 @@ export const SwaggerFolderSettingsModal: React.FC = () => {
           name: trimmedName,
           swagger_url: combinedUrl,
           settings: {
-            ...existingSettings,
+            ...withFolderAuth(existingSettings, authForm),
             swagger_base_url: trimmedBaseUrl,
             swagger_path: trimmedPath,
           },
@@ -206,6 +228,13 @@ export const SwaggerFolderSettingsModal: React.FC = () => {
           </button>
         </div>
 
+        <FolderSettingsTabs
+          active={activeTab}
+          onChange={setActiveTab}
+          authType={authForm.authType}
+          generalIcon={<Settings size={12} />}
+        />
+
         {/* Modal Body */}
         <div className="p-4 space-y-4">
           {error && (
@@ -213,6 +242,19 @@ export const SwaggerFolderSettingsModal: React.FC = () => {
               {error}
             </div>
           )}
+
+          {activeTab === 'auth' && (
+            <FolderAuthPanel
+              value={authForm}
+              onChange={setAuthForm}
+              parentResolvedAuth={parentResolvedAuth}
+              variables={envVars}
+              disabled={saveMutation.isPending}
+            />
+          )}
+
+          {activeTab === 'general' && (
+          <>
 
           <div>
             <label className="block text-[11px] font-medium text-zinc-400 mb-1">
@@ -276,6 +318,8 @@ export const SwaggerFolderSettingsModal: React.FC = () => {
               </span>
             </p>
           </div>
+          </>
+          )}
         </div>
 
         {/* Modal Footer */}

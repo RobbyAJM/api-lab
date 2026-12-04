@@ -29,6 +29,7 @@ import {
   closeOtherEndpointsInTabs,
   closeAllEndpointsInTabs,
   updateEndpointInTabs,
+  replaceEndpointInTabs,
   syncOpenEndpointsInTabs,
   setEndpointDraftInState,
   clearEndpointDraftInState,
@@ -44,6 +45,7 @@ import {
   type TabResponseData,
   type WorkspaceTabMap,
 } from '../utils/tabManager';
+import { createUntitledEndpoint, isUntitledEndpoint } from '../utils/untitledRequest';
 import {
   recordPaletteAction,
   loadPaletteRecency,
@@ -58,6 +60,7 @@ import {
 import {
   parseStoredSidebarCollapsed,
   resolveRailTabSelection,
+  resolveSidebarToggle,
   SIDEBAR_COLLAPSED_STORAGE_KEY,
 } from '../utils/sidebarLayout';
 import type { ExecutedRequestMeta } from '../utils/responseViewerUtils';
@@ -85,6 +88,7 @@ interface AppState {
   sidebarCollapsed: boolean;
   setSidebarTab: (tab: SidebarTab) => void;
   setSidebarCollapsed: (collapsed: boolean) => void;
+  toggleSidebarCollapsed: () => void;
   selectRailTab: (tab: SidebarTab) => void;
 
   activeEnvironmentId: string | null;
@@ -110,6 +114,10 @@ interface AppState {
   clearWorkflowDraft: (workflowId: string) => void;
   isWorkflowDirty: (workflowId: string) => boolean;
   openEndpoint: (endpoint: Endpoint) => void;
+  /** Opens a new client-only "Untitled request" HTTP tab not attached to any collection. */
+  openUntitledEndpoint: () => Endpoint;
+  /** Swaps a tab (e.g. a just-saved untitled request) for a persisted endpoint in place. */
+  replaceEndpoint: (oldId: string, endpoint: Endpoint) => void;
   closeEndpoint: (
     endpointId: string,
     options?: { skipFixConfirmation?: boolean }
@@ -347,6 +355,9 @@ export const useAppStore = create<AppState>((set, get) => ({
       localStorage.setItem(SIDEBAR_COLLAPSED_STORAGE_KEY, collapsed ? '1' : '0');
     }
     set({ sidebarCollapsed: collapsed });
+  },
+  toggleSidebarCollapsed: () => {
+    get().setSidebarCollapsed(resolveSidebarToggle(get().sidebarCollapsed));
   },
   selectRailTab: (clickedTab) => {
     const { sidebarTab, sidebarCollapsed } = get();
@@ -691,12 +702,53 @@ export const useAppStore = create<AppState>((set, get) => ({
     set({ activeEnvironmentId: id });
   },
 
+  openUntitledEndpoint: () => {
+    const endpoint = createUntitledEndpoint(get().openEndpoints);
+    get().openEndpoint(endpoint);
+    return endpoint;
+  },
+
+  replaceEndpoint: (oldId, endpoint) => {
+    set((state) => {
+      const tabState = replaceEndpointInTabs(
+        {
+          openEndpoints: state.openEndpoints,
+          activeEndpointId: state.activeEndpointId,
+          activeEndpoint: state.activeEndpoint,
+          endpointDrafts: state.endpointDrafts,
+          endpointResponses: state.endpointResponses,
+        },
+        oldId,
+        endpoint
+      );
+      if (state.activeWorkspaceId) {
+        setStoredWorkspaceTabs(state.activeWorkspaceId, tabState);
+      }
+      if (tabState.activeEndpointId === endpoint.id) {
+        localStorage.setItem('api_lab_active_endpoint_id', endpoint.id);
+      }
+      const moved = (map: Record<string, any>) => {
+        if (!(oldId in map)) return map;
+        const next = { ...map, [endpoint.id]: map[oldId] };
+        delete next[oldId];
+        return next;
+      };
+      return {
+        ...tabState,
+        httpResponses: moved(state.httpResponses),
+        executedRequests: moved(state.executedRequests),
+      };
+    });
+  },
+
   openEndpoint: (endpoint) => {
     localStorage.setItem('api_lab_active_endpoint_id', endpoint.id);
     try {
-      const recency = loadPaletteRecency();
-      const updated = recordPaletteAction(recency, { id: endpoint.id, type: 'endpoint' });
-      savePaletteRecency(updated);
+      if (!isUntitledEndpoint(endpoint)) {
+        const recency = loadPaletteRecency();
+        const updated = recordPaletteAction(recency, { id: endpoint.id, type: 'endpoint' });
+        savePaletteRecency(updated);
+      }
     } catch {
       // ignore
     }

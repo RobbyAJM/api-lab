@@ -42,6 +42,7 @@ import {
   LayoutGrid,
   Lock,
   Maximize2,
+  Minimize2,
   Minus,
   MoreHorizontal,
   PanelRight,
@@ -96,6 +97,8 @@ import {
   createWorkflowId,
   duplicateWorkflowNode,
   findMissingEndpointNodeIds,
+  getNodeSizeBounds,
+  hasWorkflowContentChanged,
   isWorkflowEmpty,
   normalizeWorkflowDefinitionForDirtyCheck,
   validateWorkflowConnection,
@@ -118,6 +121,21 @@ import {
   getDefaultTargetHandleForNode,
 } from '../../utils/workflowTemplates';
 import { autoLayoutWorkflowNodes } from '../../utils/workflowLayout';
+import {
+  applyLoopContainment,
+  expandNodeRemovalWithChildren,
+  orderNodesParentFirst,
+} from '../../utils/workflowLoop';
+import {
+  getConsoleToggleTitle,
+  isMacPlatform,
+  isToggleConsoleShortcut,
+  removeEdgesById,
+  shouldDeleteSelectedEdges,
+  shouldExitFullScreenOnKey,
+  toggleFullScreenLayout,
+  type WorkflowEditorLayout,
+} from '../../utils/workflowEditorShortcuts';
 import {
   resolveConsoleFailureAutoOpen,
   type WorkflowConsoleTab,
@@ -143,6 +161,10 @@ import { WorkflowCollectionImportModal } from './WorkflowCollectionImportModal';
 import { WorkflowFilesDrawer } from './WorkflowFilesDrawer';
 import { WorkflowInspectorPanel } from './WorkflowInspectorPanel';
 import { WorkflowExecutionConsole } from './WorkflowExecutionConsole';
+import { WorkflowCollabCursors } from './WorkflowCollabCursors';
+import { EndpointConflictAlert } from '../request/EndpointConflictAlert';
+import { useWorkflowCollab } from '../../hooks/useWorkflowCollab';
+import { clientToFlowPoint } from '../../utils/workflowCollab';
 
 const NODE_TYPES = {
   workflowNode: WorkflowNodeCard,
@@ -200,6 +222,8 @@ function minimapNodeColor(node: Node): string {
       return '#fb923c';
     case 'note':
       return '#71717a';
+    case 'loop':
+      return '#27272a';
     default:
       return '#9ca3af';
   }
@@ -278,6 +302,12 @@ const WorkflowEditorInner: React.FC<{ workflow: Workflow }> = ({ workflow }) => 
   const setWorkflowDraft = useAppStore((s) => s.setWorkflowDraft);
   const clearWorkflowDraft = useAppStore((s) => s.clearWorkflowDraft);
   const openEndpoint = useAppStore((s) => s.openEndpoint);
+  const sidebarCollapsed = useAppStore((s) => s.sidebarCollapsed);
+  const setSidebarCollapsed = useAppStore((s) => s.setSidebarCollapsed);
+  const isMac = useMemo(
+    () => isMacPlatform(typeof navigator !== 'undefined' ? navigator.platform : undefined),
+    []
+  );
 
   const runtime = useWorkflowRunStore(
     (s) => s.runs[workflow.id] ?? EMPTY_WORKFLOW_RUNTIME
@@ -652,7 +682,8 @@ const WorkflowEditorInner: React.FC<{ workflow: Workflow }> = ({ workflow }) => 
   // Project domain nodes & edges with strict reference preservation + virtual empty-state pills
   const projectedDomainNodes = useMemo(() => {
     const projected = projectWorkflowNodesToReactFlow({
-      nodes: definition.nodes,
+      // React Flow requires Loop containers to precede their children
+      nodes: orderNodesParentFirst(definition.nodes) as WorkflowNode[],
       selectedNodeIds,
       measuredMap: measuredRef.current,
       nodeStates: runtime.nodeStates,
@@ -716,10 +747,34 @@ const WorkflowEditorInner: React.FC<{ workflow: Workflow }> = ({ workflow }) => 
     draftSyncRef.current?.setDragging(true);
   }, []);
 
-  const handleDragStop = useCallback(() => {
-    draftSyncRef.current?.setDragging(false);
-    commitHistorySnapshot(definitionRef.current);
-  }, [commitHistorySnapshot]);
+  const resolveNodeSize = useCallback((n: WorkflowNode) => {
+    const measured = measuredRef.current.get(n.id);
+    const bounds = getNodeSizeBounds(n.type);
+    return {
+      width: n.width ?? measured?.width ?? bounds.defaultWidth,
+      height: n.height ?? measured?.height ?? bounds.defaultHeight ?? bounds.minHeight,
+    };
+  }, []);
+
+  const handleDragStop = useCallback(
+    (_event?: unknown, _node?: unknown, draggedNodes?: Node[]) => {
+      draftSyncRef.current?.setDragging(false);
+      // Drop into / drag out of Loop containers
+      const movedIds = (draggedNodes || []).map((n) => n.id);
+      if (movedIds.length > 0) {
+        const before = definitionRef.current;
+        const next = applyLoopContainment(before, movedIds, resolveNodeSize);
+        if (next !== before) {
+          if (next.edges.length !== before.edges.length) {
+            showToast('Removed connections that crossed the Loop boundary', 2400);
+          }
+          updateDefinition(next, { recordHistory: false });
+        }
+      }
+      commitHistorySnapshot(definitionRef.current);
+    },
+    [commitHistorySnapshot, resolveNodeSize, updateDefinition, showToast]
+  );
 
   const onNodesChange: OnNodesChange<Node> = useCallback(
     (changes) => {
@@ -1038,12 +1093,14 @@ const WorkflowEditorInner: React.FC<{ workflow: Workflow }> = ({ workflow }) => 
         showToast('Cannot delete the only Start node');
         return;
       }
-      measuredRef.current.delete(nodeId);
+      // Deleting a Loop container also removes the nodes inside it
+      const removeIds = expandNodeRemovalWithChildren(definitionRef.current.nodes, [nodeId]);
+      for (const id of removeIds) measuredRef.current.delete(id);
       updateDefinition(
         (prev) => ({
           ...prev,
-          nodes: prev.nodes.filter((n) => n.id !== nodeId),
-          edges: prev.edges.filter((e) => e.source !== nodeId && e.target !== nodeId),
+          nodes: prev.nodes.filter((n) => !removeIds.has(n.id)),
+          edges: prev.edges.filter((e) => !removeIds.has(e.source) && !removeIds.has(e.target)),
         }),
         { recordHistory: true }
       );
@@ -1184,6 +1241,18 @@ const WorkflowEditorInner: React.FC<{ workflow: Workflow }> = ({ workflow }) => 
 
   const handleSave = useCallback(
     async (forceVersion?: number) => {
+      // Only persist (and bump the version) when content actually changed
+      if (
+        forceVersion === undefined &&
+        !hasWorkflowContentChanged(
+          { name: workflow.name, description: workflow.description, definition: workflow.definition },
+          { name: name.trim() || workflow.name, description, definition: definitionRef.current }
+        )
+      ) {
+        clearWorkflowDraft(workflow.id);
+        showToast('No changes to save', 1600);
+        return;
+      }
       setSaving(true);
       setStatusMessage(null);
       try {
@@ -1224,6 +1293,8 @@ const WorkflowEditorInner: React.FC<{ workflow: Workflow }> = ({ workflow }) => 
     [
       workflow.id,
       workflow.name,
+      workflow.description,
+      workflow.definition,
       name,
       description,
       clearWorkflowDraft,
@@ -1398,6 +1469,99 @@ const WorkflowEditorInner: React.FC<{ workflow: Workflow }> = ({ workflow }) => 
     }
   }, [workflow.id, refetchRuns, queryClient, activeWorkspaceId, showToast]);
 
+  // Full screen: collapse main sidebar, console and right panel, then fit the flow.
+  // Toggling again (or Esc) restores the exact previous layout.
+  const [fullScreenSaved, setFullScreenSaved] = useState<WorkflowEditorLayout | null>(null);
+  const fullScreenSavedRef = useRef<WorkflowEditorLayout | null>(null);
+  fullScreenSavedRef.current = fullScreenSaved;
+  const handleToggleFullScreen = useCallback(() => {
+    const { layout, saved } = toggleFullScreenLayout(
+      { sidebarCollapsed, consoleExpanded, rightDrawer },
+      fullScreenSavedRef.current
+    );
+    if (layout.sidebarCollapsed !== sidebarCollapsed) setSidebarCollapsed(layout.sidebarCollapsed);
+    setConsoleExpanded(layout.consoleExpanded);
+    setRightDrawer(layout.rightDrawer);
+    setFullScreenSaved(saved);
+    fullScreenSavedRef.current = saved;
+    // Fit after the panels have collapsed/expanded so the canvas has its final size
+    window.setTimeout(() => {
+      void fitView({ padding: 0.22, maxZoom: 1.05, duration: 220 });
+    }, 80);
+  }, [sidebarCollapsed, consoleExpanded, rightDrawer, setSidebarCollapsed, fitView]);
+
+  // Leaving the editor while in full screen gives the sidebar back
+  useEffect(() => {
+    return () => {
+      const saved = fullScreenSavedRef.current;
+      if (saved && !saved.sidebarCollapsed) setSidebarCollapsed(false);
+    };
+  }, [setSidebarCollapsed]);
+
+  const handleDeleteSelectedEdges = useCallback(() => {
+    const ids = selectedEdgeIdsRef.current;
+    if (ids.size === 0) return;
+    updateDefinition(
+      (prev) => {
+        const nextEdges = removeEdgesById(prev.edges, ids);
+        return nextEdges === prev.edges ? prev : { ...prev, edges: nextEdges };
+      },
+      { recordHistory: true }
+    );
+    updateSelectedEdgeIds(EMPTY_ID_SET);
+  }, [updateDefinition, updateSelectedEdgeIds]);
+
+  const handleEdgeClick = useCallback(
+    (_event: React.MouseEvent, edge: Edge) => {
+      if (edge.id.startsWith('__qs_')) return;
+      updateSelectedEdgeIds(new Set([edge.id]));
+      if (selectedNodeIdsRef.current.size > 0) updateSelectedNodeIds(EMPTY_ID_SET);
+    },
+    [updateSelectedEdgeIds, updateSelectedNodeIds]
+  );
+
+  // Ctrl/Cmd+` toggles the console; Esc exits full screen; Delete/Backspace removes a selected connection
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (isToggleConsoleShortcut(e)) {
+        e.preventDefault();
+        setConsoleExpanded((prev) => !prev);
+        return;
+      }
+      const editable = isEditableKeyboardTarget(e.target);
+      if (
+        shouldExitFullScreenOnKey(e, {
+          isFullScreen: fullScreenSavedRef.current !== null,
+          isEditableTarget: editable,
+          hasOpenOverlay: pickerOpen || collectionImportOpen || runMenuOpen,
+        })
+      ) {
+        e.preventDefault();
+        handleToggleFullScreen();
+        return;
+      }
+      if (
+        shouldDeleteSelectedEdges(e, {
+          selectedEdgeCount: selectedEdgeIdsRef.current.size,
+          isEditableTarget: editable,
+          canvasLocked,
+        })
+      ) {
+        e.preventDefault();
+        handleDeleteSelectedEdges();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    handleToggleFullScreen,
+    handleDeleteSelectedEdges,
+    pickerOpen,
+    collectionImportOpen,
+    runMenuOpen,
+    canvasLocked,
+  ]);
+
   // Keyboard shortcuts: Ctrl+S, Ctrl+Enter, Ctrl+Z, Ctrl+Shift+Z / Ctrl+Y, Ctrl+D
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -1488,6 +1652,49 @@ const WorkflowEditorInner: React.FC<{ workflow: Workflow }> = ({ workflow }) => 
     ]
   );
 
+  // --- Real-time collaboration (logic lives in useWorkflowCollab / utils/workflowCollab) ---
+  const { getViewport } = useReactFlow();
+  const savedDigestRef = useRef(savedDefinitionDigest);
+  savedDigestRef.current = savedDefinitionDigest;
+  const workflowPropRef = useRef(workflow);
+  workflowPropRef.current = workflow;
+  const handleCollabRemoteSaved = useCallback(
+    (version: number, savedDefinition: WorkflowDefinition) => {
+      setCurrentVersion(version);
+      currentVersionRef.current = version;
+      setConflictRemote(null);
+      draftSyncRef.current?.markSaved(savedDefinition);
+      clearWorkflowDraft(workflow.id);
+      updateOpenWorkflow({ ...workflowPropRef.current, version, definition: savedDefinition });
+    },
+    [workflow.id, clearWorkflowDraft, updateOpenWorkflow]
+  );
+  const collab = useWorkflowCollab({
+    workflowId: workflow.id,
+    definition,
+    getDefinition: useCallback(() => definitionRef.current, []),
+    applyRemoteDefinition: useCallback((next: WorkflowDefinition) => updateDefinition(next), [updateDefinition]),
+    normalizeDefinition: useCallback(
+      (def: WorkflowDefinition) => normalizeWorkflowDefinition(def, createDefaultWorkflowDefinition),
+      []
+    ),
+    hasLocalDraft: useCallback(
+      () => normalizeWorkflowDefinitionForDirtyCheck(definitionRef.current) !== savedDigestRef.current,
+      []
+    ),
+    onRemoteSaved: handleCollabRemoteSaved,
+    selectedNodeId: primarySelectedNodeId,
+    inspectorOpen: rightDrawer === 'inspector',
+  });
+  const { reportPointer } = collab;
+  const handleCanvasPointerMove = useCallback(
+    (e: React.MouseEvent<HTMLDivElement>) => {
+      reportPointer(clientToFlowPoint(e, e.currentTarget.getBoundingClientRect(), getViewport()));
+    },
+    [reportPointer, getViewport]
+  );
+  const handleCanvasPointerLeave = useCallback(() => reportPointer(null), [reportPointer]);
+
   const currentNodeIds = useMemo(
     () => new Set(definition.nodes.map((n) => n.id)),
     [definition.nodes]
@@ -1548,6 +1755,7 @@ const WorkflowEditorInner: React.FC<{ workflow: Workflow }> = ({ workflow }) => 
                 · {statusMessage}
               </span>
             )}
+            <EndpointConflictAlert users={collab.others} subject="workflow" />
           </div>
 
           <div className="flex items-center gap-1.5 flex-shrink-0">
@@ -1692,6 +1900,8 @@ const WorkflowEditorInner: React.FC<{ workflow: Workflow }> = ({ workflow }) => 
             onDragOver={handleCanvasDragOver}
             onDragLeave={handleCanvasDragLeave}
             onDrop={handleCanvasDrop}
+            onMouseMove={handleCanvasPointerMove}
+            onMouseLeave={handleCanvasPointerLeave}
             className={`flex-1 relative min-w-0 min-h-0 transition-shadow ${
               isDragOverCanvas ? 'ring-2 ring-inset ring-primary/60' : ''
             }`}
@@ -1714,6 +1924,8 @@ const WorkflowEditorInner: React.FC<{ workflow: Workflow }> = ({ workflow }) => 
               onSelectionDragStart={handleDragStart}
               onSelectionDragStop={handleDragStop}
               onPaneClick={handlePaneClick}
+              onEdgeClick={handleEdgeClick}
+              elevateEdgesOnSelect
               nodesDraggable={!canvasLocked}
               nodesConnectable={!canvasLocked}
               elementsSelectable
@@ -1738,6 +1950,12 @@ const WorkflowEditorInner: React.FC<{ workflow: Workflow }> = ({ workflow }) => 
                 zoomable
               />
             </ReactFlow>
+
+            <WorkflowCollabCursors
+              cursors={collab.cursors}
+              participants={collab.participants}
+              nodes={definition.nodes}
+            />
 
             {/* Top-Right Floating Vertical Utility Rail (matching reference images 1 & 2) */}
             <div className="absolute top-3 right-3 z-10 flex flex-col bg-zinc-900/95 border border-zinc-800 rounded-[6px] p-1 gap-0.5 shadow-lg select-none">
@@ -1831,12 +2049,17 @@ const WorkflowEditorInner: React.FC<{ workflow: Workflow }> = ({ workflow }) => 
 
               <button
                 type="button"
-                onClick={() => void fitView({ padding: 0.22, maxZoom: 1.05, duration: 220 })}
-                className="w-7 h-7 rounded-[4px] flex items-center justify-center text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 transition-colors"
-                title="Fit Workflow to View"
-                aria-label="Fit Workflow to View"
+                onClick={handleToggleFullScreen}
+                aria-pressed={fullScreenSaved !== null}
+                className={`w-7 h-7 rounded-[4px] flex items-center justify-center transition-colors ${
+                  fullScreenSaved
+                    ? 'bg-zinc-800 text-primary'
+                    : 'text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800'
+                }`}
+                title={fullScreenSaved ? 'Exit full screen (Esc)' : 'Full screen'}
+                aria-label={fullScreenSaved ? 'Exit full screen' : 'Full screen'}
               >
-                <Maximize2 size={13} />
+                {fullScreenSaved ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
               </button>
               <button
                 type="button"
@@ -1899,8 +2122,9 @@ const WorkflowEditorInner: React.FC<{ workflow: Workflow }> = ({ workflow }) => 
                     ? 'bg-zinc-800 text-zinc-100'
                     : 'text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800'
                 }`}
-                title="Execution Console & Run History"
-                aria-label="Execution Console & Run History"
+                title={getConsoleToggleTitle(consoleExpanded, isMac)}
+                aria-label={consoleExpanded ? 'Hide Console' : 'Show Console'}
+                aria-pressed={consoleExpanded}
               >
                 <History size={13} />
                 {runtime.status !== 'idle' && (
@@ -2073,6 +2297,7 @@ const WorkflowEditorInner: React.FC<{ workflow: Workflow }> = ({ workflow }) => 
             requestedStepId={consoleRequestedStepId}
             requestNonce={consoleRequestNonce}
             onToggleExpand={() => setConsoleExpanded((prev) => !prev)}
+            hideConsoleTitle={getConsoleToggleTitle(true, isMac)}
             onClear={() => {
               lastAutoOpenedFailureKeyRef.current = null;
               setConsoleRequestedStepId(null);

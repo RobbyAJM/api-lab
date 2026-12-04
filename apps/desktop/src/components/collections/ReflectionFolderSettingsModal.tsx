@@ -1,11 +1,20 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useAppStore } from '../../store/useAppStore';
 import { apiRequest } from '../../api/client';
 import { VariableInput } from '../common/VariableInput';
 import { getFolderGrpcUrl, cascadeUpdateFolderGrpcAddress, getDescendantFolderIds } from '../../utils/folderTree';
 import { DEFAULT_GRPC_SERVER_ADDRESS } from '../../utils/grpcReflectionGenerator';
-import type { Collection, CollectionFolder, Endpoint, VariableResponse } from '@api-lab/api-types';
+import type {
+  Collection,
+  CollectionAuthSettings,
+  CollectionFolder,
+  Endpoint,
+  VariableResponse,
+} from '@api-lab/api-types';
+import { resolveInheritedAuth } from '../../utils/folderSettings';
+import { authFormFromSettings, withFolderAuth, type AuthFormState } from '../../utils/folderAuth';
+import { FolderAuthPanel, FolderSettingsTabs } from './FolderAuthPanel';
 import { X, Settings, Save, Info } from 'lucide-react';
 
 export const ReflectionFolderSettingsModal: React.FC = () => {
@@ -57,15 +66,28 @@ export const ReflectionFolderSettingsModal: React.FC = () => {
   const [folderName, setFolderName] = useState('');
   const [serverAddress, setServerAddress] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const [activeTab, setActiveTab] = useState<'general' | 'auth'>('general');
+  const [authForm, setAuthForm] = useState<AuthFormState>(() => authFormFromSettings(undefined));
+
+  useEffect(() => {
+    setActiveTab('general');
+  }, [folderId]);
 
   useEffect(() => {
     if (folder) {
       setFolderName(folder.name || '');
       const addr = getFolderGrpcUrl(folder, collection?.settings) || '';
       setServerAddress(addr);
+      setAuthForm(authFormFromSettings(folder.settings?.auth as CollectionAuthSettings | undefined));
       setError(null);
     }
   }, [folder, collection]);
+
+  // What this folder would inherit when its auth is set to "inherit"
+  const parentResolvedAuth = useMemo(
+    () => (folder ? resolveInheritedAuth(collection, folders, folder.parent_folder_id) : null),
+    [folder, collection, folders]
+  );
 
   const saveMutation = useMutation({
     mutationFn: async () => {
@@ -84,6 +106,7 @@ export const ReflectionFolderSettingsModal: React.FC = () => {
         body: JSON.stringify({
           name: trimmedName,
           grpc_url: trimmedAddr,
+          settings: withFolderAuth(folder?.settings as Record<string, any> | undefined, authForm),
         }),
       });
 
@@ -173,6 +196,13 @@ export const ReflectionFolderSettingsModal: React.FC = () => {
           </button>
         </div>
 
+        <FolderSettingsTabs
+          active={activeTab}
+          onChange={setActiveTab}
+          authType={authForm.authType}
+          generalIcon={<Settings size={12} />}
+        />
+
         {/* Form Body */}
         <div className="p-4 space-y-3.5 text-xs">
           {error && (
@@ -180,6 +210,19 @@ export const ReflectionFolderSettingsModal: React.FC = () => {
               {error}
             </div>
           )}
+
+          {activeTab === 'auth' && (
+            <FolderAuthPanel
+              value={authForm}
+              onChange={setAuthForm}
+              parentResolvedAuth={parentResolvedAuth}
+              variables={envVars}
+              disabled={saveMutation.isPending}
+            />
+          )}
+
+          {activeTab === 'general' && (
+          <>
 
           {/* Folder Name */}
           <div>
@@ -219,6 +262,8 @@ export const ReflectionFolderSettingsModal: React.FC = () => {
               Updating it here updates all descendant endpoints at once.
             </span>
           </div>
+          </>
+          )}
         </div>
 
         {/* Footer Actions */}

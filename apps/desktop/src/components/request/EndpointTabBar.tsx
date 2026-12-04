@@ -14,6 +14,7 @@ import { useFixSessionStore } from '../../store/useFixSessionStore';
 import { useWorkflowRunStore } from '../../store/useWorkflowRunStore';
 import { disconnectFixSession } from '../../utils/fixSessionManager';
 import { isFixSessionActive } from '../../utils/fixSession';
+import { isUntitledEndpoint } from '../../utils/untitledRequest';
 
 export const EndpointTabBar: React.FC = () => {
   const queryClient = useQueryClient();
@@ -32,7 +33,7 @@ export const EndpointTabBar: React.FC = () => {
     closeWorkflow,
     isWorkflowDirty,
     activeWorkspaceId,
-    setEndpointSearchOpen,
+    openUntitledEndpoint,
   } = useAppStore();
 
   const [contextMenu, setContextMenu] = useState<{
@@ -109,9 +110,9 @@ export const EndpointTabBar: React.FC = () => {
       <div className="flex items-center justify-between h-9 px-3 bg-zinc-950 border-b border-zinc-800/80 select-none flex-shrink-0">
         <button
           type="button"
-          onClick={() => setEndpointSearchOpen(true)}
+          onClick={() => openUntitledEndpoint()}
           className="flex items-center gap-1.5 text-xs text-zinc-500 hover:text-zinc-300 py-1 px-2 rounded hover:bg-zinc-900 transition"
-          title="Search Endpoints (Ctrl+K)"
+          title="New untitled request"
         >
           <Plus size={13} />
           <span>New Request</span>
@@ -350,9 +351,9 @@ export const EndpointTabBar: React.FC = () => {
 
           <button
             type="button"
-            onClick={() => setEndpointSearchOpen(true)}
+            onClick={() => openUntitledEndpoint()}
             className="p-1.5 mx-1 text-zinc-500 hover:text-zinc-200 hover:bg-zinc-900 rounded transition flex-shrink-0"
-            title="Search Endpoints (Ctrl+K)"
+            title="New untitled request"
           >
             <Plus size={13} />
           </button>
@@ -562,7 +563,15 @@ export const EndpointTabBar: React.FC = () => {
               <div className="space-y-1">
                 <h3 className="text-sm font-semibold text-zinc-100">Unsaved Changes</h3>
                 <p className="text-xs text-zinc-400 leading-relaxed">
-                  Endpoint <span className="text-zinc-200 font-medium">"{confirmEndpoint.name}"</span> has unsaved changes. Closing this tab will discard them.
+                  {isUntitledEndpoint(confirmEndpoint) ? (
+                    <>
+                      Request <span className="text-zinc-200 font-medium">"{confirmEndpoint.name}"</span> was never saved to a collection. Closing this tab will discard it.
+                    </>
+                  ) : (
+                    <>
+                      Endpoint <span className="text-zinc-200 font-medium">"{confirmEndpoint.name}"</span> has unsaved changes. Closing this tab will discard them.
+                    </>
+                  )}
                 </p>
               </div>
             </div>

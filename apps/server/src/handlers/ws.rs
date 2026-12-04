@@ -22,9 +22,21 @@ pub async fn ws_handler(
     Query(query): Query<WsAuthQuery>,
     State(state): State<SharedState>,
 ) -> Result<impl IntoResponse, ApiError> {
-    let token_hash = hash_token_sha256(&query.token);
+    let presence_user = authenticate_ws_token(&state.pool, &query.token).await?;
 
-    // Verify session
+    // Verify workspace membership
+    let _ = get_workspace_role(&state.pool, workspace_id, presence_user.user_id).await?;
+
+    Ok(ws.on_upgrade(move |socket| handle_socket(socket, workspace_id, presence_user, state)))
+}
+
+/// Resolves a WebSocket `?token=` session token to its user, exactly like the REST
+/// `Authorization: Bearer` extractor does (valid, unexpired session).
+pub async fn authenticate_ws_token(
+    pool: &sqlx::PgPool,
+    token: &str,
+) -> Result<PresenceUser, ApiError> {
+    let token_hash = hash_token_sha256(token);
     let user_row = sqlx::query!(
         r#"
         SELECT u.id, u.name, u.email, u.avatar
@@ -34,23 +46,18 @@ pub async fn ws_handler(
         "#,
         token_hash
     )
-    .fetch_optional(&state.pool)
+    .fetch_optional(pool)
     .await
     .map_err(ApiError::Database)?
     .ok_or_else(|| ApiError::Unauthorized("invalid session token".into()))?;
 
-    // Verify workspace membership
-    let _ = get_workspace_role(&state.pool, workspace_id, user_row.id).await?;
-
-    let presence_user = PresenceUser {
+    Ok(PresenceUser {
         user_id: user_row.id,
         name: user_row.name,
         email: user_row.email,
         avatar: user_row.avatar,
         current_location: None,
-    };
-
-    Ok(ws.on_upgrade(move |socket| handle_socket(socket, workspace_id, presence_user, state)))
+    })
 }
 
 async fn handle_socket(

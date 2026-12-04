@@ -11,6 +11,7 @@ import {
   Play,
   Radio,
   Search,
+  Repeat,
   Send,
   ShieldCheck,
   SlidersHorizontal,
@@ -87,6 +88,12 @@ const NODE_ITEMS: Array<{
     label: 'Transform / Delay',
     desc: 'Map vars, script, wait',
     icon: <SlidersHorizontal size={12} className="text-zinc-300" />,
+  },
+  {
+    type: 'loop',
+    label: 'Loop / For',
+    desc: 'Repeat inner nodes N times',
+    icon: <Repeat size={12} className="text-sky-400" />,
   },
   {
     type: 'fix_send',

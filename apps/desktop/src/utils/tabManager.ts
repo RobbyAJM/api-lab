@@ -377,6 +377,39 @@ export function updateEndpointInTabs(state: TabState, updated: Endpoint): TabSta
 }
 
 /**
+ * Replaces a tab in place (same position) with a different endpoint, e.g. when an
+ * untitled request is persisted and receives its server id. The old draft is dropped
+ * (the new endpoint's config is the saved state) and cached responses move to the new id.
+ */
+export function replaceEndpointInTabs(state: TabState, oldId: string, next: Endpoint): TabState {
+  const idx = state.openEndpoints.findIndex((e) => e.id === oldId);
+  if (idx === -1) return openEndpointInTabs(state, next);
+
+  const nextOpen = state.openEndpoints
+    .filter((e, i) => i === idx || e.id !== next.id)
+    .map((e) => (e.id === oldId ? next : e));
+
+  const nextDrafts = { ...(state.endpointDrafts || {}) };
+  delete nextDrafts[oldId];
+  delete nextDrafts[next.id];
+
+  const nextResponses = { ...(state.endpointResponses || {}) };
+  if (nextResponses[oldId]) {
+    nextResponses[next.id] = nextResponses[oldId];
+    delete nextResponses[oldId];
+  }
+
+  const wasActive = state.activeEndpointId === oldId;
+  return {
+    openEndpoints: nextOpen,
+    activeEndpointId: wasActive ? next.id : state.activeEndpointId,
+    activeEndpoint: wasActive ? next : state.activeEndpoint,
+    endpointDrafts: nextDrafts,
+    endpointResponses: nextResponses,
+  };
+}
+
+/**
  * Bulk-synchronizes open endpoint tabs (and activeEndpoint) with updated server records
  * without opening tabs that are not already open.
  */

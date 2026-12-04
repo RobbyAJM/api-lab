@@ -381,7 +381,8 @@ export type WorkflowNodeType =
   | 'condition'
   | 'transform'
   | 'file_asset'
-  | 'note';
+  | 'note'
+  | 'loop';
 
 export type WorkflowRunMode = 'test' | 'live';
 export type WorkflowRunStatus = 'passed' | 'failed' | 'stopped' | 'error';
@@ -537,6 +538,11 @@ export interface WorkflowNodeData {
   script?: string;
   extractors?: WorkflowExtractorRule[];
 
+  /** Loop / For container node: runs child nodes `loop_count` times */
+  loop_count?: number;
+  /** Keep iterating after an iteration fails (default: stop at the first failed iteration) */
+  loop_continue_on_error?: boolean;
+
   /** File asset node */
   workflow_file_id?: string;
   file_name?: string;
@@ -550,6 +556,8 @@ export interface WorkflowNode {
   position: { x: number; y: number };
   width?: number;
   height?: number;
+  /** Container node id (Loop). When set, `position` is relative to the parent container. */
+  parentId?: string;
   data: WorkflowNodeData;
 }
 
@@ -644,6 +652,11 @@ export interface WorkflowRunStepSummary {
   assertionsFailed: number;
   failedAssertions?: string[];
   triggerIndex?: number;
+  /** Entry (Start) node that triggered this step */
+  startNodeId?: string;
+  startNodeLabel?: string;
+  /** Zero-based loop iteration that produced this step (inside a Loop container) */
+  loopIndex?: number;
 }
 
 export interface WorkflowRunSummaryMeta {

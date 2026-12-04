@@ -19,6 +19,7 @@ interface VariableInputProps {
   inputClassName?: string;
   disabled?: boolean;
   maskValue?: boolean;
+  onPaste?: (event: React.ClipboardEvent<HTMLInputElement>) => void;
 }
 
 export const VariableInput: React.FC<VariableInputProps> = ({
@@ -31,6 +32,7 @@ export const VariableInput: React.FC<VariableInputProps> = ({
   inputClassName = '',
   disabled = false,
   maskValue = false,
+  onPaste,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const backdropRef = useRef<HTMLDivElement>(null);
@@ -259,6 +261,7 @@ export const VariableInput: React.FC<VariableInputProps> = ({
         onBlur={() => {
           setTimeout(() => setCompletionState(null), 150);
         }}
+        onPaste={onPaste}
         onMouseMove={handleMouseMove}
         onMouseLeave={handleMouseLeave}
         onKeyDown={(e) => {

@@ -22,6 +22,7 @@ export const CommandPaletteModal: React.FC = () => {
     setCommandPaletteOpen,
     setEndpointSearchOpen,
     setSidebarTab,
+    toggleSidebarCollapsed,
     openEndpoint,
     closeEndpoint,
     closeWorkflow,
@@ -85,6 +86,9 @@ export const CommandPaletteModal: React.FC = () => {
         break;
       case 'open_workflows_tab':
         setSidebarTab('workflows');
+        break;
+      case 'toggle_sidebar':
+        toggleSidebarCollapsed();
         break;
       case 'close_tab':
         if (activeWorkbenchTabKind === 'workflow' && activeWorkflowId) {

@@ -1,4 +1,5 @@
 import type { PresenceUser, PresenceUserLocation, Endpoint, Workflow } from '@api-lab/api-types';
+import { isUntitledEndpoint } from './untitledRequest.ts';
 
 export function sortPresenceUsers(
   users: PresenceUser[],
@@ -119,7 +120,8 @@ export function computeCurrentLocation(params: ComputeLocationParams): PresenceU
     const httpMethod = (cfg.method || 'GET').toUpperCase();
     return {
       location_type: 'http',
-      endpoint_id: ep.id,
+      // Untitled tabs have a client-only id; the server expects a UUID
+      ...(isUntitledEndpoint(ep) ? {} : { endpoint_id: ep.id }),
       name: ep.name,
       method: httpMethod,
     };
@@ -281,25 +283,36 @@ export function findConflictingUsers(
   return Array.from(dedupedMap.values()).sort((a, b) => a.name.localeCompare(b.name));
 }
 
-export function formatConflictWarning(conflictingUsers: PresenceUser[]): {
+export type PresenceSubject = 'endpoint' | 'workflow';
+
+export function formatConflictWarning(
+  conflictingUsers: PresenceUser[],
+  subject: PresenceSubject = 'endpoint'
+): {
   shortLabel: string;
   fullMessage: string;
 } {
   if (conflictingUsers.length === 0) {
     return { shortLabel: '', fullMessage: '' };
   }
+  // Workflows are edited live (changes sync in real time); endpoints are not.
+  const verb = subject === 'workflow' ? 'editing' : 'viewing';
+  const consequence =
+    subject === 'workflow'
+      ? 'Changes sync live between editors.'
+      : 'Unsaved changes may overwrite each other.';
   if (conflictingUsers.length === 1) {
     const name = conflictingUsers[0].name;
     return {
-      shortLabel: `${name} viewing`,
-      fullMessage: `${name} is currently viewing this endpoint. Unsaved changes may overwrite each other.`,
+      shortLabel: `${name} ${verb}`,
+      fullMessage: `${name} is currently ${verb} this ${subject}. ${consequence}`,
     };
   }
   const firstName = conflictingUsers[0].name;
   const others = conflictingUsers.length - 1;
   const namesList = conflictingUsers.map((u) => u.name).join(', ');
   return {
-    shortLabel: `${firstName} +${others} viewing`,
-    fullMessage: `${namesList} are currently viewing this endpoint. Unsaved changes may overwrite each other.`,
+    shortLabel: `${firstName} +${others} ${verb}`,
+    fullMessage: `${namesList} are currently ${verb} this ${subject}. ${consequence}`,
   };
 }
