@@ -1,5 +1,6 @@
 import type { WorkflowEdge, WorkflowNode } from '@api-lab/api-types';
 import { getNodeSizeBounds } from './workflowSchema.ts';
+import { LOOP_LAYOUT_PADDING } from './workflowLoop.ts';
 
 export interface AutoLayoutOptions {
   startX?: number;
@@ -29,6 +30,10 @@ function getEffectiveNodeSize(
 /**
  * Computes a deterministic, size-aware left-to-right layered layout (Kahn topological
  * layering with barycenter vertical ordering) so manually resized nodes never overlap.
+ *
+ * Layout is hierarchical: children of each Loop container are arranged inside the loop
+ * body (positions stay loop-relative) and the loop is resized to fit them; then the
+ * top-level graph is arranged using those loop sizes. Children never leave their loop.
  */
 export function autoLayoutWorkflowNodes(
   nodes: WorkflowNode[],
@@ -36,6 +41,55 @@ export function autoLayoutWorkflowNodes(
   options: AutoLayoutOptions = {}
 ): WorkflowNode[] {
   if (nodes.length === 0) return [];
+
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+  const isChild = (n: WorkflowNode) => Boolean(n.parentId && byId.has(n.parentId));
+  const updated = new Map<string, WorkflowNode>();
+
+  // 1. Arrange each loop's children inside its body and size the loop to fit them.
+  for (const loop of nodes) {
+    if (loop.type !== 'loop') continue;
+    const children = nodes.filter((n) => n.parentId === loop.id);
+    if (children.length === 0) continue;
+    const childPositions = layoutLayer(children, edges, {
+      ...options,
+      startX: LOOP_LAYOUT_PADDING.left,
+      startY: LOOP_LAYOUT_PADDING.top,
+    });
+    let maxX = 0;
+    let maxY = 0;
+    for (const child of children) {
+      const pos = childPositions.get(child.id) ?? child.position;
+      const size = getEffectiveNodeSize(child, options.measuredSizes);
+      maxX = Math.max(maxX, pos.x + size.width);
+      maxY = Math.max(maxY, pos.y + size.height);
+      updated.set(child.id, { ...child, position: pos });
+    }
+    const bounds = getNodeSizeBounds('loop');
+    updated.set(loop.id, {
+      ...loop,
+      width: Math.max(bounds.minWidth, Math.ceil(maxX + LOOP_LAYOUT_PADDING.right)),
+      height: Math.max(bounds.minHeight, Math.ceil(maxY + LOOP_LAYOUT_PADDING.bottom)),
+    });
+  }
+
+  // 2. Arrange the top-level graph with the (possibly resized) loops.
+  const topLevel = nodes.filter((n) => !isChild(n)).map((n) => updated.get(n.id) ?? n);
+  const topPositions = layoutLayer(topLevel, edges, options);
+  for (const node of topLevel) {
+    updated.set(node.id, { ...node, position: topPositions.get(node.id) ?? node.position });
+  }
+
+  return nodes.map((node) => updated.get(node.id) ?? node);
+}
+
+/** Flat layered layout of one level (top-level nodes, or the children of one loop). */
+function layoutLayer(
+  nodes: readonly WorkflowNode[],
+  edges: readonly WorkflowEdge[],
+  options: AutoLayoutOptions
+): Map<string, { x: number; y: number }> {
+  if (nodes.length === 0) return new Map();
 
   const startX = options.startX ?? 80;
   const startY = options.startY ?? 100;
@@ -166,8 +220,5 @@ export function autoLayoutWorkflowNodes(
     cursorX += stepX;
   }
 
-  return nodes.map((node) => ({
-    ...node,
-    position: positions.get(node.id) || node.position,
-  }));
+  return positions;
 }

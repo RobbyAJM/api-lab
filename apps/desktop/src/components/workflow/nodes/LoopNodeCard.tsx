@@ -7,7 +7,7 @@ import {
   normalizeLoopCount,
 } from '../../../utils/workflowLoop';
 import { getNodePortLayout } from '../../../utils/workflowSchema';
-import { useWorkflowCanvasActions } from '../WorkflowCanvasContext';
+import { useLoopDropHint, useWorkflowCanvasActions } from '../WorkflowCanvasContext';
 import type { WorkflowCanvasNodeData } from '../WorkflowNodeCard';
 import { WorkflowNodeFrame } from '../WorkflowNodeFrame';
 
@@ -20,6 +20,24 @@ interface LoopNodeCardProps {
 }
 
 const PORTS = getNodePortLayout('loop');
+
+const DROP_HINT_LABEL = {
+  enter: 'Release to add',
+  keep: 'Alt+drag to move out',
+  leave: 'Release to move out',
+} as const;
+
+const DROP_HINT_OUTLINE = {
+  enter: 'border-primary bg-primary/[0.06]',
+  keep: 'border-primary/45',
+  leave: 'border-amber-500/80 bg-amber-500/[0.04]',
+} as const;
+
+const DROP_HINT_TEXT = {
+  enter: 'text-primary',
+  keep: 'text-zinc-400',
+  leave: 'text-amber-400',
+} as const;
 
 /**
  * Loop / For container. Child nodes are rendered by React Flow on top of this card
@@ -34,6 +52,7 @@ export const LoopNodeCard: React.FC<LoopNodeCardProps> = ({ id, data, selected, 
   const isRunning = live?.status === 'running';
   const isFailed = live?.status === 'failed';
   const isStopped = live?.status === 'stopped';
+  const dropHint = useLoopDropHint(id);
 
   return (
     <WorkflowNodeFrame
@@ -51,6 +70,14 @@ export const LoopNodeCard: React.FC<LoopNodeCardProps> = ({ id, data, selected, 
           <span className="text-xs font-semibold text-zinc-100 truncate">{data.label || 'Loop'}</span>
         </div>
         <div className="flex items-center gap-2 flex-shrink-0">
+          {dropHint && (
+            <span
+              className={`text-[10px] font-sans font-medium ${DROP_HINT_TEXT[dropHint]}`}
+              aria-live="polite"
+            >
+              {DROP_HINT_LABEL[dropHint]}
+            </span>
+          )}
           {progress && (
             <span
               className={`text-[10px] font-mono tabular-nums ${
@@ -115,8 +142,17 @@ export const LoopNodeCard: React.FC<LoopNodeCardProps> = ({ id, data, selected, 
       />
 
       <div className="flex-1 min-h-0 px-3 py-2 text-[10px] font-sans text-zinc-500 pointer-events-none">
-        Drag nodes here · they run once per iteration with {'{{loop.index}}'}
+        Drag nodes here · they run once per iteration with {'{{loop.index}}'} · Alt+drag to move a
+        node out
       </div>
+
+      {/* Drop feedback while a node is dragged: join / stays glued / leaves this loop */}
+      {dropHint && (
+        <div
+          aria-hidden="true"
+          className={`absolute inset-0 rounded-[6px] border border-dashed pointer-events-none transition-colors duration-100 ${DROP_HINT_OUTLINE[dropHint]}`}
+        />
+      )}
     </WorkflowNodeFrame>
   );
 };

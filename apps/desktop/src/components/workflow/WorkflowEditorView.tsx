@@ -123,7 +123,10 @@ import {
 import { autoLayoutWorkflowNodes } from '../../utils/workflowLayout';
 import {
   applyLoopContainment,
+  clampLoopSizeToChildren,
+  computeLoopDropHint,
   expandNodeRemovalWithChildren,
+  isAltDragEvent,
   orderNodesParentFirst,
 } from '../../utils/workflowLoop';
 import {
@@ -144,8 +147,10 @@ import { getBuildTimeAppVersion } from '../../utils/appVersion';
 import { buildWorkflowRunPayload } from '../../utils/workflowRunHistory';
 import { FloatingPortal } from '../common/FloatingPortal';
 import {
+  LoopDropHintContext,
   WorkflowCanvasProvider,
   type ActiveConnectionDrag,
+  type LoopDropHints,
   type WorkflowCanvasContextValue,
   type WorkflowInspectorTab,
 } from './WorkflowCanvasContext';
@@ -756,14 +761,42 @@ const WorkflowEditorInner: React.FC<{ workflow: Workflow }> = ({ workflow }) => 
     };
   }, []);
 
+  const [loopDropHints, setLoopDropHints] = useState<LoopDropHints>(null);
+  const loopDropHintKeyRef = useRef('');
+  const updateLoopDropHints = useCallback((hints: LoopDropHints) => {
+    const key = hints ? JSON.stringify(hints) : '';
+    if (key === loopDropHintKeyRef.current) return;
+    loopDropHintKeyRef.current = key;
+    setLoopDropHints(hints);
+  }, []);
+
+  // Live feedback: which Loop the dragged node will join, stay glued to, or leave (Alt)
+  const handleNodeDrag = useCallback(
+    (event: React.MouseEvent | MouseEvent | TouchEvent, dragged: Node) => {
+      const domain = definitionRef.current.nodes.find((n) => n.id === dragged.id);
+      if (!domain) return;
+      const live: WorkflowNode = { ...domain, position: dragged.position };
+      const nodes = definitionRef.current.nodes.map((n) => (n.id === live.id ? live : n));
+      updateLoopDropHints(
+        computeLoopDropHint(live, nodes, resolveNodeSize, isAltDragEvent(event))
+      );
+    },
+    [resolveNodeSize, updateLoopDropHints]
+  );
+
   const handleDragStop = useCallback(
-    (_event?: unknown, _node?: unknown, draggedNodes?: Node[]) => {
+    (event?: unknown, nodeOrNodes?: unknown, draggedNodes?: Node[]) => {
       draftSyncRef.current?.setDragging(false);
-      // Drop into / drag out of Loop containers
-      const movedIds = (draggedNodes || []).map((n) => n.id);
+      updateLoopDropHints(null);
+      // onNodeDragStop passes (event, node, nodes); onSelectionDragStop passes (event, nodes)
+      const moved = draggedNodes ?? (Array.isArray(nodeOrNodes) ? (nodeOrNodes as Node[]) : []);
+      const movedIds = moved.map((n) => n.id);
       if (movedIds.length > 0) {
         const before = definitionRef.current;
-        const next = applyLoopContainment(before, movedIds, resolveNodeSize);
+        // Children stay glued to their Loop (which grows to fit); Alt+drag pulls them out
+        const next = applyLoopContainment(before, movedIds, resolveNodeSize, {
+          detachFromParent: isAltDragEvent(event),
+        });
         if (next !== before) {
           if (next.edges.length !== before.edges.length) {
             showToast('Removed connections that crossed the Loop boundary', 2400);
@@ -773,7 +806,7 @@ const WorkflowEditorInner: React.FC<{ workflow: Workflow }> = ({ workflow }) => 
       }
       commitHistorySnapshot(definitionRef.current);
     },
-    [commitHistorySnapshot, resolveNodeSize, updateDefinition, showToast]
+    [commitHistorySnapshot, resolveNodeSize, updateDefinition, showToast, updateLoopDropHints]
   );
 
   const onNodesChange: OnNodesChange<Node> = useCallback(
@@ -1138,25 +1171,27 @@ const WorkflowEditorInner: React.FC<{ workflow: Workflow }> = ({ workflow }) => 
   const handleNodeResize = useCallback(
     (nodeId: string, width: number, height: number) => {
       updateDefinition((prev) => {
-        const res = applyWorkflowNodeResize(prev.nodes, nodeId, { width, height });
+        const size = clampLoopSizeToChildren(prev.nodes, nodeId, { width, height }, resolveNodeSize);
+        const res = applyWorkflowNodeResize(prev.nodes, nodeId, size);
         return res.changed ? { ...prev, nodes: res.nodes } : prev;
       });
     },
-    [updateDefinition]
+    [updateDefinition, resolveNodeSize]
   );
 
   const handleNodeResizeEnd = useCallback(
     (nodeId: string, width: number, height: number) => {
       updateDefinition(
         (prev) => {
-          const res = applyWorkflowNodeResize(prev.nodes, nodeId, { width, height });
+          const size = clampLoopSizeToChildren(prev.nodes, nodeId, { width, height }, resolveNodeSize);
+          const res = applyWorkflowNodeResize(prev.nodes, nodeId, size);
           return res.changed ? { ...prev, nodes: res.nodes } : prev;
         },
         { recordHistory: true }
       );
       draftSyncRef.current?.setDragging(false);
     },
-    [updateDefinition]
+    [updateDefinition, resolveNodeSize]
   );
 
   const handleNodeResetSize = useCallback(
@@ -1716,6 +1751,7 @@ const WorkflowEditorInner: React.FC<{ workflow: Workflow }> = ({ workflow }) => 
 
   return (
     <WorkflowCanvasProvider value={canvasContextValue}>
+    <LoopDropHintContext.Provider value={loopDropHints}>
       <div className="flex-1 flex flex-col min-h-0 overflow-hidden bg-zinc-950">
         {/* Slim Top Workflow Header (matching reference images 1 & 2) */}
         <div className="h-9 px-3 border-b border-zinc-800/80 bg-zinc-950 flex items-center justify-between gap-2 flex-shrink-0 select-none">
@@ -1920,6 +1956,7 @@ const WorkflowEditorInner: React.FC<{ workflow: Workflow }> = ({ workflow }) => 
               onConnectStart={onConnectStart}
               onConnectEnd={onConnectEnd}
               onNodeDragStart={handleDragStart}
+              onNodeDrag={handleNodeDrag}
               onNodeDragStop={handleDragStop}
               onSelectionDragStart={handleDragStart}
               onSelectionDragStop={handleDragStop}
@@ -2337,6 +2374,7 @@ const WorkflowEditorInner: React.FC<{ workflow: Workflow }> = ({ workflow }) => 
           }}
         />
       </div>
+    </LoopDropHintContext.Provider>
     </WorkflowCanvasProvider>
   );
 };

@@ -11,7 +11,11 @@ import {
   applyLoopContainment,
   buildLoopIterationVariables,
   canNodeBeInsideLoop,
+  clampLoopSizeToChildren,
+  computeLoopDropHint,
   expandNodeRemovalWithChildren,
+  fitLoopToChildren,
+  isAltDragEvent,
   findLoopContainerForNode,
   formatLoopProgress,
   getLoopBoundaryViolation,
@@ -175,12 +179,12 @@ describe('workflowLoop helpers', () => {
     // unchanged when nothing moves across a boundary
     assert.equal(applyLoopContainment(def, ['b'], SIZE), def);
 
-    // drag back out: absolute position restored
+    // drag back out with Alt: absolute position restored
     const dragged: WorkflowDefinition = {
       ...into,
       nodes: into.nodes.map((n) => (n.id === 'a' ? { ...n, position: { x: 600, y: 50 } } : n)),
     };
-    const out = applyLoopContainment(dragged, ['a'], SIZE);
+    const out = applyLoopContainment(dragged, ['a'], SIZE, { detachFromParent: true });
     const outA = out.nodes.find((n) => n.id === 'a')!;
     assert.equal(outA.parentId, undefined);
     assert.deepEqual(outA.position, { x: 700, y: 150 });
@@ -391,5 +395,81 @@ describe('workflowRunner Loop node', () => {
     );
     assert.equal(loopStatus[loopStatus.length - 1].status, 'stopped');
     assert.ok(!result.steps.some((s) => s.nodeId === 'after'));
+  });
+
+  it('keeps a dragged child glued to its loop and grows the loop to fit it', () => {
+    const loop = node('L', 'loop', { position: { x: 100, y: 100 }, width: 400, height: 300 });
+    const child = node('a', 'http_request', { parentId: 'L', position: { x: 600, y: 50 } });
+    const def: WorkflowDefinition = { schema_version: 1, nodes: [loop, child], edges: [] };
+
+    const glued = applyLoopContainment(def, ['a'], SIZE);
+    const a = glued.nodes.find((n) => n.id === 'a')!;
+    const L = glued.nodes.find((n) => n.id === 'L')!;
+    assert.equal(a.parentId, 'L');
+    assert.deepEqual(a.position, { x: 600, y: 50 });
+    // 600 + 100 (child width) + 12 (right padding)
+    assert.equal(L.width, 712);
+    assert.equal(L.height, 300);
+    assert.deepEqual(L.position, { x: 100, y: 100 });
+  });
+
+  it('fits a loop to children past the left/top edge without moving them on screen', () => {
+    const loop = node('L', 'loop', { position: { x: 100, y: 100 }, width: 400, height: 300 });
+    const child = node('a', 'http_request', { parentId: 'L', position: { x: -20, y: 10 } });
+    const fitted = fitLoopToChildren([loop, child], 'L', SIZE);
+    const L = fitted.find((n) => n.id === 'L')!;
+    const a = fitted.find((n) => n.id === 'a')!;
+    // shift = left pad 12 - (-20) = 32; top pad 44 - 10 = 34
+    assert.deepEqual(L.position, { x: 68, y: 66 });
+    assert.deepEqual(a.position, { x: 12, y: 44 });
+    assert.equal(L.width, 432);
+    assert.equal(L.height, 334);
+    // absolute position unchanged: 100 + -20 == 68 + 12, 100 + 10 == 66 + 44
+    assert.equal(L.position.x + a.position.x, 80);
+    assert.equal(L.position.y + a.position.y, 110);
+
+    const inside = [loop, node('b', 'http_request', { parentId: 'L', position: { x: 50, y: 60 } })];
+    assert.equal(fitLoopToChildren(inside, 'L', SIZE), inside);
+  });
+
+  it('prevents resizing a loop smaller than its children', () => {
+    const nodes = [
+      node('L', 'loop', { width: 600, height: 400 }),
+      node('a', 'http_request', { parentId: 'L', position: { x: 300, y: 200 } }),
+    ];
+    assert.deepEqual(clampLoopSizeToChildren(nodes, 'L', { width: 320, height: 200 }, SIZE), {
+      width: 412,
+      height: 272,
+    });
+    assert.deepEqual(clampLoopSizeToChildren(nodes, 'L', { width: 900, height: 700 }, SIZE), {
+      width: 900,
+      height: 700,
+    });
+    // non-loop / childless nodes pass through
+    assert.deepEqual(clampLoopSizeToChildren(nodes, 'a', { width: 10, height: 10 }, SIZE), {
+      width: 10,
+      height: 10,
+    });
+  });
+
+  it('computes live drop hints for enter / keep / leave', () => {
+    const loop = node('L', 'loop', { position: { x: 100, y: 100 }, width: 400, height: 300 });
+    const free = node('a', 'http_request', { position: { x: 200, y: 150 } });
+    const child = node('c', 'http_request', { parentId: 'L', position: { x: 600, y: 50 } });
+    const nodes = [loop, free, child];
+    assert.deepEqual(computeLoopDropHint(free, nodes, SIZE, false), { L: 'enter' });
+    assert.deepEqual(computeLoopDropHint(child, nodes, SIZE, false), { L: 'keep' });
+    assert.deepEqual(computeLoopDropHint(child, nodes, SIZE, true), { L: 'leave' });
+    const childInside = { ...child, position: { x: 50, y: 60 } };
+    assert.deepEqual(computeLoopDropHint(childInside, nodes, SIZE, true), { L: 'keep' });
+    assert.equal(computeLoopDropHint(node('x', 'http_request', { position: { x: 2000, y: 0 } }), nodes, SIZE, false), null);
+    assert.equal(computeLoopDropHint(loop, nodes, SIZE, false), null);
+  });
+
+  it('detects the Alt modifier on drag events', () => {
+    assert.equal(isAltDragEvent({ altKey: true }), true);
+    assert.equal(isAltDragEvent({ altKey: false }), false);
+    assert.equal(isAltDragEvent(undefined), false);
+    assert.equal(isAltDragEvent({}), false);
   });
 });
