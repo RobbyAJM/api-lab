@@ -1,9 +1,19 @@
-import React, { useRef, useState, useEffect, useMemo } from 'react';
+import React, { useRef, useState, useEffect, useLayoutEffect, useMemo } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useAppStore } from '../../store/useAppStore';
 import { apiRequest } from '../../api/client';
 import { tokenizeJsonLine, getVariableTokenClassName, type VariableSource } from '../../utils/variableHighlight';
-import { handleEditorKeyDown, findAutocompleteQuery } from '../../utils/editorKeyboard';
+import { handleEditorKeyDown } from '../../utils/editorKeyboard';
+import {
+  analyzeJsonCompletionContext,
+  applyJsonCompletion,
+  buildJsonCompletions,
+  computeCaretAnchorRect,
+  shouldAutoOpenJsonCompletion,
+  type CompletionItem,
+  type JsonCompletionContext,
+  type SpecModel,
+} from '../../utils/specCompletion';
 import { EditorHistory } from '../../utils/editorHistory';
 import { parseJsonWithComments } from '../../utils/jsonComments';
 import { findHoveredVariableToken, createHoverTimerController, type BoundingBox } from '../../utils/variableHover';
@@ -14,7 +24,7 @@ import {
   getChildFoldLines,
 } from '../../utils/codeFolding';
 import { VariableHoverCard } from './VariableHoverCard';
-import { FloatingPortal } from './FloatingPortal';
+import { CompletionMenu } from './CompletionMenu';
 import { ChevronDown, ChevronRight } from 'lucide-react';
 import type { Environment, VariableResponse } from '@api-lab/api-types';
 
@@ -24,7 +34,8 @@ interface JsonEditorProps {
   placeholder?: string;
   className?: string;
   variables?: VariableSource;
-  suggestions?: string[];
+  /** Specification-derived schema used for field-name and enum-value autocompletion. */
+  specModel?: SpecModel | null;
 }
 
 export const JsonEditor: React.FC<JsonEditorProps> = ({
@@ -33,7 +44,7 @@ export const JsonEditor: React.FC<JsonEditorProps> = ({
   placeholder,
   className = '',
   variables,
-  suggestions = [],
+  specModel = null,
 }) => {
   const editorBodyRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -42,11 +53,13 @@ export const JsonEditor: React.FC<JsonEditorProps> = ({
   const historyRef = useRef<EditorHistory | null>(null);
   const [formatError, setFormatError] = useState<string | null>(null);
   const [completion, setCompletion] = useState<{
-    items: string[];
-    start: number;
+    ctx: JsonCompletionContext;
+    items: CompletionItem[];
     selected: number;
-    hasOpeningQuote: boolean;
   } | null>(null);
+  const charWidthRef = useRef<{ font: string; width: number } | null>(null);
+  // Caret target applied synchronously once an accepted completion has been committed.
+  const pendingCaretRef = useRef<number | null>(null);
   const hoverTimer = useRef(createHoverTimerController()).current;
 
   // Set of folded original startLine indices
@@ -124,6 +137,15 @@ export const JsonEditor: React.FC<JsonEditorProps> = ({
     }
   }, [value]);
 
+  useLayoutEffect(() => {
+    const caret = pendingCaretRef.current;
+    const textarea = textareaRef.current;
+    if (caret === null || !textarea) return;
+    pendingCaretRef.current = null;
+    textarea.focus();
+    textarea.setSelectionRange(caret, caret);
+  }, [value]);
+
   const ranges = useMemo(() => findFoldableRanges(value), [value]);
   const hasChildRanges = useMemo(() => ranges.some((r) => r.isChild), [ranges]);
   const isAnyFolded = foldedStartLines.size > 0;
@@ -196,19 +218,11 @@ export const JsonEditor: React.FC<JsonEditorProps> = ({
     const textarea = textareaRef.current;
     if (!textarea) return;
 
-    if (e.altKey && e.key === 'Enter' && suggestions.length > 0) {
+    const isManualTrigger =
+      (e.ctrlKey && (e.key === ' ' || e.code === 'Space')) || (e.altKey && e.key === 'Enter');
+    if (isManualTrigger && specModel) {
       e.preventDefault();
-      const match = findAutocompleteQuery(value, textarea.selectionStart);
-      const query = match?.query || '';
-      const items = suggestions.filter((item) => item.toLowerCase().includes(query)).slice(0, 8);
-      if (items.length > 0) {
-        setCompletion({
-          items,
-          start: match ? match.matchStart : textarea.selectionStart,
-          selected: 0,
-          hasOpeningQuote: Boolean(match),
-        });
-      }
+      setCompletion(computeCompletion(displayText, textarea.selectionStart));
       return;
     }
 
@@ -217,15 +231,15 @@ export const JsonEditor: React.FC<JsonEditorProps> = ({
       return;
     }
 
-    if (completion && e.key === 'Escape') {
-      e.preventDefault();
-      setCompletion(null);
-      return;
-    }
-
-    if (completion && (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'Enter' || e.key === 'Tab')) {
-      e.preventDefault();
+    if (completion) {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        setCompletion(null);
+        return;
+      }
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
         const delta = e.key === 'ArrowDown' ? 1 : -1;
         setCompletion((prev) => prev && {
           ...prev,
@@ -233,17 +247,14 @@ export const JsonEditor: React.FC<JsonEditorProps> = ({
         });
         return;
       }
-      const item = completion.items[completion.selected];
-      const before = value.slice(0, completion.start);
-      const after = value.slice(textarea.selectionStart);
-      const inserted = `${completion.hasOpeningQuote ? '' : '"'}${item}": `;
-      setCompletion(null);
-      onChange(`${before}${inserted}${after}`);
-      requestAnimationFrame(() => {
-        const next = completion.start + inserted.length;
-        textareaRef.current?.setSelectionRange(next, next);
-      });
-      return;
+      if ((e.key === 'Enter' || e.key === 'Tab') && !e.shiftKey) {
+        e.preventDefault();
+        acceptCompletion(completion.items[completion.selected]);
+        return;
+      }
+      if (['ArrowLeft', 'ArrowRight', 'Home', 'End', 'PageUp', 'PageDown', 'Enter', 'Tab'].includes(e.key)) {
+        setCompletion(null);
+      }
     }
 
     const result = handleEditorKeyDown(
@@ -286,7 +297,68 @@ export const JsonEditor: React.FC<JsonEditorProps> = ({
           textareaRef.current.setSelectionRange(result.selectionStart, result.selectionEnd);
         }
       });
+
+      // Typed pair/quote characters (e.g. `"`, `{`) go through this path instead of onChange.
+      const typedChar = e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey;
+      if (typedChar && !isUndoRedo && result.selectionStart === result.selectionEnd) {
+        setCompletion(computeCompletion(result.text, result.selectionStart, true));
+      } else {
+        setCompletion(null);
+      }
     }
+  }
+
+  function computeCompletion(text: string, cursor: number, auto = false) {
+    if (!specModel) return null;
+    const ctx = analyzeJsonCompletionContext(text, cursor);
+    if (auto && !shouldAutoOpenJsonCompletion(ctx)) return null;
+    const items = buildJsonCompletions(specModel, ctx);
+    return ctx && items.length > 0 ? { ctx, items, selected: 0 } : null;
+  }
+
+  function acceptCompletion(item: CompletionItem | undefined) {
+    if (!completion || !item) return;
+    const edit = applyJsonCompletion(displayText, completion.ctx, item);
+    const { fullText, activeFoldedLines } = reconstructFullText(
+      edit.text,
+      value,
+      foldedStartLines,
+      ranges
+    );
+    setFoldedStartLines(activeFoldedLines);
+    historyRef.current?.recordChange(fullText, edit.cursor, edit.cursor, true);
+    onChange(fullText);
+    // Accepting a key whose field is an enum chains straight into its value list.
+    setCompletion(completion.ctx.kind === 'key' ? computeCompletion(edit.text, edit.cursor) : null);
+    pendingCaretRef.current = edit.cursor;
+  }
+
+  function getCompletionAnchorRect() {
+    const textarea = textareaRef.current;
+    if (!textarea || !completion) return null;
+    const style = window.getComputedStyle(textarea);
+    const font = style.font || `${style.fontSize} ${style.fontFamily}`;
+    if (!charWidthRef.current || charWidthRef.current.font !== font) {
+      const ctx2d = document.createElement('canvas').getContext('2d');
+      let width = 7.2;
+      if (ctx2d) {
+        ctx2d.font = font;
+        width = ctx2d.measureText('0000000000').width / 10 || width;
+      }
+      charWidthRef.current = { font, width };
+    }
+    const rect = textarea.getBoundingClientRect();
+    return computeCaretAnchorRect(displayText, completion.ctx.replaceStart, {
+      rectLeft: rect.left,
+      rectTop: rect.top,
+      paddingLeft: parseFloat(style.paddingLeft) || 0,
+      paddingTop: parseFloat(style.paddingTop) || 0,
+      scrollLeft: textarea.scrollLeft,
+      scrollTop: textarea.scrollTop,
+      charWidth: charWidthRef.current.width,
+      lineHeight: parseFloat(style.lineHeight) || 20,
+      tabSize: parseInt(style.tabSize, 10) || 8,
+    });
   }
 
   function handleTextareaChange(e: React.ChangeEvent<HTMLTextAreaElement>) {
@@ -306,20 +378,14 @@ export const JsonEditor: React.FC<JsonEditorProps> = ({
     );
     onChange(fullText);
 
-    const match = findAutocompleteQuery(fullText, e.target.selectionStart);
-    if (suggestions.length > 0 && match) {
-      const items = suggestions.filter((item) => item.toLowerCase().includes(match.query)).slice(0, 8);
-      if (items.length > 0) {
-        setCompletion({
-          items,
-          start: match.matchStart,
-          selected: 0,
-          hasOpeningQuote: true,
-        });
-        return;
-      }
-    }
-    setCompletion(null);
+    const inputType = (e.nativeEvent as InputEvent).inputType || '';
+    const isDeletion = inputType.startsWith('delete');
+    if (isDeletion && !completion) return;
+    setCompletion(
+      e.target.selectionStart === e.target.selectionEnd
+        ? computeCompletion(nextVal, e.target.selectionStart, true)
+        : null
+    );
   }
 
   // Highlight syntax tokens: keys, strings, numbers, booleans, variables {{VAR}}
@@ -495,73 +561,23 @@ export const JsonEditor: React.FC<JsonEditorProps> = ({
             }}
             onMouseMove={handleMouseMove}
             onMouseLeave={handleMouseLeave}
+            onBlur={() => setCompletion(null)}
             onScroll={handleScroll}
             placeholder={placeholder}
             spellCheck={false}
             className="absolute inset-0 w-full h-full m-0 py-3 px-3 font-mono text-xs leading-5 bg-transparent text-transparent caret-white resize-none focus:outline-none selection:bg-primary/40 whitespace-pre"
           />
 
-          <FloatingPortal
-            isOpen={Boolean(completion)}
-            anchorRef={editorBodyRef}
-            getAnchorRect={() => {
-              const rect = editorBodyRef.current?.getBoundingClientRect();
-              if (!rect) return null;
-              return {
-                left: rect.left + 12,
-                right: rect.left + 12,
-                top: rect.top + 12,
-                bottom: rect.top + 12,
-                width: 0,
-                height: 0,
-              };
-            }}
+          <CompletionMenu
+            items={completion?.items ?? null}
+            selected={completion?.selected ?? 0}
+            anchorRef={textareaRef}
+            getAnchorRect={getCompletionAnchorRect}
+            anchorKey={completion ? `${completion.ctx.replaceStart}:${displayText.length}` : undefined}
+            onSelect={(item) => acceptCompletion(item)}
+            onHover={(index) => setCompletion((prev) => prev && { ...prev, selected: index })}
             onClose={() => setCompletion(null)}
-            minWidth={176}
-            maxWidth={256}
-            maxHeight={260}
-            offset={0}
-            role="listbox"
-            restoreFocusOnEscape={false}
-            onMouseDown={(e) => e.preventDefault()}
-            className="flex flex-col border border-zinc-700 bg-zinc-900 shadow-xl rounded overflow-hidden"
-          >
-            {completion && (
-              <>
-                <div className="flex-1 min-h-0 overflow-y-auto">
-                  {completion.items.map((item, index) => (
-                    <button
-                      key={item}
-                      type="button"
-                      role="option"
-                      aria-selected={index === completion.selected}
-                      onMouseDown={(e) => {
-                        e.preventDefault();
-                        const textarea = textareaRef.current;
-                        if (!textarea) return;
-                        const before = value.slice(0, completion.start);
-                        const after = value.slice(textarea.selectionStart);
-                        const inserted = `${completion.hasOpeningQuote ? '' : '"'}${item}": `;
-                        setCompletion(null);
-                        onChange(`${before}${inserted}${after}`);
-                        requestAnimationFrame(() => {
-                          const next = completion.start + inserted.length;
-                          textarea.setSelectionRange(next, next);
-                          textarea.focus();
-                        });
-                      }}
-                      className={`block w-full text-left px-2.5 py-1.5 font-mono text-[11px] ${index === completion.selected ? 'bg-primary/20 text-white' : 'text-zinc-300 hover:bg-zinc-800'}`}
-                    >
-                      {item}
-                    </button>
-                  ))}
-                </div>
-                <div className="border-t border-zinc-800 px-2 py-1 text-[10px] text-zinc-500 flex-shrink-0">
-                  Enter / Tab to insert
-                </div>
-              </>
-            )}
-          </FloatingPortal>
+          />
 
           {/* Variable Hover Card */}
           {hoverState && (

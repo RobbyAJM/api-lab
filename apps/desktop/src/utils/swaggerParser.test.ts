@@ -14,6 +14,8 @@ import {
   generateSmartStringSample,
   generateSmartNumberSample,
   generateSmartBooleanSample,
+  extractSwaggerSpecification,
+  resolveInlineEnum,
   type SwaggerDoc,
 } from './swaggerParser.ts';
 
@@ -1028,4 +1030,30 @@ test('extractUrlPathname: handles {{VAR}} bases, scheme-less host:port, and full
   assert.equal(extractUrlPathname('http://{{HOST}}:{{PORT}}/v1/users/'), '/v1/users');
   assert.equal(extractUrlPathname('localhost:8080/client/api/v1/login'), '/client/api/v1/login');
   assert.equal(extractUrlPathname('https://api.example.com:8443/v2/orders'), '/v2/orders');
+});
+
+test('extractSwaggerSpecification: root request fields keep inline enums (for editor autocomplete)', () => {
+  const doc: SwaggerDoc = { openapi: '3.0.0', paths: {} } as any;
+  const operation = {
+    requestBody: {
+      content: {
+        'application/json': {
+          schema: {
+            type: 'object',
+            properties: {
+              status: { type: 'string', enum: ['active', 'disabled'] },
+              tags: { type: 'array', items: { type: 'string', enum: ['a', 'b'] } },
+              name: { type: 'string' },
+            },
+          },
+        },
+      },
+    },
+  };
+  const spec = extractSwaggerSpecification(operation, doc);
+  const byName = Object.fromEntries(spec.requestFields.map((f) => [f.name, f]));
+  assert.deepEqual(byName.status.enum, ['active', 'disabled']);
+  assert.deepEqual(byName.tags.enum, ['a', 'b']);
+  assert.equal(byName.name.enum, undefined);
+  assert.equal(resolveInlineEnum({ $ref: '#/x' }), undefined);
 });

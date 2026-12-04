@@ -54,6 +54,11 @@ import {
 } from '../../utils/swaggerParser';
 import { getHttpMethodBadgeClass } from '../../utils/httpMethodUtils';
 import { EndpointSpecificationView } from '../common/EndpointSpecificationView';
+import {
+  buildFlatEnumCompletions,
+  buildFlatFieldNameCompletions,
+  buildHttpSpecModel,
+} from '../../utils/specCompletion';
 import { isUntitledEndpoint } from '../../utils/untitledRequest';
 import { looksLikeCurlCommand, parseCurlCommand, type CurlParseResult } from '../../utils/curlImport';
 import { SaveRequestModal } from './SaveRequestModal';
@@ -335,11 +340,8 @@ export const HttpRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
     return map;
   }, [endpointSpec]);
 
-  const schemaSuggestions = React.useMemo(() => {
-    const fieldNames = ((endpointSpec?.requestFields || []) as Array<{ name: string }>).map((f) => f.name);
-    const enumVals = Object.values(schemaEnumsMap).flat();
-    return Array.from(new Set([...fieldNames, ...enumVals]));
-  }, [endpointSpec, schemaEnumsMap]);
+  // Same OpenAPI/Swagger data the Specification tab renders (requestFields + schemas + enums).
+  const httpSpecModel = React.useMemo(() => buildHttpSpecModel(endpointSpec), [endpointSpec]);
 
   const folderPath = React.useMemo(() => {
     return getFolderPath(folders, endpoint.folder_id);
@@ -1459,7 +1461,7 @@ export const HttpRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
                   value={body}
                   onChange={setBody}
                   variables={activeVariables}
-                  suggestions={schemaSuggestions}
+                  specModel={httpSpecModel}
                   placeholder='{\n  "userId": "{{USER_ID}}",\n  "name": "Jane"\n}'
                 />
               </div>
@@ -1546,22 +1548,30 @@ export const HttpRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
                             </div>
 
                             {/* Field Name */}
-                            <div>
-                              <input
+                            <div
+                              className={`w-full border rounded h-7 flex items-center focus-within:border-zinc-700 ${
+                                isRowEnabled
+                                  ? 'bg-zinc-900 border-zinc-800'
+                                  : 'bg-zinc-900/60 border-zinc-800/60 line-through'
+                              }`}
+                            >
+                              <VariableInput
                                 value={field.name}
-                                onChange={(e) =>
+                                onChange={(newName) =>
                                   setMultipartFields((fields) =>
                                     fields.map((item, i) =>
-                                      i === index ? { ...item, name: e.target.value } : item
+                                      i === index ? { ...item, name: newName } : item
                                     )
                                   )
                                 }
+                                variables={activeVariables}
+                                suggestions={buildFlatFieldNameCompletions(
+                                  httpSpecModel,
+                                  '',
+                                  multipartFields.filter((_, i) => i !== index).map((f) => f.name)
+                                )}
                                 placeholder="field-name"
-                                className={`w-full border rounded px-2.5 py-1 text-xs font-mono h-7 focus:outline-none ${
-                                  isRowEnabled
-                                    ? 'bg-zinc-900 border-zinc-800 text-zinc-200 focus:border-zinc-700'
-                                    : 'bg-zinc-900/60 border-zinc-800/60 text-zinc-400 focus:border-zinc-700 line-through'
-                                }`}
+                                className={`w-full h-full text-xs font-mono ${!isRowEnabled ? 'text-zinc-400' : ''}`}
                               />
                             </div>
 
@@ -1605,7 +1615,7 @@ export const HttpRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
                                       )
                                     }
                                     variables={activeVariables}
-                                    suggestions={schemaEnumsMap[field.name]}
+                                    suggestions={buildFlatEnumCompletions(httpSpecModel, field.name)}
                                     placeholder="value (or {{VAR}})"
                                     className={`w-full h-full text-xs font-mono ${!isRowEnabled ? 'text-zinc-400' : ''}`}
                                   />
