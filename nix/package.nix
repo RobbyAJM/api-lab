@@ -10,6 +10,7 @@
   wrapGAppsHook3,
   # Runtime GTK/WebKit stack used by the Tauri webview.
   glib,
+  glib-networking,
   gtk3,
   gdk-pixbuf,
   cairo,
@@ -69,6 +70,10 @@ rustPlatform.buildRustPackage {
 
   buildInputs = [
     glib
+    # Provides the GIO TLS backend (libgiognutls.so). Without it wrapGAppsHook3
+    # never adds it to GIO_EXTRA_MODULES and every https:// fetch inside the
+    # webview fails with the opaque "Load failed" error.
+    glib-networking
     gtk3
     gdk-pixbuf
     cairo
