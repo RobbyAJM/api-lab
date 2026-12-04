@@ -479,13 +479,23 @@ function getStepContentType(output?: WorkflowNodeOutput): string | undefined {
 }
 
 export function formatStepResponseBody(step: WorkflowStepTrace): FormattedStepBody {
-  const out = step.output;
+  return formatNodeOutputBody(step.output, step.nodeType);
+}
+
+/**
+ * Formats a node output with the response viewer's automatic format detection
+ * (JSON / XML / HTML / text) so the Inspector Output tab and Console share one renderer.
+ */
+export function formatNodeOutputBody(
+  out: WorkflowNodeOutput | undefined,
+  nodeType: WorkflowStepTrace['nodeType']
+): FormattedStepBody {
   const label =
-    step.nodeType === 'http_request' ||
-    step.nodeType === 'grpc_unary' ||
-    step.nodeType === 'grpc_stream'
+    nodeType === 'http_request' ||
+    nodeType === 'grpc_unary' ||
+    nodeType === 'grpc_stream'
       ? 'Response'
-      : step.nodeType === 'fix_session' || step.nodeType === 'fix_send'
+      : nodeType === 'fix_session' || nodeType === 'fix_send'
       ? 'FIX Message'
       : 'Result';
 

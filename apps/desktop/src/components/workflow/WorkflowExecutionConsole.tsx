@@ -58,6 +58,8 @@ interface WorkflowExecutionConsoleProps {
   requestedStepId?: string | null;
   requestNonce?: number;
   onToggleExpand: () => void;
+  /** Tooltip for the hide button, including the keyboard shortcut */
+  hideConsoleTitle?: string;
   onClear: () => void;
   onSelectNode: (nodeId: string) => void;
   onDeleteRun?: (runId: string) => Promise<void> | void;
@@ -76,6 +78,7 @@ export const WorkflowExecutionConsole: React.FC<WorkflowExecutionConsoleProps> =
   requestedStepId,
   requestNonce = 0,
   onToggleExpand,
+  hideConsoleTitle = 'Hide Console',
   onClear,
   onSelectNode,
   onDeleteRun,
@@ -535,8 +538,8 @@ export const WorkflowExecutionConsole: React.FC<WorkflowExecutionConsoleProps> =
             type="button"
             onClick={onToggleExpand}
             className="p-1 rounded-[3px] text-zinc-500 hover:text-zinc-200 hover:bg-zinc-800 transition-colors"
-            title="Hide console"
-            aria-label="Hide console"
+            title={hideConsoleTitle}
+            aria-label="Hide Console"
           >
             <X size={12} />
           </button>

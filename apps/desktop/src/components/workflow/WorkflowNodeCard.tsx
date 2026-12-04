@@ -7,6 +7,7 @@ import { RequestNodeCard } from './nodes/RequestNodeCard';
 import { EvaluateNodeCard } from './nodes/EvaluateNodeCard';
 import { DisplayNodeCard } from './nodes/DisplayNodeCard';
 import { UtilityNodeCard } from './nodes/UtilityNodeCard';
+import { LoopNodeCard } from './nodes/LoopNodeCard';
 
 export interface WorkflowCanvasNodeData extends WorkflowNodeData {
   nodeType: WorkflowNodeType;
@@ -71,6 +72,10 @@ const WorkflowNodeCardInner: React.FC<NodeProps> = ({
           width={width}
           height={height}
         />
+      );
+    case 'loop':
+      return (
+        <LoopNodeCard id={id} data={nodeData} selected={isSelected} width={width} height={height} />
       );
     case 'assert':
     case 'condition':

@@ -9,7 +9,8 @@ use rust_core::dto::{
     default_workflow_definition, extract_referenced_endpoint_ids, extract_referenced_file_ids,
     is_grpc_folder_node, is_swagger_folder_node, normalize_optional_run_label,
     remap_definition_file_ids, resolve_endpoint_collection_type, resolve_folder_path,
-    resolve_workflow_run_version, validate_workflow_file_size, CreateWorkflowDto,
+    next_workflow_version, resolve_workflow_run_version, validate_workflow_file_size,
+    workflow_content_changed, CreateWorkflowDto,
     CreateWorkflowRunDto, FolderHierarchyNode, UpdateWorkflowDto, WorkflowDetailResponse,
     WorkflowSummary, WorkspaceEndpointSummary, WsSyncEvent, MAX_FILES_PER_WORKFLOW,
     MAX_RUNS_PER_WORKFLOW, MAX_WORKFLOW_FILE_BYTES, MAX_WORKFLOW_RUN_SUMMARY_BYTES,
@@ -608,26 +609,35 @@ pub async fn update_workflow(
             }
             trimmed.to_string()
         }
-        None => current.name,
+        None => current.name.clone(),
     };
     let new_description = dto
         .description
         .map(|d| d.trim().to_string())
-        .unwrap_or(current.description);
+        .unwrap_or_else(|| current.description.clone());
     let new_sort = dto.sort_order.unwrap_or(current.sort_order);
     let new_definition = match dto.definition {
         Some(def) => {
             validate_definition_references(&state.pool, ws_id, Some(id), &def).await?;
             def
         }
-        None => current.definition,
+        None => current.definition.clone(),
     };
-    let next_version = current.version + 1;
+    let content_changed = workflow_content_changed(
+        &current.name,
+        &current.description,
+        &current.definition,
+        &new_name,
+        &new_description,
+        &new_definition,
+    );
+    let next_version = next_workflow_version(current.version, content_changed);
 
     let updated: WorkflowRow = sqlx::query_as(
         r#"
         UPDATE workflows
-        SET name = $1, description = $2, definition = $3, sort_order = $4, version = $5, updated_at = NOW()
+        SET name = $1, description = $2, definition = $3, sort_order = $4, version = $5,
+            updated_at = CASE WHEN $7 THEN NOW() ELSE updated_at END
         WHERE id = $6
         RETURNING id, workspace_id, name, description, definition, sort_order, version, created_by, created_at, updated_at
         "#,
@@ -638,6 +648,7 @@ pub async fn update_workflow(
     .bind(new_sort)
     .bind(next_version)
     .bind(id)
+    .bind(content_changed)
     .fetch_one(&state.pool)
     .await
     .map_err(ApiError::Database)?;
@@ -655,12 +666,15 @@ pub async fn update_workflow(
     .await
     .map_err(ApiError::Database)?;
 
-    let _ = state.tx_ws.send(WsSyncEvent {
-        workspace_id: ws_id,
-        entity: "workflow".into(),
-        action: "update".into(),
-        entity_id: id,
-    });
+    // A no-op save (identical content and order) is not broadcast to collaborators
+    if content_changed || new_sort != current.sort_order {
+        let _ = state.tx_ws.send(WsSyncEvent {
+            workspace_id: ws_id,
+            entity: "workflow".into(),
+            action: "update".into(),
+            entity_id: id,
+        });
+    }
 
     Ok(Json(WorkflowDetailResponse {
         workflow: updated.into(),
