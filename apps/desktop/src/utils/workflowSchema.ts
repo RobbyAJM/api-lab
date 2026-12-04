@@ -8,6 +8,7 @@ import type {
   WorkflowNodeType,
   WorkspaceEndpointSummary,
 } from '@api-lab/api-types';
+import { getLoopBoundaryViolation, LOOP_DEFAULT_COUNT } from './workflowLoop.ts';
 
 export const WORKFLOW_MAX_FILE_BYTES = 512 * 1024;
 export const WORKFLOW_MAX_FILES_PER_WORKFLOW = 20;
@@ -126,6 +127,14 @@ export const WORKFLOW_NODE_SIZE_BOUNDS: Record<WorkflowNodeType, WorkflowNodeSiz
     minHeight: 96,
     maxWidth: 760,
     maxHeight: 640,
+  },
+  loop: {
+    defaultWidth: 560,
+    defaultHeight: 320,
+    minWidth: 320,
+    minHeight: 200,
+    maxWidth: 2400,
+    maxHeight: 1600,
   },
 };
 
@@ -294,6 +303,14 @@ export function getNodePortLayout(type: WorkflowNodeType): WorkflowNodePortLayou
         inputs: [],
         outputs: [],
       };
+    case 'loop':
+      return {
+        inputs: [{ id: 'in', label: 'Run' }],
+        outputs: [
+          { id: 'done', label: 'Done', tone: 'success' },
+          { id: 'failure', label: 'Fail', tone: 'danger' },
+        ],
+      };
     default:
       return {
         inputs: [{ id: 'in', label: 'In' }],
@@ -432,6 +449,7 @@ export type UtilityWorkflowNodeType = Extract<
   | 'fix_send'
   | 'file_asset'
   | 'note'
+  | 'loop'
 >;
 
 export function createUtilityNode(
@@ -450,6 +468,7 @@ export function createUtilityNode(
     fix_send: 'FIX Send',
     file_asset: 'File Asset',
     note: 'Note',
+    loop: 'Loop',
   };
 
   const data: WorkflowNodeData = {
@@ -515,6 +534,11 @@ export function createUtilityNode(
     data.delay_ms = 500;
   } else if (type === 'fix_send') {
     data.fix_message_template = '35=D|11=ORD-{{order_id}}|55=XAUUSD|54=1|38=1|40=2';
+  } else if (type === 'loop') {
+    data.loop_count = LOOP_DEFAULT_COUNT;
+    data.loop_continue_on_error = false;
+    width = WORKFLOW_NODE_SIZE_BOUNDS.loop.defaultWidth;
+    height = WORKFLOW_NODE_SIZE_BOUNDS.loop.defaultHeight;
   } else if (type === 'note') {
     data.note_text = 'Add notes about this workflow section...';
     width = WORKFLOW_NODE_SIZE_BOUNDS.note.defaultWidth;
@@ -582,6 +606,7 @@ export function duplicateWorkflowNode(
     id: idFactory('node'),
     type: source.type,
     position: { x: posX, y: posY },
+    ...(source.parentId ? { parentId: source.parentId } : {}),
     ...(source.width !== undefined ? { width: source.width } : {}),
     ...(source.height !== undefined ? { height: source.height } : {}),
     data: clonedData,
@@ -665,6 +690,11 @@ export function validateWorkflowConnection(
       valid: false,
       reason: 'Only File Asset nodes can connect to a file input port.',
     };
+  }
+
+  const boundaryViolation = getLoopBoundaryViolation(sourceNode, targetNode);
+  if (boundaryViolation) {
+    return { valid: false, reason: boundaryViolation };
   }
 
   // Prevent duplicate identical edge
@@ -754,34 +784,94 @@ export function getWorkflowProtocols(definition: WorkflowDefinition | undefined 
   return out;
 }
 
+/** Canvas / runtime-only keys that never represent a meaningful workflow change. */
+const VOLATILE_WORKFLOW_KEYS: ReadonlySet<string> = new Set([
+  'viewport',
+  'selected',
+  'dragging',
+  'measured',
+  'positionAbsolute',
+  'resizing',
+  'liveState',
+  'isMissingEndpoint',
+  'nodeType',
+  'updated_at',
+  'created_at',
+]);
+
+/**
+ * Recursively sorts object keys and drops volatile keys / `undefined` values so two definitions
+ * with identical content always serialize to the same string regardless of key order.
+ */
+export function canonicalizeWorkflowValue(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map((v) => canonicalizeWorkflowValue(v));
+  if (value && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const key of Object.keys(value as Record<string, unknown>).sort()) {
+      if (VOLATILE_WORKFLOW_KEYS.has(key)) continue;
+      const v = (value as Record<string, unknown>)[key];
+      if (v === undefined) continue;
+      out[key] = canonicalizeWorkflowValue(v);
+    }
+    return out;
+  }
+  return value;
+}
+
 export function normalizeWorkflowDefinitionForDirtyCheck(
   def: WorkflowDefinition | undefined | null
 ): string {
   const safe = def || createDefaultWorkflowDefinition();
-  return JSON.stringify({
-    schema_version: safe.schema_version ?? 1,
-    nodes: (safe.nodes || []).map((n) => ({
-      id: n.id,
-      type: n.type,
-      position: {
-        x: Math.round(n.position?.x ?? 0),
-        y: Math.round(n.position?.y ?? 0),
-      },
-      ...(n.width !== undefined ? { width: Math.round(n.width) } : {}),
-      ...(n.height !== undefined ? { height: Math.round(n.height) } : {}),
-      data: n.data || {},
-    })),
-    edges: (safe.edges || []).map((e) => ({
-      id: e.id,
-      source: e.source,
-      target: e.target,
-      sourceHandle: e.sourceHandle ?? null,
-      targetHandle: e.targetHandle ?? null,
-      label: e.label ?? '',
-    })),
-    variables: safe.variables || [],
-    settings: safe.settings || {},
-  });
+  return JSON.stringify(
+    canonicalizeWorkflowValue({
+      schema_version: safe.schema_version ?? 1,
+      nodes: (safe.nodes || []).map((n) => ({
+        id: n.id,
+        type: n.type,
+        position: {
+          x: Math.round(n.position?.x ?? 0),
+          y: Math.round(n.position?.y ?? 0),
+        },
+        ...(n.parentId ? { parentId: n.parentId } : {}),
+        ...(n.width !== undefined ? { width: Math.round(n.width) } : {}),
+        ...(n.height !== undefined ? { height: Math.round(n.height) } : {}),
+        data: n.data || {},
+      })),
+      edges: (safe.edges || []).map((e) => ({
+        id: e.id,
+        source: e.source,
+        target: e.target,
+        sourceHandle: e.sourceHandle ?? null,
+        targetHandle: e.targetHandle ?? null,
+        label: e.label ?? '',
+      })),
+      variables: safe.variables || [],
+      settings: safe.settings || {},
+    })
+  );
+}
+
+export interface WorkflowSaveSnapshot {
+  name: string;
+  description?: string | null;
+  definition: WorkflowDefinition | undefined | null;
+}
+
+/**
+ * Returns true when saving `draft` would change persisted workflow content compared with `saved`
+ * (name, description or canonical definition). Used to skip no-op saves so the version only
+ * increments when something actually changed.
+ */
+export function hasWorkflowContentChanged(
+  saved: WorkflowSaveSnapshot,
+  draft: WorkflowSaveSnapshot
+): boolean {
+  if (saved.name.trim() !== draft.name.trim()) return true;
+  if ((saved.description ?? '').trim() !== (draft.description ?? '').trim()) return true;
+  return (
+    normalizeWorkflowDefinitionForDirtyCheck(saved.definition) !==
+    normalizeWorkflowDefinitionForDirtyCheck(draft.definition)
+  );
 }
 
 export function isWorkflowDirty(

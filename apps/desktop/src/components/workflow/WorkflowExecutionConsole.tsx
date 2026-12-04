@@ -5,11 +5,13 @@ import {
   Check,
   CheckCircle2,
   ChevronDown,
+  ChevronRight,
   ChevronUp,
   Copy,
   Crosshair,
   Maximize2,
   Minimize2,
+  Play,
   Search,
   Terminal,
   Trash2,
@@ -33,7 +35,11 @@ import {
   getStepHeaderEntries,
   getStepRequestHeaderEntries,
   getStepStatusSummary,
+  groupTimelineByStartNode,
   orderTimelineSteps,
+  shouldShowTimelineGroups,
+  toggleTimelineGroupCollapsed,
+  type OrderedTimelineItem,
   type ConsoleVarsFilter,
   type StepDetailTab,
   type TimelineFilter,
@@ -138,6 +144,15 @@ export const WorkflowExecutionConsole: React.FC<WorkflowExecutionConsoleProps> =
     () => filterTimelineSteps(orderedTimeline, timelineFilter),
     [orderedTimeline, timelineFilter]
   );
+
+  const [collapsedTimelineGroups, setCollapsedTimelineGroups] = useState<ReadonlySet<string>>(
+    () => new Set()
+  );
+  const timelineGroups = useMemo(
+    () => groupTimelineByStartNode(visibleTimeline),
+    [visibleTimeline]
+  );
+  const showTimelineGroups = shouldShowTimelineGroups(timelineGroups);
 
   const selectedStep = useMemo(
     () => (selectedStepId ? runtime.steps.find((s) => s.id === selectedStepId) ?? null : null),
@@ -287,6 +302,92 @@ export const WorkflowExecutionConsole: React.FC<WorkflowExecutionConsoleProps> =
           !selectedRequestBody.isEmpty &&
           selectedStep?.request?.protocol !== 'fix'
       ));
+
+  const renderTimelineItem = ({ step, stepNumber }: OrderedTimelineItem) => {
+    const isSelected = selectedStep?.id === step.id;
+    const summary = getStepStatusSummary(step);
+    const isFailed = step.status === 'failed';
+
+    return (
+      <button
+        key={step.id}
+        type="button"
+        onClick={() => handleSelectTimelineStep(step.id)}
+        onDoubleClick={() => onSelectNode(step.nodeId)}
+        className={`relative w-full text-left px-3 py-2 flex flex-col gap-0.5 transition-colors cursor-pointer ${
+          isSelected
+            ? 'bg-zinc-900/95'
+            : isFailed
+            ? 'bg-red-950/15 hover:bg-red-950/25'
+            : 'hover:bg-zinc-900/60'
+        }`}
+      >
+        {isSelected && (
+          <span
+            aria-hidden="true"
+            className={`absolute left-0 top-0 bottom-0 w-[2px] ${
+              isFailed ? 'bg-red-400' : 'bg-primary'
+            }`}
+          />
+        )}
+
+        <div className="flex items-center justify-between gap-2 min-w-0">
+          <div className="flex items-center gap-1.5 min-w-0">
+            <span className="text-[10px] text-zinc-500 tabular-nums w-5 flex-shrink-0">
+              #{stepNumber}
+            </span>
+            {step.status === 'passed' ? (
+              <CheckCircle2 size={12} className="text-emerald-400 flex-shrink-0" />
+            ) : (
+              <XCircle size={12} className="text-red-400 flex-shrink-0" />
+            )}
+            <span className="text-[11px] text-zinc-100 font-sans font-medium truncate">
+              {step.nodeLabel}
+            </span>
+            <span className="text-[9px] text-zinc-500 uppercase flex-shrink-0">
+              {step.nodeType}
+            </span>
+            {step.triggerIndex !== undefined && (
+              <span className="text-[10px] text-sky-400 flex-shrink-0">
+                #{step.triggerIndex}
+              </span>
+            )}
+            {step.loopIndex !== undefined && (
+              <span
+                className="text-[10px] text-zinc-400 tabular-nums flex-shrink-0"
+                title={`Loop iteration ${step.loopIndex + 1} (loop.index = ${step.loopIndex})`}
+              >
+                iter {step.loopIndex + 1}
+              </span>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2 text-[10px] tabular-nums flex-shrink-0">
+            {summary.statusCodeLabel && (
+              <span
+                className={`px-1 rounded-[3px] ${
+                  isFailed
+                    ? 'text-red-300 bg-red-950/60'
+                    : 'text-zinc-300 bg-zinc-800/80'
+                }`}
+              >
+                {summary.statusCodeLabel.length > 16
+                  ? summary.statusCodeLabel.slice(0, 16)
+                  : summary.statusCodeLabel}
+              </span>
+            )}
+            <span className="text-zinc-500">{summary.durationLabel}</span>
+          </div>
+        </div>
+
+        {(step.error || step.output?.error) && (
+          <div className="pl-6 text-[10px] text-red-400 truncate">
+            {step.error || step.output?.error}
+          </div>
+        )}
+      </button>
+    );
+  };
 
   return (
     <div className="relative flex flex-col bg-zinc-950 border-t border-zinc-800/80 flex-shrink-0 select-none">
@@ -490,83 +591,39 @@ export const WorkflowExecutionConsole: React.FC<WorkflowExecutionConsoleProps> =
                   )}
 
                   <div className="flex-1 overflow-y-auto divide-y divide-zinc-800/50">
-                    {visibleTimeline.map(({ step, stepNumber }) => {
-                      const isSelected = selectedStep?.id === step.id;
-                      const summary = getStepStatusSummary(step);
-                      const isFailed = step.status === 'failed';
-
-                      return (
-                        <button
-                          key={step.id}
-                          type="button"
-                          onClick={() => handleSelectTimelineStep(step.id)}
-                          onDoubleClick={() => onSelectNode(step.nodeId)}
-                          className={`relative w-full text-left px-3 py-2 flex flex-col gap-0.5 transition-colors cursor-pointer ${
-                            isSelected
-                              ? 'bg-zinc-900/95'
-                              : isFailed
-                              ? 'bg-red-950/15 hover:bg-red-950/25'
-                              : 'hover:bg-zinc-900/60'
-                          }`}
-                        >
-                          {isSelected && (
-                            <span
-                              aria-hidden="true"
-                              className={`absolute left-0 top-0 bottom-0 w-[2px] ${
-                                isFailed ? 'bg-red-400' : 'bg-primary'
-                              }`}
-                            />
-                          )}
-
-                          <div className="flex items-center justify-between gap-2 min-w-0">
-                            <div className="flex items-center gap-1.5 min-w-0">
-                              <span className="text-[10px] text-zinc-500 tabular-nums w-5 flex-shrink-0">
-                                #{stepNumber}
-                              </span>
-                              {step.status === 'passed' ? (
-                                <CheckCircle2 size={12} className="text-emerald-400 flex-shrink-0" />
-                              ) : (
-                                <XCircle size={12} className="text-red-400 flex-shrink-0" />
-                              )}
-                              <span className="text-[11px] text-zinc-100 font-sans font-medium truncate">
-                                {step.nodeLabel}
-                              </span>
-                              <span className="text-[9px] text-zinc-500 uppercase flex-shrink-0">
-                                {step.nodeType}
-                              </span>
-                              {step.triggerIndex !== undefined && (
-                                <span className="text-[10px] text-sky-400 flex-shrink-0">
-                                  #{step.triggerIndex}
+                    {showTimelineGroups
+                      ? timelineGroups.map((group) => {
+                          const collapsed = collapsedTimelineGroups.has(group.key);
+                          return (
+                            <div key={group.key} className="flex flex-col divide-y divide-zinc-800/50">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setCollapsedTimelineGroups((prev) =>
+                                    toggleTimelineGroupCollapsed(prev, group.key)
+                                  )
+                                }
+                                aria-expanded={!collapsed}
+                                className="sticky top-0 z-[1] h-6 px-2.5 flex items-center gap-1.5 bg-zinc-900 text-left font-sans text-[10px] text-zinc-300 hover:text-zinc-100 transition-colors"
+                                title={collapsed ? 'Expand start node group' : 'Collapse start node group'}
+                              >
+                                {collapsed ? <ChevronRight size={11} /> : <ChevronDown size={11} />}
+                                <Play size={9} className="text-zinc-500 flex-shrink-0" />
+                                <span className="font-semibold truncate">{group.label}</span>
+                                <span className="text-zinc-500 tabular-nums flex-shrink-0">
+                                  {group.items.length}
                                 </span>
-                              )}
+                                {group.failedCount > 0 && (
+                                  <span className="text-red-400 tabular-nums flex-shrink-0">
+                                    {group.failedCount} failed
+                                  </span>
+                                )}
+                              </button>
+                              {!collapsed && group.items.map((item) => renderTimelineItem(item))}
                             </div>
-
-                            <div className="flex items-center gap-2 text-[10px] tabular-nums flex-shrink-0">
-                              {summary.statusCodeLabel && (
-                                <span
-                                  className={`px-1 rounded-[3px] ${
-                                    isFailed
-                                      ? 'text-red-300 bg-red-950/60'
-                                      : 'text-zinc-300 bg-zinc-800/80'
-                                  }`}
-                                >
-                                  {summary.statusCodeLabel.length > 16
-                                    ? summary.statusCodeLabel.slice(0, 16)
-                                    : summary.statusCodeLabel}
-                                </span>
-                              )}
-                              <span className="text-zinc-500">{summary.durationLabel}</span>
-                            </div>
-                          </div>
-
-                          {(step.error || step.output?.error) && (
-                            <div className="pl-6 text-[10px] text-red-400 truncate">
-                              {step.error || step.output?.error}
-                            </div>
-                          )}
-                        </button>
-                      );
-                    })}
+                          );
+                        })
+                      : visibleTimeline.map((item) => renderTimelineItem(item))}
                   </div>
                 </div>
 
@@ -1200,7 +1257,7 @@ export const WorkflowExecutionConsole: React.FC<WorkflowExecutionConsoleProps> =
                     </div>
                     {visibleVariableRows.map((row) => (
                       <div
-                        key={row.key}
+                        key={row.rowId}
                         className="group grid grid-cols-[142px_180px_1fr_170px] gap-3 px-2.5 py-1.5 text-[11px] items-center hover:bg-zinc-900/40"
                       >
                         <div className="flex items-center gap-1.5 min-w-0">
@@ -1235,9 +1292,19 @@ export const WorkflowExecutionConsole: React.FC<WorkflowExecutionConsoleProps> =
                               )}
                             </>
                           ) : (
-                            <span className="px-1.5 py-0.2 rounded-[3px] border text-[9px] font-bold uppercase text-zinc-300 bg-zinc-900 border-zinc-700/80 flex-shrink-0">
-                              LOCAL
-                            </span>
+                            <>
+                              <span className="px-1.5 py-0.2 rounded-[3px] border text-[9px] font-bold uppercase text-zinc-300 bg-zinc-900 border-zinc-700/80 flex-shrink-0">
+                                LOCAL
+                              </span>
+                              {row.startNodeLabel && (
+                                <span
+                                  className="text-[10px] font-sans text-zinc-400 truncate"
+                                  title={`Scoped to start node "${row.startNodeLabel}"`}
+                                >
+                                  {row.startNodeLabel}
+                                </span>
+                              )}
+                            </>
                           )}
                         </div>
                         <span className="text-primary truncate" title={`{{${row.key}}}`}>
@@ -1247,12 +1314,12 @@ export const WorkflowExecutionConsole: React.FC<WorkflowExecutionConsoleProps> =
                           <span className="text-zinc-200 break-all min-w-0">{row.value}</span>
                           <button
                             type="button"
-                            onClick={() => void handleCopyVarValue(row.key, row.value)}
+                            onClick={() => void handleCopyVarValue(row.rowId, row.value)}
                             className="p-0.5 rounded-[3px] text-zinc-500 hover:text-zinc-100 hover:bg-zinc-800 opacity-0 group-hover:opacity-100 transition-opacity flex-shrink-0"
                             title="Copy value"
                             aria-label={`Copy value of ${row.key}`}
                           >
-                            {copiedVarKey === row.key ? (
+                            {copiedVarKey === row.rowId ? (
                               <Check size={11} className="text-emerald-400" />
                             ) : (
                               <Copy size={11} />

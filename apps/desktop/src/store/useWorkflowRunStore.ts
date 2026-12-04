@@ -15,6 +15,7 @@ import {
 } from '../utils/workflowRunner';
 import type { WorkflowNodeOutput } from '../utils/workflowExpressions';
 import type { WorkflowAssertionResult } from '../utils/workflowAssertions';
+import type { LoopProgress } from '../utils/workflowLoop';
 
 export interface WorkflowNodeLiveState {
   status: WorkflowNodeRuntimeStatus;
@@ -23,6 +24,21 @@ export interface WorkflowNodeLiveState {
   assertions?: WorkflowAssertionResult[];
   messageCount?: number;
   lastPreview?: string;
+  /** Live iteration progress for Loop container nodes (driven by `loop_progress` events) */
+  loopProgress?: LoopProgress;
+}
+
+/**
+ * Applies a `loop_progress` runtime event to a node's live state, preserving other fields.
+ */
+export function applyLoopProgressToNodeState(
+  prev: WorkflowNodeLiveState | undefined,
+  progress: LoopProgress
+): WorkflowNodeLiveState {
+  return {
+    ...(prev ?? { status: 'running' }),
+    loopProgress: { ...progress },
+  };
 }
 
 export interface WorkflowEdgePulseState {
@@ -301,7 +317,24 @@ export const useWorkflowRunStore = create<WorkflowRunStore>((set, get) => ({
                       assertions: event.assertions ?? curr.nodeStates[event.nodeId]?.assertions,
                       messageCount: event.messageCount ?? curr.nodeStates[event.nodeId]?.messageCount,
                       lastPreview: event.lastPreview ?? curr.nodeStates[event.nodeId]?.lastPreview,
+                      loopProgress: curr.nodeStates[event.nodeId]?.loopProgress,
                     },
+                  },
+                },
+              },
+            };
+          case 'loop_progress':
+            return {
+              runs: {
+                ...state.runs,
+                [workflowId]: {
+                  ...curr,
+                  nodeStates: {
+                    ...curr.nodeStates,
+                    [event.nodeId]: applyLoopProgressToNodeState(
+                      curr.nodeStates[event.nodeId],
+                      event.progress
+                    ),
                   },
                 },
               },

@@ -239,6 +239,9 @@ export function buildWorkflowRunPayload(
                 .map((a) => clampString(a.name, 120) || 'Assertion')
             : undefined,
         triggerIndex: step.triggerIndex,
+        ...(step.startNodeId ? { startNodeId: step.startNodeId } : {}),
+        ...(step.startNodeLabel ? { startNodeLabel: clampString(step.startNodeLabel, 120) } : {}),
+        ...(typeof step.loopIndex === 'number' ? { loopIndex: step.loopIndex } : {}),
       });
     }
   }
@@ -313,6 +316,11 @@ export function parseWorkflowRunSummary(
       assertionsFailed: typeof s.assertionsFailed === 'number' ? s.assertionsFailed : 0,
       failedAssertions: Array.isArray(s.failedAssertions) ? s.failedAssertions : undefined,
       triggerIndex: typeof s.triggerIndex === 'number' ? s.triggerIndex : undefined,
+      ...(typeof s.startNodeId === 'string' && s.startNodeId ? { startNodeId: s.startNodeId } : {}),
+      ...(typeof s.startNodeLabel === 'string' && s.startNodeLabel
+        ? { startNodeLabel: s.startNodeLabel }
+        : {}),
+      ...(typeof s.loopIndex === 'number' ? { loopIndex: s.loopIndex } : {}),
     }));
 
   const passedSteps =

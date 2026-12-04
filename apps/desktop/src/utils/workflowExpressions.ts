@@ -242,6 +242,12 @@ export function resolveWorkflowValue(
     return lookupMapCaseFallback(ctx.env, key);
   }
 
+  // Loop iteration context (`{{loop.index}}`, `{{loop.iteration}}`, `{{loop.count}}`)
+  if (trimmed.startsWith('loop.')) {
+    const loopVal = lookupMapCaseFallback(ctx.variables, trimmed);
+    if (loopVal !== undefined) return loopVal;
+  }
+
   if (trimmed.startsWith('nodes.')) {
     const rest = trimmed.slice('nodes.'.length);
     const dotIdx = rest.indexOf('.');

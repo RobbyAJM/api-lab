@@ -31,6 +31,10 @@ export interface ConsoleVariableRow {
   scope: WorkflowVariableScope;
   source: string;
   syncedToEnvironment?: boolean;
+  /** Start node scope that owns this variable (multi-Start workflows) */
+  startNodeLabel?: string;
+  /** Unique row id (entry key); differs from `key` for Start-scoped variables */
+  rowId: string;
 }
 
 export const CONSOLE_MIN_HEIGHT = 160;
@@ -75,6 +79,63 @@ export function orderTimelineSteps(
     });
   }
   return ordered;
+}
+
+export const WORKFLOW_TIMELINE_GROUP_KEY = '__workflow__';
+
+export interface TimelineStartGroup {
+  key: string;
+  startNodeId?: string;
+  label: string;
+  items: OrderedTimelineItem[];
+  failedCount: number;
+}
+
+/**
+ * Groups ordered timeline items by the Start node (entry point) that triggered them.
+ * Groups appear in order of their first item; items keep their relative order inside a group.
+ * Steps without a Start node (e.g. root listeners) fall into a shared "Workflow" group.
+ */
+export function groupTimelineByStartNode(
+  items: readonly OrderedTimelineItem[],
+  startNodeLabels?: Readonly<Record<string, string>>
+): TimelineStartGroup[] {
+  const groups = new Map<string, TimelineStartGroup>();
+  for (const item of items) {
+    const startId = item.step.startNodeId;
+    const key = startId || WORKFLOW_TIMELINE_GROUP_KEY;
+    let group = groups.get(key);
+    if (!group) {
+      group = {
+        key,
+        ...(startId ? { startNodeId: startId } : {}),
+        label: startId
+          ? startNodeLabels?.[startId] || item.step.startNodeLabel || 'Start'
+          : 'Workflow',
+        items: [],
+        failedCount: 0,
+      };
+      groups.set(key, group);
+    }
+    group.items.push(item);
+    if (item.step.status === 'failed') group.failedCount++;
+  }
+  return Array.from(groups.values());
+}
+
+/** Group headers only add value once more than one entry point produced steps. */
+export function shouldShowTimelineGroups(groups: readonly TimelineStartGroup[]): boolean {
+  return groups.length > 1;
+}
+
+export function toggleTimelineGroupCollapsed(
+  collapsed: ReadonlySet<string>,
+  key: string
+): ReadonlySet<string> {
+  const next = new Set(collapsed);
+  if (next.has(key)) next.delete(key);
+  else next.add(key);
+  return next;
 }
 
 export function filterTimelineSteps(
@@ -315,22 +376,33 @@ export function buildConsoleVariableRows(
   variableEntries?: Record<string, WorkflowRuntimeVariableEntry>,
   filter: ConsoleVarsFilter = 'all'
 ): ConsoleVariableRow[] {
-  const keys = new Set<string>([
-    ...Object.keys(variables || {}),
-    ...Object.keys(variableEntries || {}),
-  ]);
+  const entries = variableEntries || {};
+  // Plain variable names already represented by a (possibly Start-scoped) entry
+  const coveredNames = new Set<string>();
+  for (const [entryKey, entry] of Object.entries(entries)) {
+    coveredNames.add(entry?.key || entryKey);
+  }
+  const rowIds = new Set<string>(Object.keys(entries));
+  for (const key of Object.keys(variables || {})) {
+    if (!coveredNames.has(key)) rowIds.add(key);
+  }
   const rows: ConsoleVariableRow[] = [];
 
-  for (const key of keys) {
-    const entry = variableEntries?.[key];
+  for (const rowId of rowIds) {
+    const entry = entries[rowId];
+    const key = entry?.key || rowId;
     const scope: WorkflowVariableScope = entry?.scope ?? 'local';
     if (filter !== 'all' && scope !== filter) continue;
+    const scoped = Boolean(entry?.startNodeId);
     rows.push({
+      rowId,
       key,
-      value: variables[key] ?? entry?.value ?? '',
+      // Scoped entries carry their own value; the flat map only holds the last write per name
+      value: scoped ? entry?.value ?? '' : variables[key] ?? entry?.value ?? '',
       scope,
       source: entry?.source || 'Workflow',
       syncedToEnvironment: entry?.syncedToEnvironment,
+      ...(entry?.startNodeLabel && scoped ? { startNodeLabel: entry.startNodeLabel } : {}),
     });
   }
 
@@ -338,7 +410,9 @@ export function buildConsoleVariableRows(
     if (a.scope !== b.scope) {
       return a.scope === 'environment' ? -1 : 1;
     }
-    return a.key.localeCompare(b.key);
+    const byKey = a.key.localeCompare(b.key);
+    if (byKey !== 0) return byKey;
+    return (a.startNodeLabel || '').localeCompare(b.startNodeLabel || '');
   });
 }
 
