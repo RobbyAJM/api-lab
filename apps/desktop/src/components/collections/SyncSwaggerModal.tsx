@@ -593,7 +593,10 @@ export const SyncSwaggerModal: React.FC<SyncSwaggerModalProps> = ({
                       className="flex items-center gap-1.5 text-red-400 font-mono text-[11px] p-1.5 bg-red-950/20 rounded border border-red-900/40"
                     >
                       <MinusCircle size={12} className="flex-shrink-0" />
-                      <span>Remove Service: <strong>{s.serviceName}</strong></span>
+                      <span>
+                        {s.reason === 'duplicate' ? 'Remove Duplicate Service Folder: ' : 'Remove Service: '}
+                        <strong>{s.serviceName}</strong>
+                      </span>
                     </div>
                   ))}
 
@@ -761,6 +764,32 @@ export const SyncSwaggerModal: React.FC<SyncSwaggerModalProps> = ({
                                 summary
                               </span>
                             )}
+                            {diff?.folderChange && (
+                              <span
+                                className="px-1.5 py-0.2 rounded bg-zinc-800 border border-zinc-700/60 text-zinc-300"
+                                title={`Moves from ${diff.folderChange.old || 'folder'} to ${diff.folderChange.new}`}
+                              >
+                                moved
+                              </span>
+                            )}
+                            {u.mergedDuplicates && u.mergedDuplicates.length > 0 && (
+                              <span
+                                className="px-1.5 py-0.2 rounded bg-zinc-800 border border-zinc-700/60 text-zinc-300"
+                                title={`Merges ${u.mergedDuplicates.length} duplicate(s)${
+                                  u.mergedKeys?.length ? `, keeps their ${u.mergedKeys.join(', ')}` : ''
+                                }`}
+                              >
+                                merged {u.mergedDuplicates.length}
+                              </span>
+                            )}
+                            {u.matchedBy === 'similarity' && (
+                              <span
+                                className="px-1.5 py-0.2 rounded bg-zinc-800 border border-zinc-700/60 text-zinc-300"
+                                title="Matched to its previous path by route similarity"
+                              >
+                                path moved
+                              </span>
+                            )}
                           </div>
                         </button>
 
@@ -917,10 +946,17 @@ export const SyncSwaggerModal: React.FC<SyncSwaggerModalProps> = ({
                   {plan.endpointsToDelete.map((d) => (
                     <div
                       key={d.endpointId}
-                      className="flex items-center gap-1.5 text-red-400 font-mono text-[11px] p-1.5 bg-red-950/20 rounded border border-red-900/40"
+                      className="flex items-center gap-1.5 text-red-400 font-mono text-[11px] p-1.5 bg-red-950/20 rounded border border-red-900/40 min-w-0"
+                      title={d.method && d.path ? `${d.method} ${d.path}` : undefined}
                     >
                       <MinusCircle size={12} className="flex-shrink-0" />
-                      <span>Remove Endpoint: <strong>{d.endpointName}</strong></span>
+                      <span className="truncate">
+                        {d.reason === 'duplicate' ? 'Remove Duplicate: ' : 'Remove Endpoint: '}
+                        <strong>{d.endpointName}</strong>
+                        {d.reason === 'duplicate' && d.duplicateOfName && (
+                          <span className="text-zinc-400"> (kept {d.duplicateOfName})</span>
+                        )}
+                      </span>
                     </div>
                   ))}
                 </div>
