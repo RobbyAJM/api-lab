@@ -12,6 +12,18 @@ import {
   type ParsedHttpEndpoint,
 } from './swaggerParser.ts';
 import { computePayloadFieldDiff, type PayloadFieldDiff } from './grpcReflectionSync.ts';
+import { getDescendantFolderIds } from './folderTree.ts';
+import {
+  compareEndpointPreference,
+  findDuplicateEndpoints,
+  getEndpointRoutePath,
+  getHttpEndpointKey,
+  httpIdentityKey,
+  mergeUserCustomizations,
+  MOVED_ROUTE_SIMILARITY_THRESHOLD,
+  normalizeRoutePath,
+  routePathSimilarity,
+} from './endpointIdentity.ts';
 
 export interface SwaggerEndpointDiffSummary {
   methodChange?: { old: string; new: string };
@@ -23,6 +35,8 @@ export interface SwaggerEndpointDiffSummary {
   bodyDiff?: PayloadFieldDiff;
   oldBody?: any;
   newBody?: any;
+  /** Endpoint is relocated to another service folder (tag changed or old folder removed). */
+  folderChange?: { old: string; new: string };
 }
 
 export interface SwaggerEndpointUpdateItem {
@@ -31,6 +45,16 @@ export interface SwaggerEndpointUpdateItem {
   newName?: string;
   newConfig: Record<string, any>;
   diffSummary?: SwaggerEndpointDiffSummary;
+  /** How the existing endpoint was matched to the spec operation. */
+  matchedBy?: SwaggerMatchReason;
+  /** Move the endpoint into this existing service folder. */
+  targetFolderId?: string;
+  /** Move the endpoint into the service folder created for this service during the sync. */
+  targetServiceName?: string;
+  /** Duplicate endpoints folded into this one (they are deleted). */
+  mergedDuplicates?: { endpointId: string; endpointName: string }[];
+  /** User data keys adopted from duplicates (auth, scripts, examples...). */
+  mergedKeys?: string[];
 }
 
 export interface SwaggerEndpointCreateItem {
@@ -41,14 +65,24 @@ export interface SwaggerEndpointCreateItem {
   headers?: Record<string, string>;
 }
 
+export type SyncRemovalReason = 'stale' | 'duplicate';
+
+export interface SwaggerEndpointDeleteItem {
+  endpointId: string;
+  endpointName: string;
+  /** 'stale': operation no longer in the spec. 'duplicate': same method + path as a kept endpoint. */
+  reason?: SyncRemovalReason;
+  method?: string;
+  path?: string;
+  duplicateOfId?: string;
+  duplicateOfName?: string;
+}
+
 export interface SwaggerSyncPlan {
-  servicesToDelete: { folderId: string; serviceName: string }[];
+  servicesToDelete: { folderId: string; serviceName: string; reason?: SyncRemovalReason }[];
   servicesToCreate: ParsedSwaggerService[];
   endpointsToCreate: SwaggerEndpointCreateItem[];
-  endpointsToDelete: {
-    endpointId: string;
-    endpointName: string;
-  }[];
+  endpointsToDelete: SwaggerEndpointDeleteItem[];
   endpointsToUpdate: SwaggerEndpointUpdateItem[];
 }
 
@@ -118,78 +152,298 @@ export function reconcileHttpPayload(
   return { updatedPayload: result, changed };
 }
 
-function matchesByMethodAndPath(existingEp: Endpoint, freshEp: ParsedHttpEndpoint): boolean {
-  const curMethod = existingEp.config?.method?.toUpperCase();
-  const curUrl = existingEp.config?.url;
-  if (!curMethod || !curUrl) return false;
-  if (curMethod !== freshEp.method.toUpperCase()) return false;
+export type SwaggerMatchReason = 'operationId' | 'path' | 'name' | 'similarity';
 
-  const curBaseAndPath = curUrl.split('?')[0];
-  const freshBaseAndPath = freshEp.fullUrl.split('?')[0];
-  if (curUrl === freshEp.fullUrl || curBaseAndPath === freshBaseAndPath) {
-    return true;
-  }
+export interface SwaggerEndpointMatch {
+  existing: Endpoint;
+  fresh: ParsedHttpEndpoint;
+  matchedBy: SwaggerMatchReason;
+  /** Other existing endpoints that are duplicates of the same operation. */
+  duplicates: Endpoint[];
+}
 
-  // Fallback: match by normalized pathname so Base URL changes (e.g. localhost -> {{BASE_URL}})
-  // reconcile as updates rather than destructive delete + recreate.
-  const curPath = existingEp.config?.swagger_path
-    ? String(existingEp.config.swagger_path).replace(/\/+$/, '') || '/'
-    : extractUrlPathname(curUrl);
-  const freshPath = (freshEp.routePath || extractUrlPathname(freshEp.fullUrl)).replace(/\/+$/, '') || '/';
-  if (curPath === freshPath) {
-    return true;
+export interface SwaggerMatchResult {
+  matches: SwaggerEndpointMatch[];
+  unmatchedExisting: Endpoint[];
+  unmatchedFresh: ParsedHttpEndpoint[];
+}
+
+/** Normalized route path of a parsed spec operation (relative to the folder Base URL). */
+export function getFreshRoutePath(fep: ParsedHttpEndpoint): string {
+  return normalizeRoutePath(fep.routePath || fep.path || extractUrlPathname(fep.fullUrl));
+}
+
+/** Identity key `METHOD /normalized/path` of a parsed spec operation. */
+export function getFreshEndpointKey(fep: ParsedHttpEndpoint): string {
+  return httpIdentityKey(fep.method, getFreshRoutePath(fep));
+}
+
+function freshPathCandidates(fep: ParsedHttpEndpoint): Set<string> {
+  return new Set([
+    getFreshRoutePath(fep),
+    normalizeRoutePath(fep.path),
+    normalizeRoutePath(extractUrlPathname(fep.fullUrl)),
+  ]);
+}
+
+function existingPathCandidates(ep: Endpoint): Set<string> {
+  const out = new Set<string>([getEndpointRoutePath(ep)]);
+  if (ep.config?.url) out.add(normalizeRoutePath(extractUrlPathname(String(ep.config.url))));
+  return out;
+}
+
+function sameMethod(ep: Endpoint, fep: ParsedHttpEndpoint): boolean {
+  return String(ep.config?.method || '').toUpperCase() === fep.method.toUpperCase();
+}
+
+function matchesByOperationId(ep: Endpoint, fep: ParsedHttpEndpoint): boolean {
+  const opId = fep.operationId?.trim();
+  if (!opId) return false;
+  if (ep.config?.operation_id) return String(ep.config.operation_id) === opId;
+  return ep.name === opId;
+}
+
+function matchesByMethodAndPath(ep: Endpoint, fep: ParsedHttpEndpoint): boolean {
+  if (!sameMethod(ep, fep)) return false;
+  const freshPaths = freshPathCandidates(fep);
+  for (const p of existingPathCandidates(ep)) {
+    if (freshPaths.has(p)) return true;
   }
+  return false;
+}
+
+/** Legacy fuzzy fallback: the spec path template matches a concrete path the user typed. */
+function matchesByPathTemplate(ep: Endpoint, fep: ParsedHttpEndpoint): boolean {
+  if (!sameMethod(ep, fep)) return false;
+  const curPath = ep.config?.swagger_path
+    ? String(ep.config.swagger_path).replace(/\/+$/, '') || '/'
+    : extractUrlPathname(String(ep.config?.url || ''));
+  const freshPath = (fep.routePath || extractUrlPathname(fep.fullUrl)).replace(/\/+$/, '') || '/';
   return matchPathSegments(freshPath, curPath);
 }
 
 /**
- * Matches an existing endpoint to a fresh parsed endpoint by name, full URL, or method+pathname.
+ * Matches existing endpoints to fresh spec operations one-to-one.
+ *
+ * Tiers (each existing endpoint and each operation is used at most once):
+ *  1. `operationId` (stored `config.operation_id`, or a name equal to the operationId)
+ *  2. method + normalized path
+ *  3. name (legacy: endpoints named after the raw path or operationId)
+ *  4. method + path template (concrete path typed over a `{param}` template)
+ *  5. similarity: same method, route segments mostly equal (e.g. reordered
+ *     prefix after an upstream move), only when the pairing is unambiguous
+ *
+ * When several existing endpoints match the same operation in one tier, the
+ * one with the most user customizations (then the newest) wins. The others
+ * are true duplicates and are reported on the match.
  */
-function findMatchingEndpoint(
-  existingEp: Endpoint,
+export function matchSwaggerEndpoints(
+  existingEndpoints: Endpoint[],
   freshEndpoints: ParsedHttpEndpoint[]
-): ParsedHttpEndpoint | undefined {
-  // 1. Direct name match
-  const byName = freshEndpoints.find((f) => f.name === existingEp.name);
-  if (byName) return byName;
+): SwaggerMatchResult {
+  const pool = new Set<Endpoint>(existingEndpoints);
+  const matchesByFresh = new Map<ParsedHttpEndpoint, SwaggerEndpointMatch>();
 
-  // 2. Method + exact base+path match
-  const curMethod = existingEp.config?.method?.toUpperCase();
-  const curUrl = existingEp.config?.url;
-  if (curMethod && curUrl) {
-    const curBaseAndPath = curUrl.split('?')[0];
-    const byUrl = freshEndpoints.find(
-      (f) =>
-        f.method.toUpperCase() === curMethod &&
-        (f.fullUrl === curUrl || f.fullUrl.split('?')[0] === curBaseAndPath)
+  const runTier = (
+    reason: SwaggerMatchReason,
+    predicate: (ep: Endpoint, fep: ParsedHttpEndpoint) => boolean
+  ) => {
+    for (const fep of freshEndpoints) {
+      if (matchesByFresh.has(fep)) continue;
+      const candidates = [...pool].filter((ep) => predicate(ep, fep));
+      if (candidates.length === 0) continue;
+      const sorted = [...candidates].sort(compareEndpointPreference);
+      const keep = sorted[0];
+      pool.delete(keep);
+      // Only candidates that share the operation's identity are true duplicates;
+      // others stay in the pool and may match a different operation.
+      const freshKey = getFreshEndpointKey(fep);
+      const duplicates: Endpoint[] = [];
+      for (const other of sorted.slice(1)) {
+        if (
+          (reason === 'operationId' || reason === 'path') &&
+          (getHttpEndpointKey(other) === freshKey || matchesByMethodAndPath(other, fep))
+        ) {
+          duplicates.push(other);
+          pool.delete(other);
+        }
+      }
+      matchesByFresh.set(fep, { existing: keep, fresh: fep, matchedBy: reason, duplicates });
+    }
+  };
+
+  runTier('operationId', matchesByOperationId);
+  runTier('path', matchesByMethodAndPath);
+  runTier('name', (ep, fep) => ep.name === fep.name);
+  runTier('path', matchesByPathTemplate);
+
+  // Similarity tier: mutual best, unambiguous pairs only.
+  const unmatchedFresh = freshEndpoints.filter((f) => !matchesByFresh.has(f));
+  const scored: { ep: Endpoint; fep: ParsedHttpEndpoint; score: number }[] = [];
+  for (const fep of unmatchedFresh) {
+    for (const ep of pool) {
+      if (!sameMethod(ep, fep)) continue;
+      const score = routePathSimilarity(getEndpointRoutePath(ep), getFreshRoutePath(fep));
+      if (score >= MOVED_ROUTE_SIMILARITY_THRESHOLD) scored.push({ ep, fep, score });
+    }
+  }
+  scored.sort((a, b) => b.score - a.score);
+  const usedFresh = new Set<ParsedHttpEndpoint>();
+  for (const cand of scored) {
+    if (usedFresh.has(cand.fep) || !pool.has(cand.ep)) continue;
+    const tiedForFresh = scored.filter(
+      (s) => s.fep === cand.fep && s.score === cand.score && pool.has(s.ep) && s.ep !== cand.ep
     );
-    if (byUrl) return byUrl;
+    const tiedForExisting = scored.filter(
+      (s) => s.ep === cand.ep && s.score === cand.score && !usedFresh.has(s.fep) && s.fep !== cand.fep
+    );
+    if (tiedForFresh.length > 0 || tiedForExisting.length > 0) continue; // ambiguous
+    usedFresh.add(cand.fep);
+    pool.delete(cand.ep);
+    matchesByFresh.set(cand.fep, { existing: cand.ep, fresh: cand.fep, matchedBy: 'similarity', duplicates: [] });
   }
 
-  // 3. Method + pathname match (resilient to Base URL or variable template changes)
-  return freshEndpoints.find((f) => matchesByMethodAndPath(existingEp, f));
+  const matches = freshEndpoints
+    .map((f) => matchesByFresh.get(f))
+    .filter((m): m is SwaggerEndpointMatch => Boolean(m));
+
+  // Leftover endpoints that collapse onto a matched operation's identity are
+  // duplicates of it, not stale entries.
+  const matchByKey = new Map<string, SwaggerEndpointMatch>();
+  for (const m of matches) matchByKey.set(getFreshEndpointKey(m.fresh), m);
+  for (const ep of [...pool]) {
+    const m = matchByKey.get(getHttpEndpointKey(ep));
+    if (m) {
+      m.duplicates.push(ep);
+      pool.delete(ep);
+    }
+  }
+
+  return {
+    matches,
+    unmatchedExisting: existingEndpoints.filter((ep) => pool.has(ep)),
+    unmatchedFresh: freshEndpoints.filter((f) => !matchesByFresh.has(f)),
+  };
 }
 
-function findMatchingExistingEndpoint(
-  freshEp: ParsedHttpEndpoint,
-  existingEndpoints: Endpoint[]
-): Endpoint | undefined {
-  const byName = existingEndpoints.find((ep) => ep.name === freshEp.name);
-  if (byName) return byName;
+function buildEndpointUpdate(
+  match: Endpoint,
+  fep: ParsedHttpEndpoint
+): SwaggerEndpointUpdateItem | null {
+  let curPayload: any = {};
+  if (match.config?.body) {
+    try {
+      curPayload = JSON.parse(match.config.body);
+    } catch {
+      curPayload = match.config.body;
+    }
+  }
 
-  const freshBaseAndPath = freshEp.fullUrl.split('?')[0];
-  const byUrl = existingEndpoints.find((ep) => {
-    const curMethod = ep.config?.method?.toUpperCase();
-    const curUrl = ep.config?.url;
-    if (!curMethod || !curUrl) return false;
-    return (
-      curMethod === freshEp.method.toUpperCase() &&
-      (curUrl === freshEp.fullUrl || curUrl.split('?')[0] === freshBaseAndPath)
-    );
-  });
-  if (byUrl) return byUrl;
+  let updatedPayload: any = curPayload;
+  let changed = false;
+  let bodyDiff: PayloadFieldDiff = { added: [], removed: [], changed: [] };
 
-  return existingEndpoints.find((ep) => matchesByMethodAndPath(ep, freshEp));
+  if (fep.body) {
+    let freshPayload: any = {};
+    try {
+      freshPayload = JSON.parse(fep.body);
+    } catch {
+      freshPayload = fep.body;
+    }
+    const rec = reconcileHttpPayload(curPayload, freshPayload);
+    updatedPayload = rec.updatedPayload;
+    changed = rec.changed;
+    bodyDiff = computePayloadFieldDiff(curPayload, updatedPayload);
+  }
+
+  const curBaseAndPath = (match.config?.url || '').split('?')[0];
+  const freshBaseAndPath = fep.fullUrl.split('?')[0];
+  const nameChanged = match.name !== fep.name;
+  const urlChanged = curBaseAndPath !== freshBaseAndPath;
+  const methodChanged = match.config?.method?.toUpperCase() !== fep.method.toUpperCase();
+  const summaryChanged = Boolean(
+    match.config?.summary && fep.summary && match.config.summary !== fep.summary
+  );
+
+  const oldParamKeys = extractQueryParamKeys(match.config?.query_params, match.config?.url);
+  const newParamKeys = extractQueryParamKeys(fep.queryParams, fep.fullUrl);
+  const addedParams = newParamKeys.filter((k) => !oldParamKeys.includes(k));
+  const removedParams = oldParamKeys.filter((k) => !newParamKeys.includes(k));
+  const queryParamsDiff =
+    addedParams.length > 0 || removedParams.length > 0
+      ? { added: addedParams, removed: removedParams }
+      : undefined;
+
+  const oldHeaderKeys = extractHeaderKeys(match.config?.headers);
+  const newHeaderKeys = extractHeaderKeys(fep.headers);
+  const addedHeaders = newHeaderKeys.filter((k) => !oldHeaderKeys.includes(k));
+  const removedHeaders = oldHeaderKeys.filter((k) => !newHeaderKeys.includes(k));
+  const headersDiff =
+    addedHeaders.length > 0 || removedHeaders.length > 0
+      ? { added: addedHeaders, removed: removedHeaders }
+      : undefined;
+
+  const hasBodyDiff =
+    bodyDiff.added.length > 0 || bodyDiff.removed.length > 0 || bodyDiff.changed.length > 0;
+
+  const hasMeaningfulPayload = Boolean(
+    fep.body || (match.config?.body && match.config.body !== '{}' && match.config.body !== '')
+  );
+
+  if (
+    !changed &&
+    !urlChanged &&
+    !methodChanged &&
+    !summaryChanged &&
+    !nameChanged &&
+    !queryParamsDiff &&
+    !headersDiff
+  ) {
+    return null;
+  }
+
+  const curQueryString = (match.config?.url || '').includes('?')
+    ? '?' + (match.config?.url || '').split('?')[1]
+    : '';
+  const targetUrl = `${freshBaseAndPath}${curQueryString}`;
+
+  const newConfig: Record<string, any> = {
+    ...match.config,
+    url: targetUrl,
+    swagger_path: fep.routePath ?? fep.path,
+    method: fep.method,
+    summary: fep.summary ?? match.config?.summary,
+    specification: fep.specification ?? match.config?.specification,
+    query_params: match.config?.query_params?.length ? match.config.query_params : fep.queryParams,
+    path_variables: fep.pathVariables,
+    headers: fep.headers,
+    header_descriptions: fep.headerDescriptions,
+    body_type: fep.bodyType,
+    body: fep.body
+      ? typeof updatedPayload === 'object' && updatedPayload !== null
+        ? JSON.stringify(updatedPayload, null, 2)
+        : String(updatedPayload || '')
+      : match.config?.body || '',
+  };
+  if (fep.operationId) newConfig.operation_id = fep.operationId;
+
+  return {
+    endpoint: match,
+    oldEndpoint: match,
+    newName: nameChanged ? fep.name : undefined,
+    newConfig,
+    diffSummary: {
+      methodChange: methodChanged ? { old: match.config?.method || 'GET', new: fep.method } : undefined,
+      urlChange: urlChanged ? { old: curBaseAndPath, new: freshBaseAndPath } : undefined,
+      nameChange: nameChanged ? { old: match.name, new: fep.name } : undefined,
+      summaryChange: summaryChanged ? { old: match.config?.summary, new: fep.summary! } : undefined,
+      queryParamsDiff,
+      headersDiff,
+      bodyDiff: hasBodyDiff ? bodyDiff : undefined,
+      oldBody: hasMeaningfulPayload ? curPayload : undefined,
+      newBody: hasMeaningfulPayload ? updatedPayload : undefined,
+    },
+  };
 }
 
 function extractQueryParamKeys(params: any, url?: string): string[] {
@@ -237,6 +491,11 @@ function extractHeaderKeys(headers: any): string[] {
 
 /**
  * Plans the Swagger reconciliation between existing folders/endpoints and the freshly parsed Swagger spec.
+ *
+ * Matching runs across the whole Swagger root subtree (not per service folder), so endpoints
+ * that moved between tags, live in user subfolders, or changed path upstream are updated in
+ * place instead of being deleted and recreated. A dedupe pass guarantees that no two endpoints
+ * in the subtree end up with the same method + normalized path.
  */
 export function planSwaggerSync(
   rootFolderId: string,
@@ -244,198 +503,208 @@ export function planSwaggerSync(
   existingEndpoints: Endpoint[],
   freshSpec: ParsedSwaggerSpec
 ): SwaggerSyncPlan {
+  const subtreeIds = getDescendantFolderIds(existingFolders, rootFolderId);
   const serviceFolders = existingFolders.filter((f) => f.parent_folder_id === rootFolderId);
+  const serviceFolderIds = new Set(serviceFolders.map((f) => f.id));
 
   const freshServiceMap = new Map<string, ParsedSwaggerService>();
   for (const s of freshSpec.services) {
     freshServiceMap.set(s.name, s);
   }
 
-  const existingFolderMap = new Map<string, CollectionFolder>();
+  const httpEndpoints = existingEndpoints.filter(
+    (e) => e.protocol !== 'grpc' && Boolean(e.folder_id) && subtreeIds.has(e.folder_id as string)
+  );
+
+  // Canonical folder per service name; same-name siblings are duplicate folders.
+  const directCount = new Map<string, number>();
+  for (const ep of httpEndpoints) {
+    if (ep.folder_id) directCount.set(ep.folder_id, (directCount.get(ep.folder_id) || 0) + 1);
+  }
+  const canonicalFolder = new Map<string, CollectionFolder>();
   for (const sf of serviceFolders) {
-    existingFolderMap.set(sf.name, sf);
+    const cur = canonicalFolder.get(sf.name);
+    if (!cur || (directCount.get(sf.id) || 0) > (directCount.get(cur.id) || 0)) {
+      canonicalFolder.set(sf.name, sf);
+    }
   }
 
-  const servicesToDelete: { folderId: string; serviceName: string }[] = [];
+  const servicesToDelete: SwaggerSyncPlan['servicesToDelete'] = [];
   const servicesToCreate: ParsedSwaggerService[] = [];
   const endpointsToCreate: SwaggerSyncPlan['endpointsToCreate'] = [];
   const endpointsToDelete: SwaggerSyncPlan['endpointsToDelete'] = [];
   const endpointsToUpdate: SwaggerSyncPlan['endpointsToUpdate'] = [];
 
-  // 1. Detect deleted service folders
+  // 1. Detect deleted (and duplicate) service folders
   for (const sf of serviceFolders) {
     if (!freshServiceMap.has(sf.name)) {
-      servicesToDelete.push({ folderId: sf.id, serviceName: sf.name });
+      servicesToDelete.push({ folderId: sf.id, serviceName: sf.name, reason: 'stale' });
+    } else if (canonicalFolder.get(sf.name)?.id !== sf.id) {
+      servicesToDelete.push({ folderId: sf.id, serviceName: sf.name, reason: 'duplicate' });
     }
   }
-
-  // 2. Detect new service folders
-  for (const fs of freshSpec.services) {
-    if (!existingFolderMap.has(fs.name)) {
-      servicesToCreate.push(fs);
-    }
+  const doomedFolderIds = new Set<string>();
+  for (const s of servicesToDelete) {
+    for (const id of getDescendantFolderIds(existingFolders, s.folderId)) doomedFolderIds.add(id);
   }
 
-  // 3. For existing service folders: reconcile endpoints
-  for (const sf of serviceFolders) {
-    const freshService = freshServiceMap.get(sf.name);
-    if (!freshService) continue;
+  // 2. Match every fresh operation against every endpoint in the subtree
+  const serviceOfFresh = new Map<ParsedHttpEndpoint, string>();
+  const freshAll: ParsedHttpEndpoint[] = [];
+  for (const s of freshSpec.services) {
+    for (const fep of s.endpoints) {
+      serviceOfFresh.set(fep, s.name);
+      freshAll.push(fep);
+    }
+  }
+  const { matches, unmatchedExisting, unmatchedFresh } = matchSwaggerEndpoints(httpEndpoints, freshAll);
 
-    const folderEndpoints = existingEndpoints.filter((e) => e.folder_id === sf.id);
+  const deleted = new Set<string>();
+  const pushDelete = (item: SwaggerSyncPlan['endpointsToDelete'][number]) => {
+    if (deleted.has(item.endpointId)) return;
+    deleted.add(item.endpointId);
+    endpointsToDelete.push(item);
+  };
 
-    // Endpoints to delete
-    for (const ep of folderEndpoints) {
-      const match = findMatchingEndpoint(ep, freshService.endpoints);
-      if (!match) {
-        endpointsToDelete.push({ endpointId: ep.id, endpointName: ep.name });
+  // 3. Matched endpoints: update in place, move out of doomed/mismatched service folders,
+  //    and fold duplicates into the kept entry.
+  for (const m of matches) {
+    const serviceName = serviceOfFresh.get(m.fresh) || m.fresh.serviceTag;
+    const target = canonicalFolder.get(serviceName);
+    const curFolderId = m.existing.folder_id || '';
+    const curFolder = existingFolders.find((f) => f.id === curFolderId);
+    const inWrongServiceFolder =
+      serviceFolderIds.has(curFolderId) && curFolder !== undefined && curFolder.name !== serviceName;
+    const mustMove =
+      doomedFolderIds.has(curFolderId) || (inWrongServiceFolder && target?.id !== curFolderId);
+
+    let update = buildEndpointUpdate(m.existing, m.fresh);
+
+    let mergedKeys: string[] = [];
+    if (m.duplicates.length > 0) {
+      const merged = mergeUserCustomizations(update?.newConfig ?? m.existing.config ?? {}, m.duplicates);
+      mergedKeys = merged.mergedKeys;
+      if (mergedKeys.length > 0) {
+        update = update
+          ? { ...update, newConfig: merged.config }
+          : { endpoint: m.existing, oldEndpoint: m.existing, newConfig: merged.config, diffSummary: {} };
       }
     }
 
-    // Endpoints to create or update
-    for (const fep of freshService.endpoints) {
-      const match = findMatchingExistingEndpoint(fep, folderEndpoints);
+    if (mustMove && !update) {
+      update = {
+        endpoint: m.existing,
+        oldEndpoint: m.existing,
+        newConfig: { ...m.existing.config },
+        diffSummary: {},
+      };
+    }
 
-      if (!match) {
-        let samplePayload: any = undefined;
-        if (fep.body) {
-          try {
-            samplePayload = JSON.parse(fep.body);
-          } catch {
-            samplePayload = fep.body;
-          }
-        }
-        endpointsToCreate.push({
-          folderId: sf.id,
-          serviceName: sf.name,
-          endpoint: fep,
-          payload: samplePayload,
-          headers: fep.headers,
-        });
-      } else {
-        // Reconcile config
-        let curPayload: any = {};
-        if (match.config?.body) {
-          try {
-            curPayload = JSON.parse(match.config.body);
-          } catch {
-            curPayload = match.config.body;
-          }
-        }
+    if (update) {
+      update.matchedBy = m.matchedBy;
+      if (mustMove) {
+        if (target && !doomedFolderIds.has(target.id)) update.targetFolderId = target.id;
+        else update.targetServiceName = serviceName;
+        update.diffSummary = { ...(update.diffSummary || {}), folderChange: { old: curFolder?.name || '', new: serviceName } };
+      }
+      if (m.duplicates.length > 0) {
+        update.mergedDuplicates = m.duplicates.map((d) => ({ endpointId: d.id, endpointName: d.name }));
+        if (mergedKeys.length > 0) update.mergedKeys = mergedKeys;
+      }
+      endpointsToUpdate.push(update);
+    }
 
-        let updatedPayload: any = curPayload;
-        let changed = false;
-        let bodyDiff: PayloadFieldDiff = { added: [], removed: [], changed: [] };
+    for (const dup of m.duplicates) {
+      pushDelete({
+        endpointId: dup.id,
+        endpointName: dup.name,
+        reason: 'duplicate',
+        method: String(dup.config?.method || '').toUpperCase() || undefined,
+        path: getEndpointRoutePath(dup),
+        duplicateOfId: m.existing.id,
+        duplicateOfName: m.existing.name,
+      });
+    }
+  }
 
-        if (fep.body) {
-          let freshPayload: any = {};
-          try {
-            freshPayload = JSON.parse(fep.body);
-          } catch {
-            freshPayload = fep.body;
-          }
+  // 4. Unmatched existing endpoints: stale in service folders, kept elsewhere (user subfolders/root)
+  const keptLeftovers: Endpoint[] = [];
+  for (const ep of unmatchedExisting) {
+    const fid = ep.folder_id || '';
+    if (doomedFolderIds.has(fid)) continue; // removed with its folder
+    if (serviceFolderIds.has(fid)) {
+      pushDelete({
+        endpointId: ep.id,
+        endpointName: ep.name,
+        reason: 'stale',
+        method: String(ep.config?.method || '').toUpperCase() || undefined,
+        path: getEndpointRoutePath(ep),
+      });
+    } else {
+      keptLeftovers.push(ep);
+    }
+  }
 
-          const rec = reconcileHttpPayload(curPayload, freshPayload);
-          updatedPayload = rec.updatedPayload;
-          changed = rec.changed;
-          bodyDiff = computePayloadFieldDiff(curPayload, updatedPayload);
-        }
+  // 5. Final dedupe safety net over everything that survives the sync
+  const finalKey = new Map<string, string>();
+  for (const m of matches) finalKey.set(m.existing.id, getFreshEndpointKey(m.fresh));
+  const matchedIds = new Set(matches.map((m) => m.existing.id));
+  const survivors = [...matches.map((m) => m.existing), ...keptLeftovers];
+  for (const group of findDuplicateEndpoints(survivors, (ep) => finalKey.get(ep.id) || getHttpEndpointKey(ep))) {
+    const members = [group.keep, ...group.duplicates];
+    const keep = members.find((ep) => matchedIds.has(ep.id)) || group.keep;
+    for (const dup of members) {
+      if (dup.id === keep.id) continue;
+      pushDelete({
+        endpointId: dup.id,
+        endpointName: dup.name,
+        reason: 'duplicate',
+        method: String(dup.config?.method || '').toUpperCase() || undefined,
+        path: getEndpointRoutePath(dup),
+        duplicateOfId: keep.id,
+        duplicateOfName: keep.name,
+      });
+    }
+  }
 
-        const curBaseAndPath = (match.config?.url || '').split('?')[0];
-        const freshBaseAndPath = fep.fullUrl.split('?')[0];
-        const nameChanged = match.name !== fep.name;
-        const urlChanged = curBaseAndPath !== freshBaseAndPath;
-        const methodChanged = match.config?.method?.toUpperCase() !== fep.method.toUpperCase();
-        const summaryChanged = Boolean(
-          match.config?.summary && fep.summary && match.config.summary !== fep.summary
-        );
-
-        const oldParamKeys = extractQueryParamKeys(match.config?.query_params, match.config?.url);
-        const newParamKeys = extractQueryParamKeys(fep.queryParams, fep.fullUrl);
-        const addedParams = newParamKeys.filter((k) => !oldParamKeys.includes(k));
-        const removedParams = oldParamKeys.filter((k) => !newParamKeys.includes(k));
-        const queryParamsDiff =
-          addedParams.length > 0 || removedParams.length > 0
-            ? { added: addedParams, removed: removedParams }
-            : undefined;
-
-        const oldHeaderKeys = extractHeaderKeys(match.config?.headers);
-        const newHeaderKeys = extractHeaderKeys(fep.headers);
-        const addedHeaders = newHeaderKeys.filter((k) => !oldHeaderKeys.includes(k));
-        const removedHeaders = oldHeaderKeys.filter((k) => !newHeaderKeys.includes(k));
-        const headersDiff =
-          addedHeaders.length > 0 || removedHeaders.length > 0
-            ? { added: addedHeaders, removed: removedHeaders }
-            : undefined;
-
-        const hasBodyDiff =
-          bodyDiff.added.length > 0 ||
-          bodyDiff.removed.length > 0 ||
-          bodyDiff.changed.length > 0;
-
-        const hasMeaningfulPayload = Boolean(
-          fep.body ||
-          (match.config?.body && match.config.body !== '{}' && match.config.body !== '')
-        );
-
-        if (
-          changed ||
-          urlChanged ||
-          methodChanged ||
-          summaryChanged ||
-          nameChanged ||
-          !!queryParamsDiff ||
-          !!headersDiff
-        ) {
-          const curQueryString = (match.config?.url || '').includes('?')
-            ? '?' + (match.config?.url || '').split('?')[1]
-            : '';
-          const targetUrl = `${freshBaseAndPath}${curQueryString}`;
-
-          endpointsToUpdate.push({
-            endpoint: match,
-            oldEndpoint: match,
-            newName: nameChanged ? fep.name : undefined,
-            newConfig: {
-              ...match.config,
-              url: targetUrl,
-              swagger_path: fep.routePath ?? fep.path,
-              method: fep.method,
-              summary: fep.summary ?? match.config?.summary,
-              specification: fep.specification ?? match.config?.specification,
-              query_params: match.config?.query_params?.length ? match.config.query_params : fep.queryParams,
-              path_variables: fep.pathVariables,
-              headers: fep.headers,
-              header_descriptions: fep.headerDescriptions,
-              body_type: fep.bodyType,
-              body:
-                fep.body
-                  ? typeof updatedPayload === 'object' && updatedPayload !== null
-                    ? JSON.stringify(updatedPayload, null, 2)
-                    : String(updatedPayload || '')
-                  : match.config?.body || '',
-            },
-            diffSummary: {
-              methodChange: methodChanged
-                ? { old: match.config?.method || 'GET', new: fep.method }
-                : undefined,
-              urlChange: urlChanged
-                ? { old: curBaseAndPath, new: freshBaseAndPath }
-                : undefined,
-              nameChange: nameChanged
-                ? { old: match.name, new: fep.name }
-                : undefined,
-              summaryChange: summaryChanged
-                ? { old: match.config?.summary, new: fep.summary! }
-                : undefined,
-              queryParamsDiff,
-              headersDiff,
-              bodyDiff: hasBodyDiff ? bodyDiff : undefined,
-              oldBody: hasMeaningfulPayload ? curPayload : undefined,
-              newBody: hasMeaningfulPayload ? updatedPayload : undefined,
-            },
-          });
+  // 6. New operations: into the existing service folder, or a new service folder
+  const newByService = new Map<string, ParsedHttpEndpoint[]>();
+  for (const fep of unmatchedFresh) {
+    const serviceName = serviceOfFresh.get(fep) || fep.serviceTag;
+    const folder = canonicalFolder.get(serviceName);
+    if (folder && !doomedFolderIds.has(folder.id)) {
+      let samplePayload: any = undefined;
+      if (fep.body) {
+        try {
+          samplePayload = JSON.parse(fep.body);
+        } catch {
+          samplePayload = fep.body;
         }
       }
+      endpointsToCreate.push({
+        folderId: folder.id,
+        serviceName,
+        endpoint: fep,
+        payload: samplePayload,
+        headers: fep.headers,
+      });
+    } else {
+      const list = newByService.get(serviceName) || [];
+      list.push(fep);
+      newByService.set(serviceName, list);
+    }
+  }
+
+  // Services without a usable folder need one: for new operations and for moved endpoints
+  const movedIntoNew = new Set(
+    endpointsToUpdate.map((u) => u.targetServiceName).filter((n): n is string => Boolean(n))
+  );
+  for (const s of freshSpec.services) {
+    const folder = canonicalFolder.get(s.name);
+    if (folder && !doomedFolderIds.has(folder.id)) continue;
+    const newEndpoints = newByService.get(s.name) || [];
+    if (newEndpoints.length > 0 || movedIntoNew.has(s.name)) {
+      servicesToCreate.push({ name: s.name, endpoints: newEndpoints });
     }
   }
 
@@ -463,6 +732,24 @@ export interface SyncApiCaller {
   post: (path: string, body: any) => Promise<any>;
   patch: (path: string, body: any) => Promise<any>;
   delete: (path: string) => Promise<any>;
+}
+
+function buildCreateConfig(ep: ParsedHttpEndpoint): Record<string, any> {
+  const config: Record<string, any> = {
+    method: ep.method,
+    url: ep.fullUrl,
+    swagger_path: ep.routePath ?? ep.path,
+    summary: ep.summary,
+    query_params: ep.queryParams,
+    path_variables: ep.pathVariables,
+    headers: ep.headers,
+    header_descriptions: ep.headerDescriptions,
+    body_type: ep.bodyType,
+    body: ep.body,
+    specification: ep.specification,
+  };
+  if (ep.operationId) config.operation_id = ep.operationId;
+  return config;
 }
 
 /**
@@ -501,36 +788,18 @@ export async function executeSwaggerSync(
   let updatedEndpointsCount = 0;
   const updatedEndpoints: Endpoint[] = [];
 
-  // 1. Delete endpoints
-  for (const d of plan.endpointsToDelete) {
-    if (signal?.aborted) break;
-    try {
-      await api.delete(`/endpoints/${d.endpointId}`);
-      deletedEndpointsCount++;
-    } catch {
-      // ignore
-    }
-  }
-
-  // 2. Delete service folders
-  for (const s of plan.servicesToDelete) {
-    if (signal?.aborted) break;
-    try {
-      await api.delete(`/folders/${s.folderId}`);
-      deletedServicesCount++;
-    } catch {
-      // ignore
-    }
-  }
-
   const endpointsToCreate: Array<{
     name: string;
     protocol: 'http';
     folder_id: string;
     config: any;
   }> = [];
+  const createdFolderByService = new Map<string, string>();
 
-  // 3. Create new service folders and collect their endpoints
+  // Order matters: create folders/endpoints and move matched endpoints first, delete last,
+  // so a folder deletion (which cascades) never takes a moved endpoint with it.
+
+  // 1. Create new service folders and collect their endpoints
   for (const s of plan.servicesToCreate) {
     if (signal?.aborted) break;
     try {
@@ -539,25 +808,14 @@ export async function executeSwaggerSync(
         parent_folder_id: rootFolderId,
       });
       createdServicesCount++;
+      if (createdFolder?.id) createdFolderByService.set(s.name, createdFolder.id);
 
       for (const ep of s.endpoints) {
         endpointsToCreate.push({
           name: ep.name,
           protocol: 'http',
           folder_id: createdFolder.id,
-          config: {
-            method: ep.method,
-            url: ep.fullUrl,
-            swagger_path: ep.routePath ?? ep.path,
-            summary: ep.summary,
-            query_params: ep.queryParams,
-            path_variables: ep.pathVariables,
-            headers: ep.headers,
-            header_descriptions: ep.headerDescriptions,
-            body_type: ep.bodyType,
-            body: ep.body,
-            specification: ep.specification,
-          },
+          config: buildCreateConfig(ep),
         });
       }
     } catch {
@@ -565,26 +823,14 @@ export async function executeSwaggerSync(
     }
   }
 
-  // 4. Collect new endpoints in existing folders
+  // 2. Collect new endpoints in existing folders
   for (const c of plan.endpointsToCreate) {
     if (signal?.aborted) break;
     endpointsToCreate.push({
       name: c.endpoint.name,
       protocol: 'http',
       folder_id: c.folderId,
-      config: {
-        method: c.endpoint.method,
-        url: c.endpoint.fullUrl,
-        swagger_path: c.endpoint.routePath ?? c.endpoint.path,
-        summary: c.endpoint.summary,
-        query_params: c.endpoint.queryParams,
-        path_variables: c.endpoint.pathVariables,
-        headers: c.endpoint.headers,
-        header_descriptions: c.endpoint.headerDescriptions,
-        body_type: c.endpoint.bodyType,
-        body: c.endpoint.body,
-        specification: c.endpoint.specification,
-      },
+      config: buildCreateConfig(c.endpoint),
     });
   }
 
@@ -593,9 +839,9 @@ export async function executeSwaggerSync(
     plan.endpointsToDelete.length +
     endpointsToCreate.length +
     plan.endpointsToUpdate.length;
-  let done = deletedEndpointsCount + deletedServicesCount;
+  let done = 0;
 
-  // 5. Batch create endpoints in chunks of 50
+  // 3. Batch create endpoints in chunks of 50
   const CHUNK_SIZE = 50;
   for (let i = 0; i < endpointsToCreate.length; i += CHUNK_SIZE) {
     if (signal?.aborted) break;
@@ -635,7 +881,7 @@ export async function executeSwaggerSync(
     });
   }
 
-  // 6. Update existing endpoints
+  // 4. Update (and relocate) existing endpoints
   for (const u of plan.endpointsToUpdate) {
     if (signal?.aborted) break;
     try {
@@ -644,6 +890,11 @@ export async function executeSwaggerSync(
       };
       if (u.newName) {
         patchBody.name = u.newName;
+      }
+      const targetFolderId =
+        u.targetFolderId || (u.targetServiceName ? createdFolderByService.get(u.targetServiceName) : undefined);
+      if (targetFolderId && targetFolderId !== u.endpoint.folder_id) {
+        patchBody.folder_id = targetFolderId;
       }
       const updated = await api.patch(`/endpoints/${u.endpoint.id}`, patchBody);
       if (updated && typeof updated === 'object' && updated.id) {
@@ -659,6 +910,30 @@ export async function executeSwaggerSync(
         current: done,
         total,
       });
+    } catch {
+      // ignore
+    }
+  }
+
+  // 5. Delete stale and duplicate endpoints
+  for (const d of plan.endpointsToDelete) {
+    if (signal?.aborted) break;
+    try {
+      await api.delete(`/endpoints/${d.endpointId}`);
+      deletedEndpointsCount++;
+      done++;
+    } catch {
+      // ignore
+    }
+  }
+
+  // 6. Delete removed (or duplicate) service folders
+  for (const s of plan.servicesToDelete) {
+    if (signal?.aborted) break;
+    try {
+      await api.delete(`/folders/${s.folderId}`);
+      deletedServicesCount++;
+      done++;
     } catch {
       // ignore
     }

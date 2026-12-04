@@ -5,6 +5,7 @@ import type {
 } from '@api-lab/api-types';
 import { getDescendantFolderIds } from './folderTree.ts';
 import { splitServiceName } from './grpcReflectionGenerator.ts';
+import { findDuplicateEndpoints, mergeUserCustomizations } from './endpointIdentity.ts';
 
 /**
  * Resolves the dot-separated path of a folder relative to rootFolderId.
@@ -240,6 +241,22 @@ export interface MethodUpdateItem {
   oldStreamType?: string;
   oldServerAddress?: string;
   diff?: PayloadFieldDiff;
+  /** User data (auth, scripts...) adopted from removed duplicates, merged into the config on apply. */
+  configOverrides?: Record<string, any>;
+  mergedDuplicates?: { endpointId: string; methodName: string }[];
+}
+
+export interface MethodDeleteItem {
+  endpointId: string;
+  methodName: string;
+  /** 'stale': method no longer exposed by reflection. 'duplicate': same service/method as a kept endpoint. */
+  reason?: 'stale' | 'duplicate';
+  duplicateOfId?: string;
+}
+
+/** Identity of a gRPC method endpoint inside its service: the configured RPC method, else the name. */
+export function getGrpcMethodIdentity(ep: Endpoint): string {
+  return String(ep.config?.method || ep.name || '').trim();
 }
 
 export interface SyncPlan {
@@ -252,7 +269,7 @@ export interface SyncPlan {
     streamType: string;
     payload?: any;
   }[];
-  methodsToDelete: { endpointId: string; methodName: string }[];
+  methodsToDelete: MethodDeleteItem[];
   methodsToUpdate: MethodUpdateItem[];
 }
 
@@ -341,10 +358,42 @@ export function planReflectionSync(
     const freshService = freshServiceMap.get(serviceName);
     if (!freshService) continue;
 
-    const folderEndpoints = existingEndpoints.filter((e) => e.folder_id === sf.id);
+    // Candidate pool: endpoints in the service folder plus strays elsewhere in the subtree
+    // that are configured for the same service (e.g. left behind by an earlier sync).
+    const servicePool = existingEndpoints.filter(
+      (e) =>
+        e.protocol !== 'http' &&
+        (e.folder_id === sf.id ||
+          (Boolean(e.folder_id) && descendantIds.has(e.folder_id as string) && e.config?.service === serviceName))
+    );
+
+    // Dedupe by service/method identity, keeping the most customized (then newest) entry
+    const duplicateIds = new Set<string>();
+    const mergedByKeptId = new Map<string, { config: Record<string, any>; dups: Endpoint[] }>();
+    for (const group of findDuplicateEndpoints(servicePool, getGrpcMethodIdentity)) {
+      const merged = mergeUserCustomizations(group.keep.config || {}, group.duplicates);
+      if (merged.mergedKeys.length > 0) {
+        const overrides: Record<string, any> = {};
+        for (const k of merged.mergedKeys) overrides[k] = merged.config[k];
+        mergedByKeptId.set(group.keep.id, { config: overrides, dups: group.duplicates });
+      } else {
+        mergedByKeptId.set(group.keep.id, { config: {}, dups: group.duplicates });
+      }
+      for (const dup of group.duplicates) {
+        duplicateIds.add(dup.id);
+        methodsToDelete.push({
+          endpointId: dup.id,
+          methodName: dup.name,
+          reason: 'duplicate',
+          duplicateOfId: group.keep.id,
+        });
+      }
+    }
+
+    const keptEndpoints = servicePool.filter((e) => !duplicateIds.has(e.id));
     const existingEpMap = new Map<string, Endpoint>();
-    for (const ep of folderEndpoints) {
-      existingEpMap.set(ep.name, ep);
+    for (const ep of keptEndpoints) {
+      existingEpMap.set(getGrpcMethodIdentity(ep), ep);
     }
 
     const freshMethodMap = new Map<string, any>();
@@ -352,10 +401,10 @@ export function planReflectionSync(
       freshMethodMap.set(m.name, m);
     }
 
-    // Methods to delete
-    for (const ep of folderEndpoints) {
-      if (!freshMethodMap.has(ep.name)) {
-        methodsToDelete.push({ endpointId: ep.id, methodName: ep.name });
+    // Methods to delete (only inside the service folder; strays elsewhere are left alone)
+    for (const ep of keptEndpoints) {
+      if (ep.folder_id === sf.id && !freshMethodMap.has(getGrpcMethodIdentity(ep))) {
+        methodsToDelete.push({ endpointId: ep.id, methodName: ep.name, reason: 'stale' });
       }
     }
 
@@ -397,8 +446,12 @@ export function planReflectionSync(
           existingEp.config?.server_address !== cleanTargetAddr
         );
 
-        if (changed || currentStreamType !== streamType || addressChanged) {
+        const merge = mergedByKeptId.get(existingEp.id);
+        const hasOverrides = Boolean(merge && Object.keys(merge.config).length > 0);
+        if (changed || currentStreamType !== streamType || addressChanged || hasOverrides) {
           methodsToUpdate.push({
+            configOverrides: hasOverrides ? merge!.config : undefined,
+            mergedDuplicates: merge?.dups.map((d) => ({ endpointId: d.id, methodName: d.name })),
             endpoint: existingEp,
             newPayload: updatedPayload,
             newStreamType: streamType,
@@ -551,8 +604,12 @@ export async function executeReflectionSync(
   // 2. Delete removed methods in existing services
   for (const m of plan.methodsToDelete) {
     if (signal?.aborted) break;
-    await api.delete(`/endpoints/${m.endpointId}`);
-    methodsDeleted++;
+    try {
+      await api.delete(`/endpoints/${m.endpointId}`);
+      methodsDeleted++;
+    } catch {
+      // Already removed (e.g. cascaded with a deleted service folder)
+    }
   }
 
   const endpointsToCreate: Array<{
@@ -662,6 +719,7 @@ export async function executeReflectionSync(
     if (signal?.aborted) break;
     const updatedConfig: Record<string, any> = {
       ...u.endpoint.config,
+      ...(u.configOverrides || {}),
       stream_type: u.newStreamType,
       payload: u.newPayload,
     };
