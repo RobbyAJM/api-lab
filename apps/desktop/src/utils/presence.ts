@@ -267,6 +267,32 @@ export function formatUserLocation(location?: PresenceUserLocation | null): Form
   };
 }
 
+export type PresenceTabTarget =
+  | { kind: 'endpoint'; id: string }
+  | { kind: 'workflow'; id: string };
+
+/**
+ * Resolves which workbench tab a peer's presence location points at.
+ * Returns null when the peer isn't on an openable tab (idle, settings,
+ * modals, or an unsaved untitled request with no endpoint id).
+ */
+export function resolvePresenceTabTarget(
+  location?: PresenceUserLocation | null
+): PresenceTabTarget | null {
+  if (!location) return null;
+  if (location.location_type === 'workflow') {
+    return location.workflow_id ? { kind: 'workflow', id: location.workflow_id } : null;
+  }
+  if (
+    location.location_type === 'http' ||
+    location.location_type === 'grpc' ||
+    location.location_type === 'fix'
+  ) {
+    return location.endpoint_id ? { kind: 'endpoint', id: location.endpoint_id } : null;
+  }
+  return null;
+}
+
 export function findConflictingUsers(
   onlineUsers: PresenceUser[],
   currentUserId?: string,

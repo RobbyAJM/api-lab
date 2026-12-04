@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import type { WorkflowDefinition, WorkflowRun } from '@api-lab/api-types';
+import type { WorkflowDefinition, WorkflowRun, WorkflowRunStepSummary } from '@api-lab/api-types';
 import type { WorkflowRunResult, WorkflowStepTrace } from './workflowRunner.ts';
 import {
   buildHistoryRunCopyText,
@@ -11,6 +11,7 @@ import {
   formatRunDuration,
   parseWorkflowRunSummary,
   sanitizeStepTargetLabel,
+  groupRecordedStepsByStartNode,
 } from './workflowRunHistory.ts';
 
 function makeDef(): WorkflowDefinition {
@@ -250,5 +251,48 @@ describe('workflowRunHistory', () => {
     assert.ok(report.includes('Robby Alvian'));
     assert.ok(report.includes('Staging'));
     assert.ok(report.includes('v0.12.0'));
+  });
+});
+
+describe('groupRecordedStepsByStartNode', () => {
+  const rs = (
+    nodeId: string,
+    startNodeId?: string,
+    startNodeLabel?: string,
+    status = 'passed'
+  ): WorkflowRunStepSummary => ({
+    nodeId,
+    nodeLabel: nodeId,
+    status,
+    durationMs: 1,
+    assertionsPassed: 0,
+    assertionsFailed: 0,
+    ...(startNodeId ? { startNodeId } : {}),
+    ...(startNodeLabel ? { startNodeLabel } : {}),
+  });
+
+  it('groups by start node in first-seen order, keeping chronological step numbers', () => {
+    const groups = groupRecordedStepsByStartNode([
+      rs('login-copy', 's2', 'Start #2'),
+      rs('login', 's1', 'Start #1'),
+      rs('otp-copy', 's2', 'Start #2', 'failed'),
+      rs('otp', 's1', 'Start #1'),
+      rs('display'),
+    ]);
+    assert.deepEqual(
+      groups.map((g) => [g.label, g.items.map((i) => i.stepNumber), g.failedCount]),
+      [
+        ['Start #2', [1, 3], 1],
+        ['Start #1', [2, 4], 0],
+        ['Workflow', [5], 0],
+      ]
+    );
+  });
+
+  it('falls back to "Start" label and returns a single group for single-start runs', () => {
+    const groups = groupRecordedStepsByStartNode([rs('a', 's1'), rs('b', 's1')]);
+    assert.equal(groups.length, 1);
+    assert.equal(groups[0].label, 'Start');
+    assert.deepEqual(groupRecordedStepsByStartNode([]), []);
   });
 });

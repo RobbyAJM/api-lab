@@ -4,11 +4,14 @@ import {
   AlertCircle,
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Clock,
   Copy,
   Crosshair,
   Globe,
   Layers,
+  Play,
   Trash2,
   XCircle,
 } from 'lucide-react';
@@ -20,9 +23,15 @@ import {
   filterWorkflowRuns,
   formatRelativeRunTime,
   formatRunDuration,
+  groupRecordedStepsByStartNode,
   isRunFailureStatus,
   parseWorkflowRunSummary,
+  type RecordedStepItem,
 } from '../../utils/workflowRunHistory';
+import {
+  shouldShowTimelineGroups,
+  toggleTimelineGroupCollapsed,
+} from '../../utils/workflowConsole';
 
 interface WorkflowHistoryTabProps {
   runHistory: WorkflowRun[];
@@ -134,10 +143,121 @@ export const WorkflowHistoryTab: React.FC<WorkflowHistoryTabProps> = ({
     [selectedRun]
   );
 
+  const recordedStepGroups = useMemo(
+    () => (selectedParsed ? groupRecordedStepsByStartNode(selectedParsed.steps) : []),
+    [selectedParsed]
+  );
+  const showRecordedStepGroups = shouldShowTimelineGroups(recordedStepGroups);
+  const [collapsedStepGroups, setCollapsedStepGroups] = useState<ReadonlySet<string>>(
+    () => new Set()
+  );
+
+  useEffect(() => {
+    setCollapsedStepGroups(new Set());
+  }, [selectedRunId]);
+
   const selectedDelta = useMemo(
     () => (selectedRun ? computeRunDelta(selectedRun, priorRunById.get(selectedRun.id)) : null),
     [selectedRun, priorRunById]
   );
+
+  const renderRecordedStep = ({ step, stepNumber }: RecordedStepItem) => {
+    const stepFailed = step.status === 'failed' || Boolean(step.error);
+    const stepTotalTests = step.assertionsPassed + step.assertionsFailed;
+    const canLocate = Boolean(step.nodeId && currentNodeIds?.has(step.nodeId));
+
+    return (
+      <div
+        key={`${step.nodeId}-${stepNumber}`}
+        className={`px-2.5 py-1.5 flex items-center justify-between gap-3 ${
+          stepFailed ? 'bg-semantic-error/[0.04]' : 'hover:bg-zinc-900/40'
+        }`}
+      >
+        <div className="flex items-center gap-2 min-w-0 flex-1">
+          <span className="text-[10px] text-zinc-500 tabular-nums w-5 flex-shrink-0">
+            #{stepNumber}
+          </span>
+          {stepFailed ? (
+            <XCircle
+              size={12}
+              className="text-semantic-error flex-shrink-0"
+            />
+          ) : (
+            <CheckCircle2
+              size={12}
+              className="text-semantic-success flex-shrink-0"
+            />
+          )}
+          <span className="font-sans font-medium text-zinc-200 truncate">
+            {step.nodeLabel}
+          </span>
+          {step.protocol && (
+            <span
+              className={`px-1 rounded-[3px] border text-[9px] font-mono uppercase flex-shrink-0 ${getProtocolBadgeClass(
+                step.protocol
+              )}`}
+            >
+              {step.protocol}
+            </span>
+          )}
+          {step.triggerIndex !== undefined && (
+            <span className="text-[10px] text-semantic-info flex-shrink-0">
+              #{step.triggerIndex}
+            </span>
+          )}
+          {(step.targetLabel || step.error) && (
+            <span
+              className={`text-[10px] truncate min-w-0 ${
+                step.error ? 'text-semantic-error' : 'text-zinc-500'
+              }`}
+              title={step.error || step.targetLabel}
+            >
+              {step.error || step.targetLabel}
+            </span>
+          )}
+        </div>
+
+        <div className="flex items-center gap-2 text-[10px] tabular-nums flex-shrink-0">
+          {step.statusCodeLabel && (
+            <span
+              className={`px-1 rounded-[3px] border ${
+                stepFailed
+                  ? 'text-semantic-error bg-semantic-error/10 border-semantic-error/30'
+                  : 'text-zinc-300 bg-zinc-900 border-zinc-800'
+              }`}
+            >
+              {step.statusCodeLabel}
+            </span>
+          )}
+          {stepTotalTests > 0 && (
+            <span
+              className={
+                step.assertionsFailed > 0
+                  ? 'text-semantic-error'
+                  : 'text-semantic-success'
+              }
+            >
+              {step.assertionsPassed}/{stepTotalTests}
+            </span>
+          )}
+          <span className="text-zinc-500 w-12 text-right">
+            {formatRunDuration(step.durationMs)}
+          </span>
+          {canLocate && (
+            <button
+              type="button"
+              onClick={() => onSelectNode(step.nodeId)}
+              className="p-0.5 rounded-[3px] text-zinc-500 hover:text-zinc-100 hover:bg-zinc-800 transition-colors"
+              title="Locate node on canvas"
+              aria-label={`Locate ${step.nodeLabel} on canvas`}
+            >
+              <Crosshair size={11} />
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  };
 
   const handleCopyReport = useCallback(async (run: WorkflowRun) => {
     try {
@@ -787,103 +907,41 @@ export const WorkflowHistoryTab: React.FC<WorkflowHistoryTabProps> = ({
                   </div>
                 ) : (
                   <div className="border border-zinc-800/80 divide-y divide-zinc-800/60">
-                    {selectedParsed.steps.map((step, idx) => {
-                      const stepFailed = step.status === 'failed' || Boolean(step.error);
-                      const stepTotalTests = step.assertionsPassed + step.assertionsFailed;
-                      const canLocate = Boolean(step.nodeId && currentNodeIds?.has(step.nodeId));
-
-                      return (
-                        <div
-                          key={`${step.nodeId}-${idx}`}
-                          className={`px-2.5 py-1.5 flex items-center justify-between gap-3 ${
-                            stepFailed ? 'bg-semantic-error/[0.04]' : 'hover:bg-zinc-900/40'
-                          }`}
-                        >
-                          <div className="flex items-center gap-2 min-w-0 flex-1">
-                            <span className="text-[10px] text-zinc-500 tabular-nums w-5 flex-shrink-0">
-                              #{idx + 1}
-                            </span>
-                            {stepFailed ? (
-                              <XCircle
-                                size={12}
-                                className="text-semantic-error flex-shrink-0"
-                              />
-                            ) : (
-                              <CheckCircle2
-                                size={12}
-                                className="text-semantic-success flex-shrink-0"
-                              />
-                            )}
-                            <span className="font-sans font-medium text-zinc-200 truncate">
-                              {step.nodeLabel}
-                            </span>
-                            {step.protocol && (
-                              <span
-                                className={`px-1 rounded-[3px] border text-[9px] font-mono uppercase flex-shrink-0 ${getProtocolBadgeClass(
-                                  step.protocol
-                                )}`}
-                              >
-                                {step.protocol}
-                              </span>
-                            )}
-                            {step.triggerIndex !== undefined && (
-                              <span className="text-[10px] text-semantic-info flex-shrink-0">
-                                #{step.triggerIndex}
-                              </span>
-                            )}
-                            {(step.targetLabel || step.error) && (
-                              <span
-                                className={`text-[10px] truncate min-w-0 ${
-                                  step.error ? 'text-semantic-error' : 'text-zinc-500'
-                                }`}
-                                title={step.error || step.targetLabel}
-                              >
-                                {step.error || step.targetLabel}
-                              </span>
-                            )}
-                          </div>
-
-                          <div className="flex items-center gap-2 text-[10px] tabular-nums flex-shrink-0">
-                            {step.statusCodeLabel && (
-                              <span
-                                className={`px-1 rounded-[3px] border ${
-                                  stepFailed
-                                    ? 'text-semantic-error bg-semantic-error/10 border-semantic-error/30'
-                                    : 'text-zinc-300 bg-zinc-900 border-zinc-800'
-                                }`}
-                              >
-                                {step.statusCodeLabel}
-                              </span>
-                            )}
-                            {stepTotalTests > 0 && (
-                              <span
-                                className={
-                                  step.assertionsFailed > 0
-                                    ? 'text-semantic-error'
-                                    : 'text-semantic-success'
-                                }
-                              >
-                                {step.assertionsPassed}/{stepTotalTests}
-                              </span>
-                            )}
-                            <span className="text-zinc-500 w-12 text-right">
-                              {formatRunDuration(step.durationMs)}
-                            </span>
-                            {canLocate && (
+                    {showRecordedStepGroups
+                      ? recordedStepGroups.map((group) => {
+                          const collapsed = collapsedStepGroups.has(group.key);
+                          return (
+                            <div key={group.key} className="flex flex-col divide-y divide-zinc-800/60">
                               <button
                                 type="button"
-                                onClick={() => onSelectNode(step.nodeId)}
-                                className="p-0.5 rounded-[3px] text-zinc-500 hover:text-zinc-100 hover:bg-zinc-800 transition-colors"
-                                title="Locate node on canvas"
-                                aria-label={`Locate ${step.nodeLabel} on canvas`}
+                                onClick={() =>
+                                  setCollapsedStepGroups((prev) =>
+                                    toggleTimelineGroupCollapsed(prev, group.key)
+                                  )
+                                }
+                                aria-expanded={!collapsed}
+                                className="h-6 px-2.5 flex items-center gap-1.5 bg-zinc-900 text-left font-sans text-[10px] text-zinc-300 hover:text-zinc-100 transition-colors"
+                                title={collapsed ? 'Expand start node group' : 'Collapse start node group'}
                               >
-                                <Crosshair size={11} />
+                                {collapsed ? <ChevronRight size={11} /> : <ChevronDown size={11} />}
+                                <Play size={9} className="text-zinc-500 flex-shrink-0" />
+                                <span className="font-semibold truncate">{group.label}</span>
+                                <span className="text-zinc-500 tabular-nums flex-shrink-0">
+                                  {group.items.length}
+                                </span>
+                                {group.failedCount > 0 && (
+                                  <span className="text-semantic-error tabular-nums flex-shrink-0">
+                                    {group.failedCount} failed
+                                  </span>
+                                )}
                               </button>
-                            )}
-                          </div>
-                        </div>
-                      );
-                    })}
+                              {!collapsed && group.items.map(renderRecordedStep)}
+                            </div>
+                          );
+                        })
+                      : selectedParsed.steps.map((step, idx) =>
+                          renderRecordedStep({ step, stepNumber: idx + 1 })
+                        )}
                   </div>
                 )}
               </div>

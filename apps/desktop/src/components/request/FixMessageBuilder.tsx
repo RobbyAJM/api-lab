@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { EDITOR_SECTION_BAR_CLASS } from '../../utils/endpointEditorChrome';
 import type { FixEndpointConfig } from '@api-lab/api-types';
 import {
   AlertTriangle,
@@ -401,7 +402,7 @@ export const FixMessageBuilder: React.FC<FixMessageBuilderProps> = ({
   return (
     <div className="flex flex-col flex-1 min-h-0 overflow-hidden">
       {/* Unified Application Message Command Bar */}
-      <div className="flex items-center gap-2 h-8 px-3 border-b border-zinc-900 bg-zinc-950/70 flex-shrink-0">
+      <div className={EDITOR_SECTION_BAR_CLASS}>
         {modeToggle}
 
         {dictionary ? (

@@ -24,6 +24,8 @@ export interface SelectProps<T extends string = string> {
   title?: string;
   fontMono?: boolean;
   size?: 'xs' | 'sm' | 'md';
+  /** Extra classes for the trigger button (e.g. `h-7` to match adjacent inputs). */
+  triggerClassName?: string;
   id?: string;
 }
 
@@ -39,6 +41,7 @@ export function Select<T extends string = string>({
   title,
   fontMono = false,
   size = 'md',
+  triggerClassName = '',
   id,
 }: SelectProps<T>) {
   const [isOpen, setIsOpen] = useState(false);
@@ -65,7 +68,7 @@ export function Select<T extends string = string>({
         onClick={() => !disabled && setIsOpen(!isOpen)}
         className={`w-full flex items-center justify-between gap-2 bg-zinc-900 border border-zinc-800 hover:border-zinc-700 text-zinc-200 rounded transition cursor-pointer select-none group focus:outline-none focus:border-zinc-600 focus:ring-1 focus:ring-zinc-600/40 disabled:opacity-50 disabled:cursor-not-allowed ${sizeClasses} ${
           fontMono ? 'font-mono' : 'font-sans'
-        } ${isOpen ? 'border-zinc-700 bg-zinc-850 ring-1 ring-zinc-700/50' : ''}`}
+        } ${isOpen ? 'border-zinc-700 bg-zinc-850 ring-1 ring-zinc-700/50' : ''} ${triggerClassName}`}
       >
         <div className="flex items-center gap-1.5 min-w-0 truncate">
           {selectedOption?.icon && <span className="flex-shrink-0">{selectedOption.icon}</span>}

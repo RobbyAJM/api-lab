@@ -124,7 +124,7 @@ export function groupTimelineByStartNode(
 }
 
 /** Group headers only add value once more than one entry point produced steps. */
-export function shouldShowTimelineGroups(groups: readonly TimelineStartGroup[]): boolean {
+export function shouldShowTimelineGroups(groups: readonly { key: string }[]): boolean {
   return groups.length > 1;
 }
 

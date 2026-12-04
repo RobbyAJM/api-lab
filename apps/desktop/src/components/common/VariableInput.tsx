@@ -6,14 +6,16 @@ import { apiRequest } from '../../api/client';
 import { tokenizeVariables, getVariableTokenClassName, type VariableSource } from '../../utils/variableHighlight';
 import { findHoveredVariableToken, createHoverTimerController, type BoundingBox } from '../../utils/variableHover';
 import { VariableHoverCard } from './VariableHoverCard';
-import { FloatingPortal } from './FloatingPortal';
+import { CompletionMenu } from './CompletionMenu';
+import { filterCompletionItems, type CompletionItem } from '../../utils/specCompletion';
 import type { Environment, VariableResponse } from '@api-lab/api-types';
 
 interface VariableInputProps {
   value: string;
   onChange: (val: string) => void;
   variables?: VariableSource;
-  suggestions?: string[];
+  /** Plain strings render as enum values; CompletionItems carry their own kind and type badge. */
+  suggestions?: Array<string | CompletionItem>;
   placeholder?: string;
   className?: string;
   inputClassName?: string;
@@ -48,7 +50,7 @@ export const VariableInput: React.FC<VariableInputProps> = ({
   } | null>(null);
   const [completionState, setCompletionState] = useState<{
     isVariable: boolean;
-    items: string[];
+    items: CompletionItem[];
     start: number;
     selected: number;
   } | null>(null);
@@ -87,10 +89,11 @@ export const VariableInput: React.FC<VariableInputProps> = ({
   function updateCompletion(nextValue: string, cursor: number) {
     const varMatch = nextValue.slice(0, cursor).match(/\{\{([A-Za-z0-9_]*)$/);
     if (varMatch) {
-      const query = varMatch[1].toLowerCase();
-      const items = getVariableNames()
-        .filter((name) => name.toLowerCase().includes(query))
-        .slice(0, 8);
+      const query = varMatch[1];
+      const items = filterCompletionItems(
+        getVariableNames().map((name) => ({ label: name, kind: 'variable' as const, detail: 'variable' })),
+        query
+      );
       setCompletionState(
         items.length > 0
           ? {
@@ -105,15 +108,15 @@ export const VariableInput: React.FC<VariableInputProps> = ({
     }
 
     if (suggestions && suggestions.length > 0) {
-      const trimmed = nextValue.trim().toLowerCase();
-      const filtered = trimmed
-        ? suggestions.filter((s) => s.toLowerCase().includes(trimmed))
-        : suggestions;
+      const normalized: CompletionItem[] = suggestions.map((s) =>
+        typeof s === 'string' ? { label: s, kind: 'enum', detail: 'enum' } : s
+      );
+      const filtered = filterCompletionItems(normalized, nextValue.trim());
       setCompletionState(
         filtered.length > 0
           ? {
               isVariable: false,
-              items: filtered.slice(0, 8),
+              items: filtered,
               start: 0,
               selected: 0,
             }
@@ -125,12 +128,12 @@ export const VariableInput: React.FC<VariableInputProps> = ({
     setCompletionState(null);
   }
 
-  function handleSelectCompletion(item: string) {
-    if (!completionState) return;
+  function handleSelectCompletion(item: CompletionItem | undefined) {
+    if (!completionState || !item) return;
     if (completionState.isVariable) {
-      insertVariable(item);
+      insertVariable(item.label);
     } else {
-      insertSuggestion(item);
+      insertSuggestion(item.label);
     }
   }
 
@@ -278,7 +281,9 @@ export const VariableInput: React.FC<VariableInputProps> = ({
           } else if (completionState && (e.key === 'Enter' || e.key === 'Tab')) {
             e.preventDefault();
             handleSelectCompletion(completionState.items[completionState.selected]);
-          } else if (e.key === 'Escape') {
+          } else if (completionState && e.key === 'Escape') {
+            e.preventDefault();
+            e.stopPropagation();
             setCompletionState(null);
           }
         }}
@@ -308,55 +313,14 @@ export const VariableInput: React.FC<VariableInputProps> = ({
         </button>
       )}
 
-      <FloatingPortal
-        isOpen={Boolean(completionState)}
+      <CompletionMenu
+        items={completionState?.items ?? null}
+        selected={completionState?.selected ?? 0}
         anchorRef={containerRef}
+        onSelect={(item) => handleSelectCompletion(item)}
+        onHover={(index) => setCompletionState((prev) => prev && { ...prev, selected: index })}
         onClose={() => setCompletionState(null)}
-        minWidth={192}
-        maxWidth={320}
-        maxHeight={260}
-        offset={4}
-        role="listbox"
-        restoreFocusOnEscape={false}
-        onMouseDown={(e) => e.preventDefault()}
-        className="flex flex-col border border-zinc-700 bg-zinc-900 shadow-xl rounded overflow-hidden"
-      >
-        {completionState && (
-          <>
-            <div className="flex-1 min-h-0 overflow-y-auto">
-              {completionState.items.map((name, index) => (
-                <button
-                  key={name}
-                  type="button"
-                  role="option"
-                  aria-selected={index === completionState.selected}
-                  onMouseDown={(e) => {
-                    e.preventDefault();
-                    handleSelectCompletion(name);
-                  }}
-                  className={`flex items-center justify-between w-full text-left px-2.5 py-1.5 font-mono text-[11px] ${
-                    index === completionState.selected
-                      ? 'bg-primary/20 text-white'
-                      : 'text-zinc-300 hover:bg-zinc-800'
-                  }`}
-                >
-                  <span className="truncate">
-                    {completionState.isVariable ? `{{${name}}}` : name}
-                  </span>
-                  {!completionState.isVariable && (
-                    <span className="text-[9px] font-sans px-1 py-0.2 rounded bg-zinc-800 text-emerald-400 border border-zinc-700 ml-2 flex-shrink-0">
-                      enum
-                    </span>
-                  )}
-                </button>
-              ))}
-            </div>
-            <div className="border-t border-zinc-800 px-2 py-1 text-[10px] text-zinc-500 flex-shrink-0">
-              Enter / Tab to insert
-            </div>
-          </>
-        )}
-      </FloatingPortal>
+      />
 
       {/* Variable Hover Card */}
       {hoverState && (

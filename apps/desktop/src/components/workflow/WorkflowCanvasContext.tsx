@@ -68,3 +68,15 @@ export const WorkflowCanvasProvider: React.FC<{
 export function useWorkflowCanvasActions(): WorkflowCanvasContextValue {
   return useContext(WorkflowCanvasContext);
 }
+
+/**
+ * Live Loop drop feedback while a node is dragged, keyed by loop id. Kept in its own
+ * context so drag updates only re-render Loop cards, not every node on the canvas.
+ */
+export type LoopDropHints = Readonly<Record<string, 'enter' | 'keep' | 'leave'>> | null;
+
+export const LoopDropHintContext = createContext<LoopDropHints>(null);
+
+export function useLoopDropHint(loopId: string): 'enter' | 'keep' | 'leave' | null {
+  return useContext(LoopDropHintContext)?.[loopId] ?? null;
+}

@@ -203,6 +203,121 @@ export interface NodeSize {
 
 export type NodeSizeResolver = (node: WorkflowNode) => NodeSize;
 
+export interface LoopBodyPadding {
+  top: number;
+  right: number;
+  bottom: number;
+  left: number;
+}
+
+/**
+ * Minimum gap kept between a Loop's frame and its children. `top` clears the
+ * 36px header band so children never cover the title, count, or ports.
+ */
+export const LOOP_FIT_PADDING: LoopBodyPadding = { top: 44, right: 12, bottom: 12, left: 12 };
+
+/** Roomier padding used when Auto-Arrange lays children out inside a Loop body. */
+export const LOOP_LAYOUT_PADDING: LoopBodyPadding = { top: 64, right: 32, bottom: 32, left: 32 };
+
+interface ChildBounds {
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
+}
+
+function getLoopChildBounds(
+  children: readonly WorkflowNode[],
+  sizeOf: NodeSizeResolver
+): ChildBounds | null {
+  if (children.length === 0) return null;
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const c of children) {
+    const size = sizeOf(c);
+    minX = Math.min(minX, c.position.x);
+    minY = Math.min(minY, c.position.y);
+    maxX = Math.max(maxX, c.position.x + size.width);
+    maxY = Math.max(maxY, c.position.y + size.height);
+  }
+  return { minX, minY, maxX, maxY };
+}
+
+/**
+ * Smallest size a Loop may be resized to so every child stays fully inside its body.
+ * Returns null when the loop has no children.
+ */
+export function getLoopMinSizeForChildren(
+  nodes: readonly WorkflowNode[],
+  loopId: string,
+  sizeOf: NodeSizeResolver,
+  padding: LoopBodyPadding = LOOP_FIT_PADDING
+): NodeSize | null {
+  const bounds = getLoopChildBounds(getLoopChildNodes(nodes, loopId), sizeOf);
+  if (!bounds) return null;
+  return {
+    width: Math.ceil(bounds.maxX + padding.right),
+    height: Math.ceil(bounds.maxY + padding.bottom),
+  };
+}
+
+/** Clamps a requested Loop size so it never shrinks past its children. */
+export function clampLoopSizeToChildren(
+  nodes: readonly WorkflowNode[],
+  loopId: string,
+  size: NodeSize,
+  sizeOf: NodeSizeResolver
+): NodeSize {
+  const min = getLoopMinSizeForChildren(nodes, loopId, sizeOf);
+  if (!min) return size;
+  return { width: Math.max(size.width, min.width), height: Math.max(size.height, min.height) };
+}
+
+/**
+ * Grows a Loop so all of its children sit fully inside its body (never shrinks).
+ * Children poking past the left/top edge shift the loop left/up and its children
+ * right/down by the same amount, so nothing moves on screen except the frame.
+ * Returns the same array reference when the loop already fits.
+ */
+export function fitLoopToChildren(
+  nodes: readonly WorkflowNode[],
+  loopId: string,
+  sizeOf: NodeSizeResolver,
+  padding: LoopBodyPadding = LOOP_FIT_PADDING
+): readonly WorkflowNode[] {
+  const loop = nodes.find((n) => n.id === loopId);
+  if (!loop || loop.type !== 'loop') return nodes;
+  const bounds = getLoopChildBounds(getLoopChildNodes(nodes, loopId), sizeOf);
+  if (!bounds) return nodes;
+
+  const shiftX = Math.max(0, Math.ceil(padding.left - bounds.minX));
+  const shiftY = Math.max(0, Math.ceil(padding.top - bounds.minY));
+  const loopSize = sizeOf(loop);
+  const width = Math.max(loopSize.width + shiftX, Math.ceil(bounds.maxX + shiftX + padding.right));
+  const height = Math.max(loopSize.height + shiftY, Math.ceil(bounds.maxY + shiftY + padding.bottom));
+
+  if (shiftX === 0 && shiftY === 0 && width === loopSize.width && height === loopSize.height) {
+    return nodes;
+  }
+
+  return nodes.map((n) => {
+    if (n.id === loopId) {
+      return {
+        ...n,
+        position: { x: n.position.x - shiftX, y: n.position.y - shiftY },
+        width,
+        height,
+      };
+    }
+    if (n.parentId === loopId && (shiftX !== 0 || shiftY !== 0)) {
+      return { ...n, position: { x: n.position.x + shiftX, y: n.position.y + shiftY } };
+    }
+    return n;
+  });
+}
+
 export function getNodeAbsolutePosition(
   node: WorkflowNode,
   nodesById: ReadonlyMap<string, WorkflowNode>
@@ -277,23 +392,76 @@ export function orderNodesParentFirst<T extends { id: string; parentId?: string 
   return out;
 }
 
+export interface LoopContainmentOptions {
+  /**
+   * When false (default), nodes already inside a Loop stay glued to it and the Loop grows
+   * to fit them. When true (Alt+drag), children may leave their Loop or move to another.
+   */
+  detachFromParent?: boolean;
+}
+
+export type LoopDropHintKind = 'enter' | 'keep' | 'leave';
+
+/** True when a drag event was made with Alt held (the "pull out of Loop" modifier). */
+export function isAltDragEvent(event: unknown): boolean {
+  return Boolean(
+    event && typeof event === 'object' && 'altKey' in event && (event as { altKey?: boolean }).altKey
+  );
+}
+
+/**
+ * Describes what releasing a dragged node right now would do to Loop containers:
+ * `enter` = node joins this loop, `keep` = child stays glued to this loop,
+ * `leave` = child is pulled out of this loop (Alt+drag).
+ */
+export function computeLoopDropHint(
+  node: WorkflowNode,
+  nodes: readonly WorkflowNode[],
+  sizeOf: NodeSizeResolver,
+  detachFromParent: boolean
+): Readonly<Record<string, LoopDropHintKind>> | null {
+  if (node.type === 'loop') return null;
+  const parentId = node.parentId;
+  const parentExists = parentId ? nodes.some((n) => n.id === parentId) : false;
+  if (parentId && parentExists && !detachFromParent) {
+    return { [parentId]: 'keep' };
+  }
+  const container = findLoopContainerForNode(node, nodes, sizeOf);
+  const hint: Record<string, LoopDropHintKind> = {};
+  if (parentId && parentExists) {
+    hint[parentId] = container?.id === parentId ? 'keep' : 'leave';
+  }
+  if (container && container.id !== parentId) hint[container.id] = 'enter';
+  return Object.keys(hint).length > 0 ? hint : null;
+}
+
 /**
  * Re-parents the given nodes after a drag: a node dropped inside a Loop becomes its child
- * (position converted to loop-relative), a child dragged out becomes top-level again.
+ * (position converted to loop-relative). Children stay glued to their Loop unless
+ * `detachFromParent` is set, in which case a child dragged out becomes top-level again.
+ * Every Loop that ends up with moved children grows to fit them.
  * Edges that would cross the loop boundary after the move are removed.
  * Returns the same definition reference when nothing changed.
  */
 export function applyLoopContainment(
   definition: WorkflowDefinition,
   movedNodeIds: readonly string[],
-  sizeOf: NodeSizeResolver
+  sizeOf: NodeSizeResolver,
+  options: LoopContainmentOptions = {}
 ): WorkflowDefinition {
   let nodes = definition.nodes;
   let changed = false;
+  const loopsToFit = new Set<string>();
   for (const id of movedNodeIds) {
     const node = nodes.find((n) => n.id === id);
     if (!node || node.type === 'loop') continue;
+    const parentExists = node.parentId ? nodes.some((n) => n.id === node.parentId) : false;
+    if (node.parentId && parentExists && !options.detachFromParent) {
+      loopsToFit.add(node.parentId);
+      continue;
+    }
     const container = findLoopContainerForNode(node, nodes, sizeOf);
+    if (container) loopsToFit.add(container.id);
     const nextParentId = container?.id;
     if ((node.parentId ?? undefined) === nextParentId) continue;
     const byId = new Map(nodes.map((n) => [n.id, n]));
@@ -310,6 +478,13 @@ export function applyLoopContainment(
       : { ...rest, position: nextPosition };
     nodes = nodes.map((n) => (n.id === id ? nextNode : n));
     changed = true;
+  }
+  for (const loopId of loopsToFit) {
+    const fitted = fitLoopToChildren(nodes, loopId, sizeOf);
+    if (fitted !== nodes) {
+      nodes = fitted as WorkflowNode[];
+      changed = true;
+    }
   }
   if (!changed) return definition;
   const orderedNodes = orderNodesParentFirst(nodes) as WorkflowNode[];

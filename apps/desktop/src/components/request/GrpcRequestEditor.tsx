@@ -52,6 +52,7 @@ import {
   formatGrpcStreamTag,
   extractFieldsFromSamplePayload,
 } from '../../utils/grpcSpecification';
+import { buildGrpcSpecModel } from '../../utils/specCompletion';
 import { EndpointSpecificationView } from '../common/EndpointSpecificationView';
 import { getEffectiveEndpointConfig, isConfigDirty } from '../../utils/tabManager';
 import { parseJsonWithComments } from '../../utils/jsonComments';
@@ -486,13 +487,18 @@ export const GrpcRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
     ? selectedService.split('.').pop() || selectedService
     : '';
 
-  const schemaSuggestions = React.useMemo(() => {
-    const fieldNames = schemaSamplePayload && typeof schemaSamplePayload === 'object'
-      ? Object.keys(schemaSamplePayload)
-      : [];
-    const enumVals = Object.values(schemaEnums).flat();
-    return Array.from(new Set([...fieldNames, ...enumVals]));
-  }, [schemaSamplePayload, schemaEnums]);
+  // Same sources as the Specification tab: reflection request fields + service schemas,
+  // enums from the sample-payload descriptor walk, sample payload as a fallback.
+  const grpcSpecModel = React.useMemo(
+    () =>
+      buildGrpcSpecModel({
+        requestFields: currentMethodObj?.request_fields,
+        schemas: currentServiceObj?.schemas,
+        enums: schemaEnums,
+        samplePayload: schemaSamplePayload ?? specSamplePayload,
+      }),
+    [currentMethodObj, currentServiceObj, schemaEnums, schemaSamplePayload, specSamplePayload]
+  );
 
   useEffect(() => {
     if (!selectedService || !selectedMethod) {
@@ -1573,7 +1579,7 @@ export const GrpcRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
                 value={payloadStr}
                 onChange={setPayloadStr}
                 variables={activeVariables}
-                suggestions={schemaSuggestions}
+                specModel={grpcSpecModel}
                 placeholder="{\n  \n}"
               />
             </div>

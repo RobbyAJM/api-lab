@@ -362,6 +362,17 @@ export function getSchemaTypeName(schema: any): string | undefined {
   return undefined;
 }
 
+/** Inline `enum` on a property (or on its array `items`); `$ref` enums are resolved separately. */
+export function resolveInlineEnum(propSchema: any, _doc?: SwaggerDoc): string[] | undefined {
+  if (!propSchema || typeof propSchema !== 'object' || propSchema.$ref) return undefined;
+  const values = Array.isArray(propSchema.enum)
+    ? propSchema.enum
+    : propSchema.items && !propSchema.items.$ref && Array.isArray(propSchema.items.enum)
+    ? propSchema.items.enum
+    : undefined;
+  return values && values.length > 0 ? values.map(String) : undefined;
+}
+
 export function formatSwaggerPropertyType(propSchema: any, doc: SwaggerDoc): string {
   if (!propSchema) return 'string';
   if (propSchema.oneOf || propSchema['x-oneof']) return 'OneOf';
@@ -454,6 +465,7 @@ export function extractSwaggerSpecification(
     collectProperties(resolvedReq);
 
     for (const [propName, propSchema] of Object.entries(props)) {
+      const inlineEnum = resolveInlineEnum(propSchema, doc);
       requestFields.push({
         name: propName,
         type: formatSwaggerPropertyType(propSchema, doc),
@@ -461,6 +473,7 @@ export function extractSwaggerSpecification(
         description: (propSchema as any)?.description,
         ...((propSchema as any)?.example !== undefined ? { example: (propSchema as any).example } : {}),
         ...((propSchema as any)?.default !== undefined ? { default: (propSchema as any).default } : {}),
+        ...(inlineEnum ? { enum: inlineEnum } : {}),
       });
     }
   } else {

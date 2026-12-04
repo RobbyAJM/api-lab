@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type {
+  Collection,
+  CollectionFolder,
   Endpoint,
   FixEndpointConfig,
   FixMessageEvent,
@@ -18,13 +20,10 @@ import {
   ChevronUp,
   Code2,
   Copy,
-  Play,
   Radio,
-  Save,
   Search,
   Shield,
   SlidersHorizontal,
-  Square,
   Trash2,
   WrapText,
   X,
@@ -32,8 +31,8 @@ import {
 import { apiRequest } from '../../api/client';
 import { useAppStore } from '../../store/useAppStore';
 import { useFixSessionStore } from '../../store/useFixSessionStore';
-import { EndpointConflictAlert } from './EndpointConflictAlert';
 import { ConflictDiffModal } from './ConflictDiffModal';
+import { EndpointBreadcrumb } from './EndpointBreadcrumb';
 import { FixMessageBuilder } from './FixMessageBuilder';
 import { FixParsedMessage } from './FixParsedMessage';
 import { FixRawEditor } from './FixRawEditor';
@@ -55,6 +54,7 @@ import {
 } from '../../utils/fixMessageBuilder';
 import {
   filterFixMessages,
+  formatFixBeginStringLabel,
   formatFixRaw,
   formatFixTimestamp,
   getFixMessageSummary,
@@ -77,6 +77,29 @@ import {
   startFixSession,
 } from '../../utils/fixSessionManager';
 import { getEffectiveEndpointConfig, isConfigDirty } from '../../utils/tabManager';
+import { getFolderPath } from '../../utils/folderTree';
+import { isUntitledEndpoint } from '../../utils/untitledRequest';
+import {
+  EDITOR_BAR_BUTTON_CLASS,
+  EDITOR_COMMAND_DIVIDER_CLASS,
+  EDITOR_COMMAND_FIELD_CLASS,
+  EDITOR_COMMAND_INPUT_CLASS,
+  EDITOR_COMMAND_ROW_CLASS,
+  EDITOR_FIELD_LABEL_CLASS,
+  EDITOR_INPUT_CLASS,
+  EDITOR_INPUT_SHELL_CLASS,
+  EDITOR_NATIVE_INPUT_CLASS,
+  EDITOR_PRIMARY_ACTION_CLASS,
+  EDITOR_SECONDARY_ACTION_CLASS,
+  EDITOR_SECTION_BAR_CLASS,
+  EDITOR_SECTION_TITLE_CLASS,
+  EDITOR_SEGMENTED_GROUP_CLASS,
+  EDITOR_SELECT_TRIGGER_CLASS,
+  EDITOR_TAB_STRIP_CLASS,
+  getEditorSegmentClass,
+  getEditorTabClass,
+  resolveEndpointRename,
+} from '../../utils/endpointEditorChrome';
 
 const TRANSPORT_OPTIONS: Array<{
   value: FixTransport;
@@ -139,6 +162,23 @@ export const FixSessionView: React.FC<{ endpoint: Endpoint }> = ({ endpoint }) =
   const isResizingComposerRef = useRef(false);
   const followTranscriptRef = useRef(true);
   const previousNewestMessageIdRef = useRef<string | null>(null);
+  const isUntitled = isUntitledEndpoint(endpoint);
+
+  const { data: collection } = useQuery<Collection>({
+    queryKey: ['collection', endpoint.collection_id],
+    queryFn: () => apiRequest<Collection>(`/collections/${endpoint.collection_id}`),
+    enabled: !!endpoint.collection_id && !isUntitled,
+  });
+  const { data: folders = [] } = useQuery<CollectionFolder[]>({
+    queryKey: ['folders', endpoint.collection_id],
+    queryFn: () =>
+      apiRequest<CollectionFolder[]>(`/collections/${endpoint.collection_id}/folders`),
+    enabled: !!endpoint.collection_id && !isUntitled,
+  });
+  const folderPath = useMemo(
+    () => getFolderPath(folders, endpoint.folder_id),
+    [folders, endpoint.folder_id]
+  );
 
   const statusMeta = getFixStatusMeta(session?.status);
   const isActive = statusMeta.active;
@@ -271,8 +311,43 @@ export const FixSessionView: React.FC<{ endpoint: Endpoint }> = ({ endpoint }) =
     setStatusMessage(null);
   }
 
+  async function handleRename(nextName: string) {
+    const outcome = resolveEndpointRename(nextName, endpoint.name, isUntitled);
+    if (outcome.kind === 'unchanged') return;
+    if (outcome.kind === 'local') {
+      // Not persisted yet: rename the open tab only.
+      setActiveEndpoint({ ...endpoint, name: outcome.name });
+      return;
+    }
+    try {
+      const renamed = await apiRequest<Endpoint>(`/endpoints/${endpoint.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ name: outcome.name, version: currentVersionRef.current }),
+      });
+      setCurrentVersion(renamed.version);
+      currentVersionRef.current = renamed.version;
+      setActiveEndpoint(renamed);
+      queryClient.setQueryData<Endpoint[]>(
+        ['endpoints', endpoint.collection_id],
+        (previous) =>
+          previous?.map((item) => (item.id === renamed.id ? renamed : item)) || [renamed]
+      );
+      const workspaceId = useAppStore.getState().activeWorkspaceId;
+      if (workspaceId) {
+        queryClient.invalidateQueries({ queryKey: ['workspace_endpoints', workspaceId] });
+      }
+      setStatusMessage('Renamed successfully');
+    } catch (error: any) {
+      setStatusMessage(`Error renaming: ${error.message || error}`);
+    }
+  }
+
   async function saveChanges(options?: { silent?: boolean }) {
     if (saving) return;
+    if (isUntitled) {
+      setStatusMessage('Save this FIX session to a collection from the sidebar first.');
+      return;
+    }
     setSaving(true);
     try {
       let saved: Endpoint;
@@ -513,26 +588,20 @@ export const FixSessionView: React.FC<{ endpoint: Endpoint }> = ({ endpoint }) =
 
   const editorModeToggle = (
     <div className="flex items-center gap-2 flex-shrink-0">
-      <span className="text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
-        Application Message
-      </span>
+      <span className={EDITOR_SECTION_TITLE_CLASS}>Application Message</span>
       <div
         role="group"
         aria-label="FIX message editor mode"
-        className="flex items-center h-5 border border-zinc-800 rounded-sm overflow-hidden"
+        className={EDITOR_SEGMENTED_GROUP_CLASS}
       >
         <button
           type="button"
           onClick={() => handleEditorModeChange('raw')}
           aria-pressed={editorMode === 'raw'}
           title="Raw FIX wire / pipe-delimited text editor"
-          className={`h-full px-2 inline-flex items-center gap-1 text-[9px] font-mono uppercase transition ${
-            editorMode === 'raw'
-              ? 'bg-zinc-800 text-zinc-100'
-              : 'text-zinc-500 hover:text-zinc-300'
-          }`}
+          className={getEditorSegmentClass(editorMode === 'raw')}
         >
-          <Code2 size={9} />
+          <Code2 size={10} />
           Raw
         </button>
         <button
@@ -540,400 +609,375 @@ export const FixSessionView: React.FC<{ endpoint: Endpoint }> = ({ endpoint }) =
           onClick={() => handleEditorModeChange('advanced')}
           aria-pressed={editorMode === 'advanced'}
           title="Dictionary-driven structured FIX message builder"
-          className={`h-full px-2 inline-flex items-center gap-1 text-[9px] font-mono uppercase transition ${
-            editorMode === 'advanced'
-              ? 'bg-zinc-800 text-zinc-100'
-              : 'text-zinc-500 hover:text-zinc-300'
-          }`}
+          className={getEditorSegmentClass(editorMode === 'advanced')}
         >
-          <SlidersHorizontal size={9} />
+          <SlidersHorizontal size={10} />
           Advanced
         </button>
       </div>
     </div>
   );
 
+  const transportLabel =
+    TRANSPORT_OPTIONS.find((opt) => opt.value === config.transport)?.label ||
+    config.transport;
+
   return (
-    <div className="flex-1 flex flex-col min-h-0 overflow-hidden bg-zinc-950">
-      <header className="border-b border-zinc-800/80 bg-zinc-950 flex-shrink-0">
-        <div className="flex items-center gap-3 px-3 h-9 border-b border-zinc-900">
-          <div className="flex items-center gap-2 min-w-0">
-            <span className="h-5 px-1.5 inline-flex items-center gap-1 rounded-sm border border-blue-800/70 bg-blue-950/40 text-blue-300 font-mono text-[10px] font-bold tracking-wider">
-              <Radio size={10} />
-              FIX
+    <div className="flex-1 flex flex-col min-h-0 overflow-hidden bg-zinc-950 select-none">
+      <header className="bg-zinc-950 flex-shrink-0">
+        <EndpointBreadcrumb
+          endpointId={endpoint.id}
+          endpointName={endpoint.name}
+          collectionId={endpoint.collection_id}
+          collectionName={collection?.name}
+          collectionSettings={collection?.settings as Record<string, any> | undefined}
+          folders={folders}
+          folderPath={folderPath}
+          endpointFolderId={endpoint.folder_id}
+          isUntitled={isUntitled}
+          icon={<Radio size={13} className="text-blue-300 flex-shrink-0" />}
+          onRename={(name) => void handleRename(name)}
+          statusMessage={statusMessage}
+          onSave={() => void saveChanges()}
+          saving={saving}
+          saveTitle="Save FIX session configuration (Ctrl+S)"
+        />
+
+        {/* Session address bar + Connect / Disconnect */}
+        <div className={EDITOR_COMMAND_ROW_CLASS}>
+          <div className={EDITOR_COMMAND_FIELD_CLASS}>
+            <span className="h-full w-[94px] px-2 flex items-center flex-shrink-0">
+              <span className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded border border-blue-800/70 bg-blue-950/40 text-blue-300">
+                {formatFixBeginStringLabel(config.begin_string)}
+              </span>
             </span>
-            <span className="text-xs font-semibold text-zinc-200 truncate">
-              {endpoint.name}
-            </span>
-            <span className="text-[10px] text-zinc-500 font-mono hidden xl:inline">
-              {config.begin_string}
+            <div className={EDITOR_COMMAND_DIVIDER_CLASS} />
+            <div className="flex-1 h-full flex items-center px-1 min-w-0">
+              <VariableInput
+                value={config.host}
+                onChange={(host) => updateConfig({ host })}
+                variables={activeVariables}
+                placeholder="fix.example.com or {{FIX_HOST}}"
+                className={EDITOR_COMMAND_INPUT_CLASS}
+              />
+            </div>
+            <div className={EDITOR_COMMAND_DIVIDER_CLASS} />
+            <div className="w-28 h-full flex items-center px-1 flex-shrink-0">
+              <VariableInput
+                value={config.port}
+                onChange={(port) => updateConfig({ port })}
+                variables={activeVariables}
+                placeholder="Port 9876"
+                className={EDITOR_COMMAND_INPUT_CLASS}
+              />
+            </div>
+            <span
+              className={`mr-2 inline-flex flex-shrink-0 items-center gap-1.5 h-5 px-2 rounded border font-mono text-[10px] ${statusMeta.className}`}
+              title={session?.detail || statusMeta.label}
+            >
+              <span className={`w-1.5 h-1.5 rounded-full ${statusMeta.dotClassName}`} />
+              {statusMeta.label}
             </span>
           </div>
-
-          <EndpointConflictAlert endpointId={endpoint.id} />
-
-          <span
-            className={`inline-flex flex-shrink-0 items-center gap-1.5 h-5 px-2 rounded-sm border font-mono text-[10px] select-none ${statusMeta.className}`}
-            title={session?.detail || statusMeta.label}
-          >
-            <span className={`w-1.5 h-1.5 rounded-full ${statusMeta.dotClassName}`} />
-            {statusMeta.label}
-          </span>
-
-          {statusMessage && (
-            <span
-              className="text-[10px] text-zinc-400 font-mono truncate max-w-[300px]"
-              title={statusMessage}
+          {isActive ? (
+            <button
+              type="button"
+              onClick={() => void handleDisconnect()}
+              className={EDITOR_SECONDARY_ACTION_CLASS}
+              title="Send Logout and disconnect"
             >
-              {statusMessage}
-            </span>
+              <span>Disconnect</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => void handleConnect()}
+              className={EDITOR_PRIMARY_ACTION_CLASS}
+              title="Connect and send Logon"
+            >
+              <span>Connect</span>
+            </button>
           )}
+        </div>
 
-          <div className="ml-auto flex flex-shrink-0 items-center gap-1.5">
+        {/* Session configuration strip */}
+        <div className={EDITOR_TAB_STRIP_CLASS}>
+          <div className="flex items-center gap-4 min-w-0">
             <button
               type="button"
               onClick={() => setConfigExpanded((open) => !open)}
               aria-expanded={configExpanded}
-              className="h-6 px-2 inline-flex items-center gap-1 rounded-sm border border-zinc-800 bg-zinc-900/70 hover:border-zinc-700 text-[10px] font-medium text-zinc-400 hover:text-zinc-200 transition"
+              className={getEditorTabClass(configExpanded)}
               title={
                 configExpanded
                   ? 'Collapse session configuration to maximize message workspace'
                   : 'Expand session configuration'
               }
             >
-              {configExpanded ? <ChevronUp size={11} /> : <ChevronDown size={11} />}
-              Config
+              <span>Session</span>
+              {configExpanded ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
             </button>
-            <button
-              type="button"
-              onClick={() => void saveChanges()}
-              disabled={saving}
-              className="h-6 px-2 inline-flex items-center gap-1 rounded-sm border border-zinc-700 bg-zinc-900 hover:bg-zinc-850 text-[10px] font-medium text-zinc-300 disabled:opacity-50 transition"
-              title="Save FIX session configuration (Ctrl+S)"
-            >
-              <Save size={11} />
-              {saving ? 'Saving' : 'Save'}
-            </button>
-            {isActive ? (
-              <button
-                type="button"
-                onClick={() => void handleDisconnect()}
-                className="h-6 px-2.5 inline-flex items-center gap-1 rounded-sm border border-red-800/70 bg-red-950/40 hover:bg-red-950/70 text-[10px] font-semibold text-red-300 transition"
-                title="Send Logout and disconnect"
-              >
-                <Square size={10} fill="currentColor" />
-                Disconnect
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={() => void handleConnect()}
-                className="h-6 px-2.5 inline-flex items-center gap-1 rounded-sm border border-emerald-700/70 bg-emerald-950/50 hover:bg-emerald-900/60 text-[10px] font-semibold text-emerald-300 transition"
-                title="Connect and send Logon"
-              >
-                <Play size={10} fill="currentColor" />
-                Connect
-              </button>
+            {!configExpanded && (
+              <span className="min-w-0 truncate font-mono text-[11px] text-zinc-400">
+                {config.sender_comp_id || '—'} → {config.target_comp_id || '—'}
+                <span className="text-zinc-600"> · </span>
+                {transportLabel}
+              </span>
             )}
           </div>
         </div>
 
-        {configExpanded ? (
+        {configExpanded && (
           <>
-            <div className="grid grid-cols-[minmax(0,1.5fr)_64px_100px_minmax(0,1fr)_minmax(0,1fr)_68px] gap-x-2 gap-y-1.5 px-3 pt-2">
-          <ConfigField label="Host">
-            <VariableInput
-              value={config.host}
-              onChange={(host) => updateConfig({ host })}
-              variables={activeVariables}
-              placeholder="fix.example.com or {{FIX_HOST}}"
-              className="h-7 w-full rounded-sm border border-zinc-800 bg-zinc-900/70"
-            />
-          </ConfigField>
-          <ConfigField label="Port">
-            <VariableInput
-              value={config.port}
-              onChange={(port) => updateConfig({ port })}
-              variables={activeVariables}
-              placeholder="9876"
-              className="h-7 w-full rounded-sm border border-zinc-800 bg-zinc-900/70"
-            />
-          </ConfigField>
-          <ConfigField label="BeginString">
-            <Select
-              value={config.begin_string}
-              onChange={(begin_string) => updateConfig({ begin_string })}
-              options={[
-                { value: 'FIX.4.2', label: 'FIX 4.2' },
-                { value: 'FIX.4.4', label: 'FIX 4.4' },
-              ]}
-              size="xs"
-              fontMono
-              className="w-full"
-            />
-          </ConfigField>
-          <ConfigField label="SenderCompID">
-            <VariableInput
-              value={config.sender_comp_id}
-              onChange={(sender_comp_id) => updateConfig({ sender_comp_id })}
-              variables={activeVariables}
-              placeholder="CLIENT"
-              className="h-7 w-full rounded-sm border border-zinc-800 bg-zinc-900/70"
-            />
-          </ConfigField>
-          <ConfigField label="TargetCompID">
-            <VariableInput
-              value={config.target_comp_id}
-              onChange={(target_comp_id) => updateConfig({ target_comp_id })}
-              variables={activeVariables}
-              placeholder="SERVER"
-              className="h-7 w-full rounded-sm border border-zinc-800 bg-zinc-900/70"
-            />
-          </ConfigField>
-          <ConfigField label="Heartbeat">
-            <div className="flex items-center h-7 border border-zinc-800 bg-zinc-900/70 rounded-sm">
-              <input
-                type="number"
-                min={1}
-                max={3600}
-                value={config.heartbeat_seconds}
-                onChange={(event) =>
-                  updateConfig({ heartbeat_seconds: Number(event.target.value) })
-                }
-                className="w-full bg-transparent px-2 text-xs font-mono text-zinc-200 focus:outline-none"
-              />
-              <span className="pr-1.5 text-[9px] text-zinc-500 font-mono">s</span>
-            </div>
-          </ConfigField>
-        </div>
-
-        <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_160px_auto] gap-x-2 gap-y-1.5 px-3 pt-1.5 pb-2 items-end">
-          <ConfigField label="Username">
-            <VariableInput
-              value={config.username}
-              onChange={(username) => updateConfig({ username })}
-              variables={activeVariables}
-              placeholder="{{FIX_USERNAME}}"
-              className="h-7 w-full rounded-sm border border-zinc-800 bg-zinc-900/70"
-            />
-          </ConfigField>
-          <ConfigField label={passwordLabel(config.password)}>
-            <VariableInput
-              value={config.password}
-              onChange={(password) => updateConfig({ password })}
-              variables={activeVariables}
-              placeholder="{{FIX_PASSWORD}}"
-              maskValue
-              className="h-7 w-full rounded-sm border border-zinc-800 bg-zinc-900/70"
-            />
-          </ConfigField>
-          <ConfigField label="Transport">
-            <Select
-              value={config.transport}
-              onChange={(transport) => {
-                updateConfig({ transport });
-                setShowAdvanced(transport !== 'direct');
-              }}
-              options={TRANSPORT_OPTIONS}
-              size="xs"
-              fontMono
-              className="w-full"
-            />
-          </ConfigField>
-          <div className="flex items-center gap-2 h-7">
-            <label className="flex items-center gap-1.5 text-[10px] text-zinc-400 select-none cursor-pointer whitespace-nowrap">
-              <input
-                type="checkbox"
-                checked={config.reset_seq_num_on_logon}
-                onChange={(event) =>
-                  updateConfig({ reset_seq_num_on_logon: event.target.checked })
-                }
-                className="accent-primary"
-              />
-              Reset seq
-            </label>
-            {isStunnel && (
-              <button
-                type="button"
-                onClick={() => setShowAdvanced((open) => !open)}
-                className={`h-7 px-2 inline-flex items-center gap-1 rounded-sm border text-[10px] transition ${
-                  showAdvanced
-                    ? 'border-zinc-700 bg-zinc-850 text-zinc-200'
-                    : 'border-zinc-800 bg-zinc-900/70 text-zinc-400 hover:text-zinc-200'
-                }`}
-                aria-expanded={showAdvanced}
-              >
-                <Shield size={11} className="text-emerald-400" />
-                TLS Setup
-                {showAdvanced ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
-              </button>
-            )}
-          </div>
-        </div>
-
-        {showAdvanced && isStunnel && (
-          <div className="border-t border-zinc-900 bg-zinc-900/30 px-3 py-2 space-y-2">
-            <div
-              className={`grid gap-2 ${
-                config.transport === 'stunnel_managed'
-                  ? 'grid-cols-[minmax(0,1.3fr)_minmax(0,90px)_minmax(0,90px)]'
-                  : 'grid-cols-[minmax(0,1fr)_minmax(0,120px)]'
-              }`}
-            >
-              {config.transport === 'stunnel_managed' && (
-                <ConfigField label="stunnel Executable">
-                  <VariableInput
-                    value={config.stunnel.executable}
-                    onChange={(executable) => updateStunnel({ executable })}
-                    variables={activeVariables}
-                    placeholder="stunnel (PATH) or {{STUNNEL_BIN}}"
-                    className="h-7 w-full rounded-sm border border-zinc-800 bg-zinc-950"
+            <div className="grid grid-cols-[96px_minmax(0,1fr)_minmax(0,1fr)_80px_minmax(0,1fr)_minmax(0,1fr)] gap-2 px-4 pt-2.5">
+              <ConfigField label="BeginString">
+                <Select
+                  value={config.begin_string}
+                  onChange={(begin_string) => updateConfig({ begin_string })}
+                  options={[
+                    { value: 'FIX.4.2', label: 'FIX 4.2' },
+                    { value: 'FIX.4.4', label: 'FIX 4.4' },
+                  ]}
+                  size="sm"
+                  fontMono
+                  className="w-full"
+                  triggerClassName={EDITOR_SELECT_TRIGGER_CLASS}
+                />
+              </ConfigField>
+              <ConfigField label="SenderCompID">
+                <ConfigInput
+                  value={config.sender_comp_id}
+                  onChange={(sender_comp_id) => updateConfig({ sender_comp_id })}
+                  variables={activeVariables}
+                  placeholder="CLIENT"
+                />
+              </ConfigField>
+              <ConfigField label="TargetCompID">
+                <ConfigInput
+                  value={config.target_comp_id}
+                  onChange={(target_comp_id) => updateConfig({ target_comp_id })}
+                  variables={activeVariables}
+                  placeholder="SERVER"
+                />
+              </ConfigField>
+              <ConfigField label="Heartbeat">
+                <div className={EDITOR_INPUT_SHELL_CLASS}>
+                  <input
+                    type="number"
+                    min={1}
+                    max={3600}
+                    value={config.heartbeat_seconds}
+                    onChange={(event) =>
+                      updateConfig({ heartbeat_seconds: Number(event.target.value) })
+                    }
+                    className={EDITOR_NATIVE_INPUT_CLASS}
                   />
-                </ConfigField>
-              )}
-              <ConfigField label="Local Host">
-                <VariableInput
-                  value={config.stunnel.local_host}
-                  onChange={(local_host) => updateStunnel({ local_host })}
+                  <span className="pr-2 text-[10px] text-zinc-500 font-mono">s</span>
+                </div>
+              </ConfigField>
+              <ConfigField label="Username">
+                <ConfigInput
+                  value={config.username}
+                  onChange={(username) => updateConfig({ username })}
                   variables={activeVariables}
-                  placeholder="127.0.0.1"
-                  className="h-7 w-full rounded-sm border border-zinc-800 bg-zinc-950"
+                  placeholder="{{FIX_USERNAME}}"
                 />
               </ConfigField>
-              <ConfigField
-                label={
-                  config.transport === 'stunnel_managed'
-                    ? 'Local Port (auto)'
-                    : 'Local Port'
-                }
-              >
-                <VariableInput
-                  value={config.stunnel.local_port}
-                  onChange={(local_port) => updateStunnel({ local_port })}
+              <ConfigField label={passwordLabel(config.password)}>
+                <ConfigInput
+                  value={config.password}
+                  onChange={(password) => updateConfig({ password })}
                   variables={activeVariables}
-                  placeholder={
-                    config.transport === 'stunnel_managed' ? 'auto' : '12345'
-                  }
-                  className="h-7 w-full rounded-sm border border-zinc-800 bg-zinc-950"
+                  placeholder="{{FIX_PASSWORD}}"
+                  maskValue
                 />
               </ConfigField>
             </div>
 
-            {config.transport === 'stunnel_managed' ? (
-              <>
-                <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)_auto] gap-2 items-end">
-                  <ConfigField label="CA File">
-                    <VariableInput
-                      value={config.stunnel.ca_file}
-                      onChange={(ca_file) => updateStunnel({ ca_file })}
-                      variables={activeVariables}
-                      placeholder="System roots or {{FIX_CA_FILE}}"
-                      className="h-7 w-full rounded-sm border border-zinc-800 bg-zinc-950"
-                    />
-                  </ConfigField>
-                  <ConfigField label="Client Certificate">
-                    <VariableInput
-                      value={config.stunnel.client_cert_file}
-                      onChange={(client_cert_file) =>
-                        updateStunnel({ client_cert_file })
-                      }
-                      variables={activeVariables}
-                      placeholder="Optional client cert"
-                      className="h-7 w-full rounded-sm border border-zinc-800 bg-zinc-950"
-                    />
-                  </ConfigField>
-                  <ConfigField label="Client Key">
-                    <VariableInput
-                      value={config.stunnel.client_key_file}
-                      onChange={(client_key_file) =>
-                        updateStunnel({ client_key_file })
-                      }
-                      variables={activeVariables}
-                      placeholder="Optional private key"
-                      className="h-7 w-full rounded-sm border border-zinc-800 bg-zinc-950"
-                    />
-                  </ConfigField>
-                  <label className="h-7 flex items-center gap-1.5 px-2 border border-zinc-800 rounded-sm bg-zinc-950 text-[10px] text-zinc-300 whitespace-nowrap select-none">
-                    <input
-                      type="checkbox"
-                      checked={config.stunnel.verify_peer}
-                      onChange={(event) =>
-                        updateStunnel({ verify_peer: event.target.checked })
-                      }
-                      className="accent-primary"
-                    />
-                    Verify peer
-                  </label>
-                </div>
-                <p
-                  className={`text-[10px] leading-relaxed ${
-                    config.stunnel.verify_peer ? 'text-zinc-500' : 'text-amber-400/80'
+            <div className="flex items-end gap-2 px-4 pt-2 pb-2.5">
+              <ConfigField label="Transport" className="w-[160px] flex-shrink-0">
+                <Select
+                  value={config.transport}
+                  onChange={(transport) => {
+                    updateConfig({ transport });
+                    setShowAdvanced(transport !== 'direct');
+                  }}
+                  options={TRANSPORT_OPTIONS}
+                  size="sm"
+                  fontMono
+                  className="w-full"
+                  triggerClassName={EDITOR_SELECT_TRIGGER_CLASS}
+                />
+              </ConfigField>
+              <label className="h-7 flex items-center gap-1.5 text-xs text-zinc-400 select-none cursor-pointer whitespace-nowrap">
+                <input
+                  type="checkbox"
+                  checked={config.reset_seq_num_on_logon}
+                  onChange={(event) =>
+                    updateConfig({ reset_seq_num_on_logon: event.target.checked })
+                  }
+                  className="accent-primary"
+                />
+                Reset seq on Logon
+              </label>
+              {isStunnel && (
+                <button
+                  type="button"
+                  onClick={() => setShowAdvanced((open) => !open)}
+                  className={`h-7 px-2.5 inline-flex items-center gap-1.5 rounded border text-xs transition ${
+                    showAdvanced
+                      ? 'border-zinc-700 bg-zinc-850 text-zinc-200'
+                      : 'border-zinc-800 bg-zinc-900 text-zinc-400 hover:text-zinc-200'
+                  }`}
+                  aria-expanded={showAdvanced}
+                >
+                  <Shield size={12} className="text-emerald-400" />
+                  TLS Setup
+                  {showAdvanced ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+                </button>
+              )}
+            </div>
+
+            {showAdvanced && isStunnel && (
+              <div className="border-t border-zinc-800 bg-zinc-900/30 px-4 py-2.5 space-y-2">
+                <div
+                  className={`grid gap-2 ${
+                    config.transport === 'stunnel_managed'
+                      ? 'grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)_minmax(0,110px)]'
+                      : 'grid-cols-[minmax(0,1fr)_minmax(0,120px)]'
                   }`}
                 >
-                  API Lab starts one stunnel process per connection. The FIX engine
-                  connects through the loopback listener; certificate paths are resolved
-                  from the active environment.
-                  {!config.stunnel.verify_peer &&
-                    ' Peer certificate verification is disabled for this session.'}
-                </p>
-              </>
-            ) : (
-              <p className="text-[10px] text-zinc-500 leading-relaxed">
-                Start stunnel separately and point the local accept address here. API Lab
-                never starts or stops your external stunnel process. Configure the remote
-                counterparty and TLS certificates inside stunnel; the Host and Port fields
-                above remain session metadata in this mode.
-              </p>
-            )}
-          </div>
-        )}
+                  {config.transport === 'stunnel_managed' && (
+                    <ConfigField label="stunnel Executable">
+                      <ConfigInput
+                        value={config.stunnel.executable}
+                        onChange={(executable) => updateStunnel({ executable })}
+                        variables={activeVariables}
+                        placeholder="stunnel (PATH) or {{STUNNEL_BIN}}"
+                      />
+                    </ConfigField>
+                  )}
+                  <ConfigField label="Local Host">
+                    <ConfigInput
+                      value={config.stunnel.local_host}
+                      onChange={(local_host) => updateStunnel({ local_host })}
+                      variables={activeVariables}
+                      placeholder="127.0.0.1"
+                    />
+                  </ConfigField>
+                  <ConfigField
+                    label={
+                      config.transport === 'stunnel_managed'
+                        ? 'Local Port (auto)'
+                        : 'Local Port'
+                    }
+                  >
+                    <ConfigInput
+                      value={config.stunnel.local_port}
+                      onChange={(local_port) => updateStunnel({ local_port })}
+                      variables={activeVariables}
+                      placeholder={
+                        config.transport === 'stunnel_managed' ? 'auto' : '12345'
+                      }
+                    />
+                  </ConfigField>
+                </div>
 
-        {config.transport === 'direct' && (
-          <div className="flex items-center gap-1.5 border-t border-zinc-900 px-3 py-1 text-[10px] text-zinc-500">
-            <Shield size={10} className="text-zinc-600 flex-shrink-0" />
-            Direct TCP is unencrypted. Use stunnel transport for TLS.
-          </div>
-        )}
+                {config.transport === 'stunnel_managed' ? (
+                  <>
+                    <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)_auto] gap-2 items-end">
+                      <ConfigField label="CA File">
+                        <ConfigInput
+                          value={config.stunnel.ca_file}
+                          onChange={(ca_file) => updateStunnel({ ca_file })}
+                          variables={activeVariables}
+                          placeholder="System roots or {{FIX_CA_FILE}}"
+                        />
+                      </ConfigField>
+                      <ConfigField label="Client Certificate">
+                        <ConfigInput
+                          value={config.stunnel.client_cert_file}
+                          onChange={(client_cert_file) =>
+                            updateStunnel({ client_cert_file })
+                          }
+                          variables={activeVariables}
+                          placeholder="Optional client cert"
+                        />
+                      </ConfigField>
+                      <ConfigField label="Client Key">
+                        <ConfigInput
+                          value={config.stunnel.client_key_file}
+                          onChange={(client_key_file) =>
+                            updateStunnel({ client_key_file })
+                          }
+                          variables={activeVariables}
+                          placeholder="Optional private key"
+                        />
+                      </ConfigField>
+                      <label className="h-7 flex items-center gap-1.5 px-2.5 border border-zinc-800 rounded bg-zinc-900 text-xs text-zinc-300 whitespace-nowrap select-none">
+                        <input
+                          type="checkbox"
+                          checked={config.stunnel.verify_peer}
+                          onChange={(event) =>
+                            updateStunnel({ verify_peer: event.target.checked })
+                          }
+                          className="accent-primary"
+                        />
+                        Verify peer
+                      </label>
+                    </div>
+                    <p
+                      className={`text-[11px] leading-relaxed ${
+                        config.stunnel.verify_peer ? 'text-zinc-500' : 'text-amber-400/80'
+                      }`}
+                    >
+                      API Lab starts one stunnel process per connection. The FIX engine
+                      connects through the loopback listener; certificate paths are resolved
+                      from the active environment.
+                      {!config.stunnel.verify_peer &&
+                        ' Peer certificate verification is disabled for this session.'}
+                    </p>
+                  </>
+                ) : (
+                  <p className="text-[11px] text-zinc-500 leading-relaxed">
+                    Start stunnel separately and point the local accept address here. API Lab
+                    never starts or stops your external stunnel process. Configure the remote
+                    counterparty and TLS certificates inside stunnel; the Host and Port fields
+                    above remain session metadata in this mode.
+                  </p>
+                )}
+              </div>
+            )}
+
+            {config.transport === 'direct' && (
+              <div className="flex items-center gap-1.5 border-t border-zinc-800 px-4 py-1.5 text-[11px] text-zinc-500">
+                <Shield size={11} className="text-zinc-600 flex-shrink-0" />
+                Direct TCP is unencrypted. Use stunnel transport for TLS.
+              </div>
+            )}
           </>
-        ) : (
-          <div className="flex items-center gap-2 px-3 h-7 bg-zinc-900/25 text-[10px] font-mono text-zinc-400">
-            <span className="truncate">
-              {config.host || '127.0.0.1'}:{config.port || '—'}
-            </span>
-            <span className="text-zinc-600">·</span>
-            <span className="text-zinc-300 flex-shrink-0">{config.begin_string}</span>
-            <span className="text-zinc-600">·</span>
-            <span className="truncate text-zinc-300">
-              {config.sender_comp_id || '—'} → {config.target_comp_id || '—'}
-            </span>
-            <span className="text-zinc-600">·</span>
-            <span className="text-zinc-500 flex-shrink-0">
-              {TRANSPORT_OPTIONS.find((opt) => opt.value === config.transport)?.label ||
-                config.transport}
-            </span>
-          </div>
         )}
 
         {session?.error && (
-          <div className="flex items-start gap-2 border-t border-red-900/50 bg-red-950/25 px-3 py-1.5 text-[11px] text-red-200">
+          <div className="flex items-start gap-2 border-t border-red-900/50 bg-red-950/25 px-4 py-1.5 text-[11px] text-red-200">
             <AlertTriangle size={12} className="text-red-400 mt-0.5 flex-shrink-0" />
             <span className="font-mono break-words">{session.error}</span>
           </div>
         )}
 
         {transportLogs.length > 0 && (
-          <div className="border-t border-zinc-900 bg-zinc-900/25">
+          <div className="border-t border-zinc-800 bg-zinc-900/25">
             <button
               type="button"
               onClick={() => setShowTransportLogs((open) => !open)}
-              className="w-full h-6 px-3 flex items-center gap-2 text-[10px] text-zinc-500 hover:text-zinc-300"
+              className="w-full h-7 px-4 flex items-center gap-2 text-[11px] text-zinc-500 hover:text-zinc-300"
             >
               {showTransportLogs ? (
                 <ChevronDown size={11} />
               ) : (
                 <ChevronRight size={11} />
               )}
-              <span className="font-semibold uppercase tracking-wide">Transport</span>
+              <span className="font-semibold uppercase tracking-wider">Transport</span>
               <span className="font-mono text-zinc-600">{transportLogs.length}</span>
               {latestTransportLog && !showTransportLogs && (
                 <span
@@ -946,11 +990,11 @@ export const FixSessionView: React.FC<{ endpoint: Endpoint }> = ({ endpoint }) =
               )}
             </button>
             {showTransportLogs && (
-              <div className="max-h-28 overflow-y-auto border-t border-zinc-900 font-mono text-[10px]">
+              <div className="max-h-28 overflow-y-auto border-t border-zinc-800 font-mono text-[11px]">
                 {transportLogs.map((entry) => (
                   <div
                     key={entry.id}
-                    className="flex gap-2 px-3 py-1 border-b border-zinc-900/60 last:border-b-0"
+                    className="flex gap-2 px-4 py-1 border-b border-zinc-900/60 last:border-b-0"
                   >
                     <span className="text-zinc-600 flex-shrink-0">
                       {formatFixTimestamp(entry.timestamp)}
@@ -968,13 +1012,13 @@ export const FixSessionView: React.FC<{ endpoint: Endpoint }> = ({ endpoint }) =
 
       <div
         ref={workspaceSplitRef}
-        className="flex-1 flex flex-col min-h-0 overflow-hidden"
+        className="flex-1 flex flex-col min-h-0 overflow-hidden border-t border-zinc-800"
       >
         {editorMode === 'raw' ? (
-          <section className="border-b border-zinc-800/80 bg-zinc-900/20 flex-shrink-0">
-            <div className="flex items-center gap-2 h-8 px-3 border-b border-zinc-900">
+          <section className="border-b border-zinc-800 bg-zinc-900/20 flex-shrink-0">
+            <div className={EDITOR_SECTION_BAR_CLASS}>
               {editorModeToggle}
-              <span className="text-[10px] font-mono text-zinc-500 truncate">
+              <span className="text-[11px] font-mono text-zinc-500 truncate">
                 header + checksum generated · {'{{VARIABLE}}'} resolved on send
               </span>
               <div className="ml-auto flex items-center gap-1.5 flex-shrink-0">
@@ -986,7 +1030,7 @@ export const FixSessionView: React.FC<{ endpoint: Endpoint }> = ({ endpoint }) =
                         message_draft: formatFixRaw(config.message_draft || '', '|'),
                       })
                     }
-                    className="h-5 px-1.5 rounded-sm border border-zinc-800 bg-zinc-900/70 hover:border-zinc-700 text-[9px] font-mono text-zinc-300 transition"
+                    className={`${EDITOR_BAR_BUTTON_CLASS} font-mono`}
                     title="Replace raw SOH (0x01) bytes with readable '|' delimiters"
                   >
                     Format |
@@ -1002,7 +1046,7 @@ export const FixSessionView: React.FC<{ endpoint: Endpoint }> = ({ endpoint }) =
                           : formatFixRawAsMultiline(config.message_draft || ''),
                       })
                     }
-                    className="h-5 px-1.5 inline-flex items-center gap-1 rounded-sm border border-zinc-800 bg-zinc-900/70 hover:border-zinc-700 text-[9px] font-mono text-zinc-300 transition"
+                    className={`${EDITOR_BAR_BUTTON_CLASS} font-mono`}
                     title={
                       draftIsMultiline
                         ? "Collapse into a single '|'-delimited line"
@@ -1011,18 +1055,18 @@ export const FixSessionView: React.FC<{ endpoint: Endpoint }> = ({ endpoint }) =
                   >
                     {draftIsMultiline ? (
                       <>
-                        <AlignLeft size={9} />
+                        <AlignLeft size={10} />
                         One-line
                       </>
                     ) : (
                       <>
-                        <WrapText size={9} />
+                        <WrapText size={10} />
                         Multiline
                       </>
                     )}
                   </button>
                 )}
-                <span className="text-[10px] font-mono text-zinc-400">
+                <span className="text-[11px] font-mono text-zinc-400">
                   {draftMessageType
                     ? `${draftMessageType} · ${draftMessageLabel}`
                     : '35= required'}
@@ -1038,8 +1082,8 @@ export const FixSessionView: React.FC<{ endpoint: Endpoint }> = ({ endpoint }) =
                 placeholder="35=D|11=ORDER-1|55=AAPL|54=1|38=10|40=2"
                 ariaLabel="FIX application message"
               />
-              <div className="w-[164px] flex-shrink-0 border-l border-zinc-900 px-2 py-1.5 flex flex-col justify-between">
-                <div className="text-[10px] text-zinc-500 font-mono">
+              <div className="w-[164px] flex-shrink-0 border-l border-zinc-800 px-2 py-1.5 flex flex-col justify-between">
+                <div className="text-[11px] text-zinc-500 font-mono">
                   {draftFields.length} field{draftFields.length === 1 ? '' : 's'}
                   {draftValidation && (
                     <span
@@ -1054,10 +1098,10 @@ export const FixSessionView: React.FC<{ endpoint: Endpoint }> = ({ endpoint }) =
                   type="button"
                   onClick={() => void handleSend()}
                   disabled={!canSend || Boolean(draftValidation)}
-                  className="h-7 mt-1 inline-flex items-center justify-center gap-1.5 rounded-sm border border-blue-700/60 bg-blue-950/50 hover:bg-blue-900/60 text-[10px] font-semibold text-blue-200 disabled:opacity-35 disabled:cursor-not-allowed transition"
+                  className="h-7 mt-1 inline-flex items-center justify-center gap-1.5 rounded border border-blue-700/60 bg-blue-950/50 hover:bg-blue-900/60 text-xs font-semibold text-blue-200 disabled:opacity-35 disabled:cursor-not-allowed transition"
                   title={canSend ? 'Send message (Ctrl+Enter)' : 'Log on to send'}
                 >
-                  <ArrowUp size={11} />
+                  <ArrowUp size={12} />
                   Send
                 </button>
               </div>
@@ -1086,7 +1130,7 @@ export const FixSessionView: React.FC<{ endpoint: Endpoint }> = ({ endpoint }) =
               role="separator"
               aria-orientation="horizontal"
               aria-label="Resize message builder and session transcript"
-              className="h-1.5 bg-zinc-900/90 border-y border-zinc-800/80 hover:bg-zinc-800 cursor-row-resize transition flex items-center justify-center group flex-shrink-0 select-none"
+              className="h-1.5 bg-zinc-900/90 border-y border-zinc-800 hover:bg-zinc-800 cursor-row-resize transition flex items-center justify-center group flex-shrink-0 select-none"
               title="Drag to resize Application Message and Session Transcript panels"
             >
               <div className="w-8 h-0.5 rounded-full bg-zinc-700 group-hover:bg-zinc-400 transition" />
@@ -1095,32 +1139,27 @@ export const FixSessionView: React.FC<{ endpoint: Endpoint }> = ({ endpoint }) =
         )}
 
         <section className="flex-1 flex flex-col min-h-[140px] bg-zinc-950">
-        <div className="h-8 flex items-center gap-2 px-3 border-b border-zinc-800/80 bg-zinc-950 flex-shrink-0">
-          <span className="text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
-            Session Transcript
-          </span>
-          <span className="text-[10px] font-mono text-zinc-600">
+        <div className={EDITOR_SECTION_BAR_CLASS}>
+          <span className={EDITOR_SECTION_TITLE_CLASS}>Session Transcript</span>
+          <span className="text-[11px] font-mono text-zinc-600">
             {filteredMessages.length}/{messages.length}
           </span>
 
-          <div className="flex items-center h-5 border border-zinc-800 rounded-sm overflow-hidden">
+          <div className={EDITOR_SEGMENTED_GROUP_CLASS}>
             {(['all', 'in', 'out'] as const).map((direction) => (
               <button
                 key={direction}
                 type="button"
                 onClick={() => setDirectionFilter(direction)}
-                className={`h-full px-2 text-[9px] font-mono uppercase ${
-                  directionFilter === direction
-                    ? 'bg-zinc-800 text-zinc-100'
-                    : 'text-zinc-500 hover:text-zinc-300'
-                }`}
+                aria-pressed={directionFilter === direction}
+                className={getEditorSegmentClass(directionFilter === direction)}
               >
                 {direction}
               </button>
             ))}
           </div>
 
-          <label className="flex items-center gap-1 text-[10px] text-zinc-500 select-none cursor-pointer">
+          <label className="flex items-center gap-1.5 text-[11px] text-zinc-400 select-none cursor-pointer">
             <input
               type="checkbox"
               checked={showAdmin}
@@ -1132,20 +1171,20 @@ export const FixSessionView: React.FC<{ endpoint: Endpoint }> = ({ endpoint }) =
 
           <div className="relative w-48">
             <Search
-              size={11}
+              size={12}
               className="absolute left-2 top-1/2 -translate-y-1/2 text-zinc-600"
             />
             <input
               value={searchQuery}
               onChange={(event) => setSearchQuery(event.target.value)}
               placeholder="Filter tags or values"
-              className="w-full h-5 rounded-sm border border-zinc-800 bg-zinc-900/60 pl-6 pr-5 text-[10px] font-mono text-zinc-300 placeholder-zinc-600 focus:outline-none focus:border-zinc-700"
+              className="w-full h-6 rounded border border-zinc-800 bg-zinc-900 pl-7 pr-6 text-[11px] font-mono text-zinc-300 placeholder-zinc-600 focus:outline-none focus:border-zinc-700"
             />
             {searchQuery && (
               <button
                 type="button"
                 onClick={() => setSearchQuery('')}
-                className="absolute right-1 top-1/2 -translate-y-1/2 text-zinc-600 hover:text-zinc-300"
+                className="absolute right-1.5 top-1/2 -translate-y-1/2 text-zinc-600 hover:text-zinc-300"
                 title="Clear filter"
               >
                 <X size={10} />
@@ -1158,7 +1197,7 @@ export const FixSessionView: React.FC<{ endpoint: Endpoint }> = ({ endpoint }) =
               <button
                 type="button"
                 onClick={handleJumpToNewest}
-                className="inline-flex h-5 items-center gap-1 rounded-sm border border-blue-800/60 bg-blue-950/30 px-1.5 text-[9px] font-medium text-blue-300 transition hover:bg-blue-950/60"
+                className="inline-flex h-6 items-center gap-1 rounded border border-blue-800/60 bg-blue-950/30 px-2 text-[11px] font-medium text-blue-300 transition hover:bg-blue-950/60"
                 title={
                   messageOrder === 'desc'
                     ? 'New messages above. Jump to newest.'
@@ -1167,9 +1206,9 @@ export const FixSessionView: React.FC<{ endpoint: Endpoint }> = ({ endpoint }) =
                 aria-label={`Jump to newest messages, ${unseenNewMessages} new`}
               >
                 {messageOrder === 'desc' ? (
-                  <ArrowUp size={9} />
+                  <ArrowUp size={10} />
                 ) : (
-                  <ArrowDown size={9} />
+                  <ArrowDown size={10} />
                 )}
                 {unseenNewMessages} new
               </button>
@@ -1177,7 +1216,7 @@ export const FixSessionView: React.FC<{ endpoint: Endpoint }> = ({ endpoint }) =
             <button
               type="button"
               onClick={handleToggleMessageOrder}
-              className="inline-flex h-5 items-center gap-1 rounded-sm border border-zinc-800 bg-zinc-900/60 px-1.5 text-[9px] font-mono text-zinc-400 transition hover:border-zinc-700 hover:text-zinc-200"
+              className={`${EDITOR_BAR_BUTTON_CLASS} font-mono`}
               title={
                 messageOrder === 'desc'
                   ? 'Newest messages first. Switch to oldest first.'
@@ -1190,9 +1229,9 @@ export const FixSessionView: React.FC<{ endpoint: Endpoint }> = ({ endpoint }) =
               }
             >
               {messageOrder === 'desc' ? (
-                <ArrowDown size={9} />
+                <ArrowDown size={10} />
               ) : (
-                <ArrowUp size={9} />
+                <ArrowUp size={10} />
               )}
               {messageOrder === 'desc' ? 'Newest' : 'Oldest'}
             </button>
@@ -1200,10 +1239,11 @@ export const FixSessionView: React.FC<{ endpoint: Endpoint }> = ({ endpoint }) =
               type="button"
               onClick={() => clearTranscript(endpoint.id)}
               disabled={messages.length === 0 && transportLogs.length === 0}
-              className="p-1 text-zinc-600 hover:text-zinc-300 disabled:opacity-30"
+              className="h-6 w-6 inline-flex items-center justify-center rounded text-zinc-500 hover:text-zinc-200 hover:bg-zinc-900 disabled:opacity-30 transition"
               title="Clear local transcript"
+              aria-label="Clear local transcript"
             >
-              <Trash2 size={11} />
+              <Trash2 size={12} />
             </button>
           </div>
         </div>
@@ -1266,18 +1306,27 @@ export const FixSessionView: React.FC<{ endpoint: Endpoint }> = ({ endpoint }) =
 
 function ConfigField({
   label,
+  className = '',
   children,
 }: {
   label: string;
+  className?: string;
   children: React.ReactNode;
 }) {
   return (
-    <label className="min-w-0 block">
-      <span className="block text-[9px] uppercase tracking-wider text-zinc-500 mb-0.5 truncate">
-        {label}
-      </span>
+    <label className={`min-w-0 block ${className}`}>
+      <span className={EDITOR_FIELD_LABEL_CLASS}>{label}</span>
       {children}
     </label>
+  );
+}
+
+/** `VariableInput` in the shared h-7 input shell (same as KeyValueTable value cells). */
+function ConfigInput(props: Omit<React.ComponentProps<typeof VariableInput>, 'className'>) {
+  return (
+    <div className={EDITOR_INPUT_SHELL_CLASS}>
+      <VariableInput {...props} className={EDITOR_INPUT_CLASS} />
+    </div>
   );
 }
 
@@ -1313,7 +1362,7 @@ function TranscriptRow({
             onToggle();
           }
         }}
-        className="flex items-center gap-2.5 min-h-7 px-3 hover:bg-zinc-900/45 cursor-pointer outline-none focus-visible:bg-zinc-900/60"
+        className="flex items-center gap-2.5 min-h-7 px-4 hover:bg-zinc-900/45 cursor-pointer outline-none focus-visible:bg-zinc-900/60"
       >
         <span className="w-[74px] flex-shrink-0 text-[10px] text-zinc-600 tabular-nums">
           {formatFixTimestamp(message.timestamp)}
@@ -1360,7 +1409,7 @@ function TranscriptRow({
 
       {expanded && (
         <div className="bg-zinc-900/30 border-t border-zinc-900">
-          <div className="flex items-center justify-between px-3 py-1.5">
+          <div className="flex items-center justify-between px-4 py-1.5">
             <div className="flex items-center gap-2 text-[10px] text-zinc-500">
               <span className="uppercase font-semibold text-zinc-400">
                 {getFixMessageTypeLabel(message.message_type)}
@@ -1378,7 +1427,7 @@ function TranscriptRow({
                 event.stopPropagation();
                 onCopy();
               }}
-              className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] rounded-sm border border-zinc-800 bg-zinc-950 text-zinc-400 hover:text-zinc-200"
+              className={EDITOR_BAR_BUTTON_CLASS}
             >
               {copied ? (
                 <>
