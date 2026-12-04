@@ -607,3 +607,11 @@ test('groupShortcuts: unknown categories are kept after known ones', async () =>
   ];
   assert.deepEqual(groupShortcuts(custom).map((g) => g.category), ['General', 'Zeta']);
 });
+
+test('command palette: all three system tabs are reachable by name', () => {
+  const ids = (q: string) => searchCommandsForPalette(q).map((a) => a.actionId);
+  assert.ok(ids('workspaces').includes('open_workspaces'));
+  assert.ok(ids('environments').includes('open_environment'));
+  assert.ok(ids('variables').includes('open_environment'));
+  assert.ok(ids('app settings').includes('open_settings'));
+});

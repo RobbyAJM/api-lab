@@ -8,14 +8,17 @@ import type {
   Role,
   WorkspaceSummary,
 } from '@api-lab/api-types';
-import { X, UserPlus, Trash2, Copy, Check, Settings, Users, Save } from 'lucide-react';
+import { X, UserPlus, Trash2, Copy, Check, Settings, Users, Save, KeyRound } from 'lucide-react';
 import { Select } from '../common/Select';
 import {
   getDefaultExpirationDate,
   getMinExpirationDate,
   buildCreateInvitationPayload,
-  formatInvitationExpiration,
+  formatInvitationDateTime,
+  getInvitationCodeState,
 } from '../../utils/invitation';
+import { validateInvitationToken, INVITATION_CODE_MAX_LENGTH } from '../../utils/workspaceJoin';
+import { Avatar } from '../common/Avatar';
 
 export const MembersModal: React.FC = () => {
   const queryClient = useQueryClient();
@@ -65,8 +68,9 @@ export const MembersModal: React.FC = () => {
   const [inviteRole, setInviteRole] = useState<Role>('developer');
   const [neverExpires, setNeverExpires] = useState(false);
   const [expirationDate, setExpirationDate] = useState(() => getDefaultExpirationDate(7));
-  const [copiedToken, setCopiedToken] = useState(false);
-  const [generatedToken, setGeneratedToken] = useState<string | null>(null);
+  const [customCode, setCustomCode] = useState('');
+  const [copiedInviteId, setCopiedInviteId] = useState<string | null>(null);
+  const [highlightInviteId, setHighlightInviteId] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   // Fetch members
@@ -121,6 +125,7 @@ export const MembersModal: React.FC = () => {
         role: inviteRole,
         neverExpires,
         expirationDate,
+        code: customCode,
       });
       return apiRequest<InvitationResponse>(`/workspaces/${activeWorkspaceId}/invitations`, {
         method: 'POST',
@@ -129,9 +134,10 @@ export const MembersModal: React.FC = () => {
     },
     onSuccess: (data) => {
       queryClient.invalidateQueries({ queryKey: ['invitations', activeWorkspaceId] });
-      if (data.token) {
-        setGeneratedToken(data.token);
-      }
+      setErrorMsg(null);
+      setCustomCode('');
+      setHighlightInviteId(data.id);
+      setTimeout(() => setHighlightInviteId(null), 2500);
     },
     onError: (err: any) => setErrorMsg(err.message),
   });
@@ -150,10 +156,14 @@ export const MembersModal: React.FC = () => {
 
   if (!membersModalOpen) return null;
 
-  function copyToClipboard(text: string) {
-    navigator.clipboard.writeText(text);
-    setCopiedToken(true);
-    setTimeout(() => setCopiedToken(false), 2000);
+  const customCodeCheck = customCode.trim() ? validateInvitationToken(customCode) : null;
+  const customCodeError = customCodeCheck && !customCodeCheck.valid ? customCodeCheck.error : null;
+  const nowMs = Date.now();
+
+  function copyInviteCode(id: string, code: string) {
+    void navigator.clipboard.writeText(code);
+    setCopiedInviteId(id);
+    setTimeout(() => setCopiedInviteId((cur) => (cur === id ? null : cur)), 2000);
   }
 
   return (
@@ -216,7 +226,7 @@ export const MembersModal: React.FC = () => {
             <p className="text-xs text-zinc-500 truncate">
               {membersModalTab === 'general'
                 ? 'Name and workspace-wide settings.'
-                : 'Who can access this workspace, their roles, and invitation links.'}
+                : 'Who can access this workspace, their roles, and invitation codes.'}
             </p>
           </div>
           <button
@@ -296,14 +306,29 @@ export const MembersModal: React.FC = () => {
         )}
 
         {membersModalTab === 'members' && (
-          <div className="px-5 py-4 space-y-5 overflow-y-auto flex-1">
-            {/* Admin Invite Generator */}
+          <div className="py-4 space-y-6 overflow-y-auto flex-1">
+            {/* Invitation codes (admin only) */}
             {isAdmin && (
-              <div className="p-3 bg-zinc-950/70 border border-zinc-800 rounded-md space-y-2.5">
-                <span className="text-xs font-semibold text-zinc-200 flex items-center gap-1.5">
-                  <UserPlus size={14} /> Invite New Member
-                </span>
-                <div className="flex flex-wrap items-center gap-3">
+              <section className="space-y-2">
+                <div className="px-5 flex items-baseline gap-2">
+                  <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400 flex items-center gap-1.5">
+                    <KeyRound size={12} /> Invitation codes
+                  </span>
+                  <span className="font-mono text-[11px] text-zinc-600">{invitations.length}</span>
+                  <span className="text-[11px] text-zinc-500 truncate">
+                    Each code works once. Share it with the person joining.
+                  </span>
+                </div>
+
+                {/* Generate bar */}
+                <form
+                  className="mx-5 flex flex-wrap items-center gap-2 py-2 border-y border-zinc-800/80"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    if (customCodeError || inviteMutation.isPending) return;
+                    inviteMutation.mutate();
+                  }}
+                >
                   <Select
                     value={inviteRole}
                     onChange={(val) => setInviteRole(val as Role)}
@@ -314,20 +339,32 @@ export const MembersModal: React.FC = () => {
                     size="sm"
                     className="w-36"
                   />
-                  <div className="flex items-center gap-1.5">
-                    <label htmlFor="invite-expiration-date" className="text-xs text-zinc-400">
-                      Expiration Date:
-                    </label>
-                    <input
-                      id="invite-expiration-date"
-                      type="date"
-                      value={expirationDate}
-                      onChange={(e) => setExpirationDate(e.target.value)}
-                      disabled={neverExpires}
-                      min={getMinExpirationDate()}
-                      className="px-2 py-1 bg-zinc-900 border border-zinc-800 rounded text-xs text-zinc-200 focus:outline-none focus:border-zinc-600 disabled:opacity-40 disabled:cursor-not-allowed"
-                    />
-                  </div>
+                  <input
+                    type="text"
+                    value={customCode}
+                    onChange={(e) => setCustomCode(e.target.value)}
+                    maxLength={INVITATION_CODE_MAX_LENGTH}
+                    spellCheck={false}
+                    autoComplete="off"
+                    placeholder="Custom code (optional, auto-generated if empty)"
+                    aria-invalid={!!customCodeError}
+                    title="8–64 letters, numbers, '-' or '_'. Case-sensitive."
+                    className={`flex-1 min-w-[220px] px-2 py-1 bg-zinc-900 border rounded font-mono text-xs text-zinc-100 placeholder:font-sans placeholder-zinc-500 focus:outline-none ${
+                      customCodeError ? 'border-red-700 focus:border-red-600' : 'border-zinc-800 focus:border-primary'
+                    }`}
+                  />
+                  <label htmlFor="invite-expiration-date" className="text-xs text-zinc-400">
+                    Active until
+                  </label>
+                  <input
+                    id="invite-expiration-date"
+                    type="date"
+                    value={expirationDate}
+                    onChange={(e) => setExpirationDate(e.target.value)}
+                    disabled={neverExpires}
+                    min={getMinExpirationDate()}
+                    className="px-2 py-1 bg-zinc-900 border border-zinc-800 rounded text-xs text-zinc-200 focus:outline-none focus:border-zinc-600 disabled:opacity-40 disabled:cursor-not-allowed"
+                  />
                   <label className="flex items-center gap-1.5 text-xs text-zinc-300 select-none cursor-pointer">
                     <input
                       type="checkbox"
@@ -335,58 +372,146 @@ export const MembersModal: React.FC = () => {
                       onChange={(e) => setNeverExpires(e.target.checked)}
                       className="rounded border-zinc-700 bg-zinc-900 text-primary focus:ring-0 cursor-pointer"
                     />
-                    <span>Indefinite / Never Expires</span>
+                    <span>Never expires</span>
                   </label>
                   <button
-                    onClick={() => inviteMutation.mutate()}
-                    disabled={inviteMutation.isPending}
-                    className="px-3 py-1 bg-primary hover:bg-primary-hover disabled:opacity-50 text-white font-medium rounded text-xs transition"
+                    type="submit"
+                    disabled={inviteMutation.isPending || !!customCodeError}
+                    className="ml-auto px-3 py-1 bg-primary hover:bg-primary-hover disabled:opacity-50 text-white font-medium rounded text-xs flex items-center gap-1.5 transition"
                   >
-                    {inviteMutation.isPending ? 'Generating...' : 'Generate Invite Link'}
+                    <UserPlus size={13} />
+                    <span>{inviteMutation.isPending ? 'Generating...' : 'Generate invitation code'}</span>
                   </button>
-                </div>
-
-                {generatedToken && (
-                  <div className="mt-2 p-2.5 bg-zinc-900 border border-zinc-800 rounded text-xs space-y-1">
-                    <div className="text-zinc-400 font-medium">Shareable Invitation Token:</div>
-                    <div className="flex items-center gap-2">
-                      <input
-                        readOnly
-                        value={generatedToken}
-                        className="flex-1 bg-zinc-950 border border-zinc-800 px-2 py-1 rounded font-mono text-[11px] text-zinc-200 select-all"
-                      />
-                      <button
-                        onClick={() => copyToClipboard(generatedToken)}
-                        className="px-2.5 py-1 bg-zinc-800 hover:bg-zinc-700 text-zinc-200 rounded flex items-center gap-1 text-xs"
-                      >
-                        {copiedToken ? <Check size={12} className="text-emerald-400" /> : <Copy size={12} />}
-                        <span>{copiedToken ? 'Copied' : 'Copy'}</span>
-                      </button>
-                    </div>
-                  </div>
+                </form>
+                {customCodeError && (
+                  <p className="px-5 text-[11px] text-red-400">{customCodeError}</p>
                 )}
-              </div>
+
+                {invitations.length === 0 ? (
+                  <p className="px-5 py-3 text-xs text-zinc-500">
+                    No invitation codes yet. Generate one above to invite someone.
+                  </p>
+                ) : (
+                  <table className="w-full text-xs border-collapse table-fixed">
+                    <thead>
+                      <tr className="text-[10px] uppercase tracking-wider text-zinc-500">
+                        <th className="text-left font-semibold py-1.5 pl-5 pr-3 border-b border-zinc-800/80">Code</th>
+                        <th className="text-left font-semibold py-1.5 px-3 border-b border-zinc-800/80 w-24">Role</th>
+                        <th className="text-left font-semibold py-1.5 px-3 border-b border-zinc-800/80 w-44">Generated</th>
+                        <th className="text-left font-semibold py-1.5 px-3 border-b border-zinc-800/80 w-40">Active until</th>
+                        <th className="text-left font-semibold py-1.5 px-3 border-b border-zinc-800/80 w-20">Status</th>
+                        <th className="border-b border-zinc-800/80 w-20 pr-5" />
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {invitations.map((inv) => {
+                        const state = getInvitationCodeState(inv.expires_at, nowMs);
+                        const expired = state === 'expired';
+                        const copied = copiedInviteId === inv.id;
+                        return (
+                          <tr
+                            key={inv.id}
+                            className={`border-b border-zinc-800/50 transition-colors ${
+                              highlightInviteId === inv.id ? 'bg-primary/10' : 'hover:bg-zinc-900/40'
+                            }`}
+                          >
+                            <td className="py-1.5 pl-5 pr-3">
+                              {inv.token ? (
+                                <div className="flex items-center gap-1.5 min-w-0">
+                                  <span
+                                    className={`font-mono text-[11px] truncate select-all ${
+                                      expired ? 'text-zinc-500 line-through decoration-zinc-600' : 'text-zinc-100'
+                                    }`}
+                                    title={inv.token}
+                                  >
+                                    {inv.token}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => copyInviteCode(inv.id, inv.token as string)}
+                                    title="Copy invitation code"
+                                    className="flex-shrink-0 p-1 rounded text-zinc-500 hover:text-zinc-200 hover:bg-zinc-800"
+                                  >
+                                    {copied ? <Check size={12} className="text-emerald-400" /> : <Copy size={12} />}
+                                  </button>
+                                </div>
+                              ) : (
+                                <span
+                                  className="text-[11px] text-zinc-500 italic"
+                                  title="This code was generated before codes were stored. Revoke it and generate a new one if you need to share it."
+                                >
+                                  Code not available
+                                </span>
+                              )}
+                            </td>
+                            <td className="py-1.5 px-3 text-zinc-300 capitalize">{inv.role}</td>
+                            <td className="py-1.5 px-3 text-zinc-400">
+                              <div className="truncate tabular-nums">{formatInvitationDateTime(inv.created_at)}</div>
+                              {inv.inviter_name && (
+                                <div className="text-[10px] text-zinc-500 truncate">by {inv.inviter_name}</div>
+                              )}
+                            </td>
+                            <td className="py-1.5 px-3 text-zinc-400 tabular-nums">
+                              {inv.expires_at ? formatInvitationDateTime(inv.expires_at) : 'Never'}
+                            </td>
+                            <td className="py-1.5 px-3">
+                              <span
+                                className={`inline-flex items-center gap-1.5 text-[11px] ${
+                                  expired ? 'text-zinc-500' : 'text-emerald-400'
+                                }`}
+                              >
+                                <span
+                                  className={`w-1.5 h-1.5 rounded-full ${expired ? 'bg-zinc-600' : 'bg-emerald-400'}`}
+                                />
+                                {expired ? 'Expired' : 'Active'}
+                              </span>
+                            </td>
+                            <td className="py-1.5 pr-5 text-right">
+                              <button
+                                type="button"
+                                onClick={() => revokeInviteMutation.mutate(inv.id)}
+                                disabled={revokeInviteMutation.isPending}
+                                className="text-xs text-red-400 hover:text-red-300 disabled:opacity-50"
+                              >
+                                {expired ? 'Delete' : 'Revoke'}
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                )}
+              </section>
             )}
 
             {/* Members table */}
-            <div className="space-y-2">
-              <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
-                Active members <span className="font-mono text-zinc-600 ml-1">{members.length}</span>
-              </span>
-              <table className="w-full text-xs border-collapse">
+            <section className="space-y-2">
+              <div className="px-5 flex items-baseline gap-2">
+                <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400 flex items-center gap-1.5">
+                  <Users size={12} /> Active members
+                </span>
+                <span className="font-mono text-[11px] text-zinc-600">{members.length}</span>
+              </div>
+              <table className="w-full text-xs border-collapse table-fixed">
                 <thead>
                   <tr className="text-[10px] uppercase tracking-wider text-zinc-500">
-                    <th className="text-left font-semibold py-1.5 pr-3 border-b border-zinc-800/80">Name</th>
+                    <th className="text-left font-semibold py-1.5 pl-5 pr-3 border-b border-zinc-800/80">Name</th>
                     <th className="text-left font-semibold py-1.5 px-3 border-b border-zinc-800/80">Email</th>
                     <th className="text-left font-semibold py-1.5 px-3 border-b border-zinc-800/80 w-36">Role</th>
-                    <th className="border-b border-zinc-800/80 w-10" />
+                    <th className="border-b border-zinc-800/80 w-12 pr-5" />
                   </tr>
                 </thead>
                 <tbody>
                   {members.map((m) => (
-                    <tr key={m.id} className="border-b border-zinc-800/50">
-                      <td className="py-2 pr-3 font-medium text-zinc-200 truncate">{m.name}</td>
-                      <td className="py-2 px-3 text-zinc-400 font-mono text-[11px] truncate">{m.email}</td>
+                    <tr key={m.id} className="border-b border-zinc-800/50 hover:bg-zinc-900/40">
+                      <td className="py-1.5 pl-5 pr-3">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <Avatar avatar={m.avatar} name={m.name} size={22} />
+                          <span className="font-medium text-zinc-200 truncate">{m.name}</span>
+                        </div>
+                      </td>
+                      <td className="py-1.5 px-3 text-zinc-400 font-mono text-[11px] truncate">{m.email}</td>
                       <td className="py-1.5 px-3">
                         {isAdmin ? (
                           <Select
@@ -408,9 +533,10 @@ export const MembersModal: React.FC = () => {
                           <span className="text-zinc-300 capitalize">{m.role}</span>
                         )}
                       </td>
-                      <td className="py-1.5 text-right">
+                      <td className="py-1.5 pr-5 text-right">
                         {isAdmin && (
                           <button
+                            type="button"
                             onClick={() => removeMemberMutation.mutate(m.id)}
                             title="Remove member from workspace"
                             className="text-zinc-500 hover:text-red-400 p-1"
@@ -423,41 +549,7 @@ export const MembersModal: React.FC = () => {
                   ))}
                 </tbody>
               </table>
-            </div>
-
-            {/* Pending Invitations */}
-            {isAdmin && invitations.length > 0 && (
-              <div className="space-y-2">
-                <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
-                  Pending invitations <span className="font-mono text-zinc-600 ml-1">{invitations.length}</span>
-                </span>
-                <table className="w-full text-xs border-collapse">
-                  <thead>
-                    <tr className="text-[10px] uppercase tracking-wider text-zinc-500">
-                      <th className="text-left font-semibold py-1.5 pr-3 border-b border-zinc-800/80 w-36">Role</th>
-                      <th className="text-left font-semibold py-1.5 px-3 border-b border-zinc-800/80">Expires</th>
-                      <th className="border-b border-zinc-800/80 w-20" />
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {invitations.map((inv) => (
-                      <tr key={inv.id} className="border-b border-zinc-800/50">
-                        <td className="py-2 pr-3 text-zinc-300 capitalize">{inv.role}</td>
-                        <td className="py-2 px-3 text-zinc-400">{formatInvitationExpiration(inv.expires_at)}</td>
-                        <td className="py-2 text-right">
-                          <button
-                            onClick={() => revokeInviteMutation.mutate(inv.id)}
-                            className="text-xs text-red-400 hover:text-red-300"
-                          >
-                            Revoke
-                          </button>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
+            </section>
           </div>
         )}
         </div>

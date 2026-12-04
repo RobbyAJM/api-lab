@@ -23,6 +23,31 @@ export interface WorkspaceSummary {
   role: Role;
 }
 
+export interface WorkspaceMemberPreview {
+  user_id: string;
+  name: string;
+  avatar: string;
+}
+
+/** Per-workspace stats from `GET /workspaces/overview`. */
+export interface WorkspaceOverview {
+  id: string;
+  name: string;
+  role: Role;
+  created_at: string;
+  /** When the requesting user joined. */
+  joined_at: string;
+  member_count: number;
+  /** First few members by join date (server caps this, currently 5). */
+  members: WorkspaceMemberPreview[];
+  collection_count: number;
+  endpoint_count: number;
+  workflow_count: number;
+  environment_count: number;
+  /** Latest edit to the workspace or anything in it. */
+  last_activity_at: string;
+}
+
 export interface JoinWorkspaceDto {
   token: string;
 }
@@ -82,6 +107,8 @@ export interface MemberResponse {
   name: string;
   role: Role;
   created_at: string;
+  /** DiceBear avatar spec; may be missing from older servers. */
+  avatar?: string;
 }
 
 export interface InvitationResponse {
@@ -93,6 +120,8 @@ export interface InvitationResponse {
   expires_at: string | null;
   status: InvitationStatus;
   created_at: string;
+  /** Display name of the admin who created it (list endpoint). */
+  inviter_name?: string | null;
 }
 
 export interface CollectionAuthSettings {

@@ -4,6 +4,8 @@ export interface CreateInvitationPayload {
   role: Role;
   expires_at: string | null;
   never_expires: boolean;
+  /** Admin-chosen code; omitted so the server generates a random one. */
+  code?: string;
 }
 
 export function formatLocalDateToYmd(date: Date): string {
@@ -23,6 +25,19 @@ export function getMinExpirationDate(baseDate: Date = new Date()): string {
 }
 
 export function buildCreateInvitationPayload(params: {
+  role: Role;
+  neverExpires: boolean;
+  expirationDate?: string | null;
+  now?: Date;
+  /** Custom code; blank means "generate one". */
+  code?: string | null;
+}): CreateInvitationPayload {
+  const base = buildExpiryPayload(params);
+  const code = (params.code ?? '').trim();
+  return code ? { ...base, code } : base;
+}
+
+function buildExpiryPayload(params: {
   role: Role;
   neverExpires: boolean;
   expirationDate?: string | null;
@@ -65,4 +80,31 @@ export function formatInvitationExpiration(expiresAt: string | null | undefined)
     return 'Invalid expiration date';
   }
   return `Expires ${date.toLocaleDateString()}`;
+}
+
+export type InvitationCodeState = 'active' | 'expired' | 'never';
+
+/** Whether a pending invitation code can still be used right now. */
+export function getInvitationCodeState(
+  expiresAt: string | null | undefined,
+  nowMs: number = Date.now()
+): InvitationCodeState {
+  if (!expiresAt) return 'never';
+  const t = Date.parse(expiresAt);
+  if (Number.isNaN(t)) return 'expired';
+  return t > nowMs ? 'active' : 'expired';
+}
+
+/** Short absolute date-time for invitation rows, e.g. "Dec 5, 2026, 14:03". */
+export function formatInvitationDateTime(iso: string | null | undefined): string {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '—';
+  return d.toLocaleString(undefined, {
+    year: 'numeric',
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
 }

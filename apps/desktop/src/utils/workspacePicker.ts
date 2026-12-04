@@ -35,3 +35,29 @@ export function sortWorkspaces(
     return a.name.localeCompare(b.name);
   });
 }
+
+/**
+ * Splits a workspace's member previews into the avatars to draw and the
+ * "+N" remainder. `memberCount` is the true total (previews are capped).
+ */
+export function getMemberAvatarStack<T>(
+  members: T[],
+  memberCount: number,
+  max = 5
+): { shown: T[]; overflow: number } {
+  const shown = members.slice(0, Math.max(0, max));
+  const total = Math.max(memberCount, members.length);
+  return { shown, overflow: Math.max(0, total - shown.length) };
+}
+
+/**
+ * Pairs each workspace from the session list with its overview stats (if
+ * loaded). The session list stays the source of truth for which rows exist.
+ */
+export function attachWorkspaceOverviews<W extends { id: string }, O extends { id: string }>(
+  workspaces: W[],
+  overviews: O[] | undefined
+): Array<{ workspace: W; overview: O | null }> {
+  const byId = new Map((overviews ?? []).map((o) => [o.id, o]));
+  return workspaces.map((workspace) => ({ workspace, overview: byId.get(workspace.id) ?? null }));
+}

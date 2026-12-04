@@ -1,11 +1,13 @@
 use axum::extract::{Path, State};
 use axum::Json;
 use chrono::Utc;
-use rust_core::crypto::{generate_token_hex, hash_token_sha256};
+use rust_core::crypto::{decrypt_aes_gcm, encrypt_aes_gcm, generate_token_hex, hash_token_sha256};
 use rust_core::dto::{
     CreateInvitationDto, CreateWorkspaceDto, InvitationResponse, JoinWorkspaceDto, MemberResponse,
-    NotificationItem, PresenceEvent, UpdateMemberRoleDto, WorkspaceSummary, WsSyncEvent,
+    normalize_invitation_code, NotificationItem, PresenceEvent, UpdateMemberRoleDto, WorkspaceMemberPreview,
+    WorkspaceOverview, WorkspaceSummary, WsSyncEvent, WORKSPACE_MEMBER_PREVIEW_LIMIT,
 };
+use std::collections::HashMap;
 use rust_core::models::{InvitationStatus, Role};
 use serde_json::json;
 use uuid::Uuid;
@@ -44,6 +46,112 @@ pub async fn list_workspaces(
         .collect();
 
     Ok(Json(summaries))
+}
+
+/// Groups `(workspace_id, member)` preview rows by workspace, keeping row order.
+fn group_member_previews(
+    rows: Vec<(Uuid, WorkspaceMemberPreview)>,
+) -> HashMap<Uuid, Vec<WorkspaceMemberPreview>> {
+    let mut map: HashMap<Uuid, Vec<WorkspaceMemberPreview>> = HashMap::new();
+    for (workspace_id, member) in rows {
+        map.entry(workspace_id).or_default().push(member);
+    }
+    map
+}
+
+/// Workspaces the user belongs to, with member avatars, content counts and
+/// last activity. Two queries total regardless of how many workspaces.
+pub async fn list_workspace_overviews(
+    auth: AuthUser,
+    State(state): State<SharedState>,
+) -> Result<Json<Vec<WorkspaceOverview>>, ApiError> {
+    let rows = sqlx::query!(
+        r#"
+        SELECT
+            w.id,
+            w.name,
+            wm.role,
+            w.created_at,
+            wm.created_at AS joined_at,
+            (SELECT COUNT(*) FROM workspace_members m WHERE m.workspace_id = w.id) AS "member_count!",
+            (SELECT COUNT(*) FROM collections c WHERE c.workspace_id = w.id) AS "collection_count!",
+            (SELECT COUNT(*) FROM endpoints e JOIN collections c ON e.collection_id = c.id
+                WHERE c.workspace_id = w.id) AS "endpoint_count!",
+            (SELECT COUNT(*) FROM workflows f WHERE f.workspace_id = w.id) AS "workflow_count!",
+            (SELECT COUNT(*) FROM environments v WHERE v.workspace_id = w.id) AS "environment_count!",
+            GREATEST(
+                w.updated_at,
+                (SELECT MAX(c.updated_at) FROM collections c WHERE c.workspace_id = w.id),
+                (SELECT MAX(e.updated_at) FROM endpoints e JOIN collections c ON e.collection_id = c.id
+                    WHERE c.workspace_id = w.id),
+                (SELECT MAX(f.updated_at) FROM workflows f WHERE f.workspace_id = w.id),
+                (SELECT MAX(v.updated_at) FROM environments v WHERE v.workspace_id = w.id)
+            ) AS "last_activity_at!"
+        FROM workspace_members wm
+        JOIN workspaces w ON wm.workspace_id = w.id
+        WHERE wm.user_id = $1
+        ORDER BY w.name ASC
+        "#,
+        auth.user.id
+    )
+    .fetch_all(&state.pool)
+    .await
+    .map_err(ApiError::Database)?;
+
+    let preview_rows = sqlx::query!(
+        r#"
+        SELECT t.workspace_id AS "workspace_id!", t.user_id AS "user_id!", t.name AS "name!", t.avatar AS "avatar!"
+        FROM (
+            SELECT wm.workspace_id, u.id AS user_id, u.name, u.avatar,
+                   ROW_NUMBER() OVER (PARTITION BY wm.workspace_id ORDER BY wm.created_at ASC) AS rn
+            FROM workspace_members wm
+            JOIN users u ON u.id = wm.user_id
+            WHERE wm.workspace_id IN (SELECT workspace_id FROM workspace_members WHERE user_id = $1)
+        ) t
+        WHERE t.rn <= $2
+        ORDER BY t.workspace_id, t.rn
+        "#,
+        auth.user.id,
+        WORKSPACE_MEMBER_PREVIEW_LIMIT
+    )
+    .fetch_all(&state.pool)
+    .await
+    .map_err(ApiError::Database)?;
+
+    let mut previews = group_member_previews(
+        preview_rows
+            .into_iter()
+            .map(|r| {
+                (
+                    r.workspace_id,
+                    WorkspaceMemberPreview { user_id: r.user_id, name: r.name, avatar: r.avatar },
+                )
+            })
+            .collect(),
+    );
+
+    let overviews = rows
+        .into_iter()
+        .filter_map(|r| {
+            let role = Role::from_str_opt(&r.role)?;
+            Some(WorkspaceOverview {
+                members: previews.remove(&r.id).unwrap_or_default(),
+                id: r.id,
+                name: r.name,
+                role,
+                created_at: r.created_at,
+                joined_at: r.joined_at,
+                member_count: r.member_count,
+                collection_count: r.collection_count,
+                endpoint_count: r.endpoint_count,
+                workflow_count: r.workflow_count,
+                environment_count: r.environment_count,
+                last_activity_at: r.last_activity_at,
+            })
+        })
+        .collect();
+
+    Ok(Json(overviews))
 }
 
 pub async fn create_workspace(
@@ -91,12 +199,10 @@ pub async fn join_workspace(
     State(state): State<SharedState>,
     Json(dto): Json<JoinWorkspaceDto>,
 ) -> Result<Json<WorkspaceSummary>, ApiError> {
-    let token = dto.token.trim();
-    if token.len() != 64 || !token.chars().all(|c| c.is_ascii_hexdigit()) {
-        return Err(ApiError::BadRequest("invalid invitation token format".into()));
-    }
+    let token = normalize_invitation_code(&dto.token)
+        .map_err(|_| ApiError::BadRequest("invalid invitation code format".into()))?;
 
-    let token_hash = hash_token_sha256(token);
+    let token_hash = hash_token_sha256(&token);
 
     let mut tx = state.pool.begin().await.map_err(ApiError::Database)?;
 
@@ -211,7 +317,7 @@ pub async fn list_members(
 
     let rows = sqlx::query!(
         r#"
-        SELECT wm.id, wm.user_id, u.email, u.name, wm.role, wm.created_at
+        SELECT wm.id, wm.user_id, u.email, u.name, u.avatar, wm.role, wm.created_at
         FROM workspace_members wm
         JOIN users u ON wm.user_id = u.id
         WHERE wm.workspace_id = $1
@@ -233,6 +339,7 @@ pub async fn list_members(
                 name: r.name,
                 role,
                 created_at: r.created_at,
+                avatar: r.avatar,
             })
         })
         .collect();
@@ -338,28 +445,40 @@ pub async fn create_invitation(
 ) -> Result<Json<InvitationResponse>, ApiError> {
     require_workspace_role(&state.pool, workspace_id, auth.user.id, Role::Admin).await?;
 
-    let token = generate_token_hex();
+    let token = match dto.custom_code() {
+        Ok(Some(code)) => code,
+        Ok(None) => generate_token_hex(),
+        Err(msg) => return Err(ApiError::BadRequest(msg.into())),
+    };
     let token_hash = hash_token_sha256(&token);
+    // Stored encrypted so admins can view and copy the code later.
+    let token_encrypted = encrypt_aes_gcm(&token, &state.encryption_key)?;
     let expires_at = dto
         .resolve_expiry(Utc::now())
         .map_err(|e| ApiError::BadRequest(e.to_string()))?;
     let inv_id = Uuid::new_v4();
 
-    sqlx::query!(
+    let created_at = sqlx::query_scalar!(
         r#"
-        INSERT INTO invitations (id, workspace_id, token_hash, role, inviter_id, expires_at, status)
-        VALUES ($1, $2, $3, $4, $5, $6, 'pending')
+        INSERT INTO invitations (id, workspace_id, token_hash, token_encrypted, role, inviter_id, expires_at, status)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, 'pending')
+        ON CONFLICT (token_hash) DO NOTHING
+        RETURNING created_at
         "#,
         inv_id,
         workspace_id,
         token_hash,
+        token_encrypted,
         dto.role.as_str(),
         auth.user.id,
         expires_at
     )
-    .execute(&state.pool)
+    .fetch_optional(&state.pool)
     .await
-    .map_err(ApiError::Database)?;
+    .map_err(ApiError::Database)?
+    .ok_or_else(|| {
+        ApiError::BadRequest("this invitation code is already in use; choose a different one".into())
+    })?;
 
     Ok(Json(InvitationResponse {
         id: inv_id,
@@ -369,7 +488,8 @@ pub async fn create_invitation(
         inviter_id: auth.user.id,
         expires_at,
         status: InvitationStatus::Pending,
-        created_at: Utc::now(),
+        created_at,
+        inviter_name: Some(auth.user.name.clone()),
     }))
 }
 
@@ -382,10 +502,12 @@ pub async fn list_invitations(
 
     let rows = sqlx::query!(
         r#"
-        SELECT id, workspace_id, role, inviter_id, expires_at, status, created_at
-        FROM invitations
-        WHERE workspace_id = $1 AND status = 'pending' AND (expires_at IS NULL OR expires_at > NOW())
-        ORDER BY created_at DESC
+        SELECT i.id, i.workspace_id, i.role, i.inviter_id, i.expires_at, i.created_at,
+               i.token_encrypted, u.name AS "inviter_name?"
+        FROM invitations i
+        LEFT JOIN users u ON u.id = i.inviter_id
+        WHERE i.workspace_id = $1 AND i.status = 'pending'
+        ORDER BY i.created_at DESC
         "#,
         workspace_id
     )
@@ -397,15 +519,22 @@ pub async fn list_invitations(
         .into_iter()
         .filter_map(|r| {
             let role = Role::from_str_opt(&r.role)?;
+            // Expired codes stay listed (until revoked) so admins can see what lapsed.
+            // Codes from before encrypted storage existed come back as None.
+            let token = r
+                .token_encrypted
+                .as_deref()
+                .and_then(|enc| decrypt_aes_gcm(enc, &state.encryption_key).ok());
             Some(InvitationResponse {
                 id: r.id,
                 workspace_id: r.workspace_id,
-                token: None, // Do not expose token hash or token
+                token,
                 role,
                 inviter_id: r.inviter_id,
                 expires_at: r.expires_at,
                 status: InvitationStatus::Pending,
                 created_at: r.created_at,
+                inviter_name: r.inviter_name,
             })
         })
         .collect();
@@ -492,4 +621,31 @@ pub async fn delete_workspace(
     });
 
     Ok(axum::http::StatusCode::NO_CONTENT)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn preview(name: &str) -> WorkspaceMemberPreview {
+        WorkspaceMemberPreview { user_id: Uuid::new_v4(), name: name.into(), avatar: "bottts:x".into() }
+    }
+
+    #[test]
+    fn group_member_previews_groups_by_workspace_and_keeps_order() {
+        let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
+        let grouped = group_member_previews(vec![
+            (a, preview("Ann")),
+            (b, preview("Bob")),
+            (a, preview("Amy")),
+        ]);
+        let names = |id: &Uuid| grouped[id].iter().map(|m| m.name.as_str()).collect::<Vec<_>>();
+        assert_eq!(names(&a), vec!["Ann", "Amy"]);
+        assert_eq!(names(&b), vec!["Bob"]);
+    }
+
+    #[test]
+    fn group_member_previews_empty() {
+        assert!(group_member_previews(Vec::new()).is_empty());
+    }
 }

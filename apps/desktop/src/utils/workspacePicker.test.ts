@@ -34,3 +34,25 @@ test('getWorkspaceInitials: extracts max 2 uppercase letters from workspace name
   // Empty or missing
   assert.equal(getWorkspaceInitials(''), 'WS');
 });
+
+test('getMemberAvatarStack: shows up to max and counts the rest from the true total', async () => {
+  const { getMemberAvatarStack } = await import('./workspacePicker.ts');
+  assert.deepEqual(getMemberAvatarStack(['a', 'b'], 2), { shown: ['a', 'b'], overflow: 0 });
+  assert.deepEqual(getMemberAvatarStack(['a', 'b', 'c', 'd', 'e'], 12, 5), {
+    shown: ['a', 'b', 'c', 'd', 'e'],
+    overflow: 7,
+  });
+  assert.deepEqual(getMemberAvatarStack(['a', 'b', 'c'], 3, 2), { shown: ['a', 'b'], overflow: 1 });
+  // Stale count lower than previews never goes negative
+  assert.deepEqual(getMemberAvatarStack(['a', 'b'], 1), { shown: ['a', 'b'], overflow: 0 });
+  assert.deepEqual(getMemberAvatarStack([], 0), { shown: [], overflow: 0 });
+});
+
+test('attachWorkspaceOverviews: keeps list order and tolerates missing stats', async () => {
+  const { attachWorkspaceOverviews } = await import('./workspacePicker.ts');
+  const rows = attachWorkspaceOverviews([ws1, ws2], [{ id: 'w2', member_count: 3 }]);
+  assert.deepEqual(rows.map((r) => r.workspace.id), ['w1', 'w2']);
+  assert.equal(rows[0].overview, null);
+  assert.equal(rows[1].overview?.member_count, 3);
+  assert.equal(attachWorkspaceOverviews([ws1], undefined)[0].overview, null);
+});
