@@ -259,6 +259,14 @@ test('formatConflictWarning: produces concise labels and tooltip strings', () =>
   assert.ok(multi.fullMessage.includes('Alice, Bob are currently viewing'));
 });
 
+test('formatConflictWarning: workflow subject reads as live editing', () => {
+  const single = formatConflictWarning([u2], 'workflow');
+  assert.equal(single.shortLabel, 'Alice editing');
+  assert.ok(single.fullMessage.includes('Alice is currently editing this workflow'));
+  assert.ok(single.fullMessage.includes('sync live'));
+  assert.equal(formatConflictWarning([u2, u3], 'workflow').shortLabel, 'Alice +1 editing');
+});
+
 test('computeCurrentLocation & formatUserLocation: workflow tab presence', () => {
   const loc = computeCurrentLocation({
     activeWorkbenchTabKind: 'workflow',

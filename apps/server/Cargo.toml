@@ -28,3 +28,4 @@ dotenvy = "0.15"
 tower = { workspace = true }
 http-body-util = { workspace = true }
 grpc-client = { workspace = true }
+tokio-tungstenite = "0.29"

@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::sync::Arc;
+use crate::collab::CollabHub;
 use rust_core::dto::{PresenceEvent, PresenceUser, WsSyncEvent};
 use sqlx::PgPool;
 use tokio::sync::{broadcast, RwLock};
@@ -12,6 +13,8 @@ pub struct AppState {
     pub tx_ws: broadcast::Sender<WsSyncEvent>,
     pub tx_presence: broadcast::Sender<PresenceEvent>,
     pub presence: Arc<RwLock<HashMap<Uuid, HashMap<Uuid, PresenceUser>>>>,
+    /// Real-time collaborative workflow editing rooms.
+    pub collab: Arc<CollabHub>,
 }
 
 pub type SharedState = Arc<AppState>;
