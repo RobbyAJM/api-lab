@@ -1,5 +1,9 @@
 use std::net::SocketAddr;
 use std::sync::Arc;
+use api_lab_server::config::{
+    is_truthy_flag, redact_database_url, resolve_encryption_key, ALLOW_INSECURE_DEV_KEY_VAR,
+    ENCRYPTION_KEY_VAR,
+};
 use api_lab_server::router::create_router;
 use api_lab_server::state::AppState;
 use sqlx::postgres::PgPoolOptions;
@@ -21,15 +25,36 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let db_url = std::env::var("DATABASE_URL")
         .unwrap_or_else(|_| "postgres://root:root@localhost:5432/api_lab?sslmode=disable".into());
 
-    let encryption_key = std::env::var("ENV_ENCRYPTION_KEY")
-        .unwrap_or_else(|_| "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".into());
+    let allow_insecure_dev_key =
+        is_truthy_flag(std::env::var(ALLOW_INSECURE_DEV_KEY_VAR).ok().as_deref());
+    let encryption_key = match resolve_encryption_key(
+        std::env::var(ENCRYPTION_KEY_VAR).ok().as_deref(),
+        allow_insecure_dev_key,
+    ) {
+        Ok(key) => key,
+        Err(e) => {
+            // stderr rather than tracing, so RUST_LOG can't hide why the server exited.
+            eprintln!("Refusing to start: {e}");
+            std::process::exit(1);
+        }
+    };
+    if encryption_key.insecure_dev_key {
+        tracing::warn!(
+            "!!! INSECURE: using the PUBLIC example ENV_ENCRYPTION_KEY because {ALLOW_INSECURE_DEV_KEY_VAR} is set. \
+             Environment variables stored by this server are readable by anyone. \
+             Use this for local development only. !!!"
+        );
+    }
 
     let port: u16 = std::env::var("PORT")
         .ok()
         .and_then(|p| p.parse().ok())
         .unwrap_or(8080);
 
-    tracing::info!("Connecting to PostgreSQL at {db_url}...");
+    tracing::info!(
+        "Connecting to PostgreSQL at {}...",
+        redact_database_url(&db_url)
+    );
     let pool = PgPoolOptions::new()
         .max_connections(20)
         .connect(&db_url)
@@ -44,7 +69,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let state = Arc::new(AppState {
         pool,
-        encryption_key,
+        encryption_key: encryption_key.key_hex,
         tx_ws,
         tx_presence,
         presence,

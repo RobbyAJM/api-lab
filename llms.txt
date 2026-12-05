@@ -1,0 +1,39 @@
+# API Lab
+
+> API Lab is a free, open-source (MIT / Apache-2.0) desktop API client for HTTP/REST, gRPC and FIX, written in Rust with Tauri v2. It is a fast, lightweight, self-hosted alternative to Postman, Insomnia, Bruno and Hoppscotch: the Windows installer is 7.9 MB, requests are sent by native Rust code, and workspaces sync through a server you run yourself.
+
+Key facts:
+
+- Platforms: Windows (x64 `.exe` / `.msi`), macOS (universal `.dmg`), Linux (`.deb`, `.rpm`, `.AppImage`). Signed automatic updates from GitHub Releases.
+- Size: 7.9 MB Windows installer, 23.0 MB macOS universal `.dmg`, 12.1 MB Linux `.deb` (v0.1.209). It uses the OS WebView instead of bundling Chromium or Node.js like Electron-based clients.
+- Rust-native networking: HTTP via `reqwest` + `rustls`, gRPC via `tonic` + `prost-reflect`, FIX via a dedicated Rust session engine, all on `tokio`. No CORS proxy or browser extension is needed.
+- HTTP/REST: all common methods, path variables, query editor, JSON / text / form-urlencoded / multipart / binary bodies, Bearer / Basic / API-key header / inherited auth, cURL paste import.
+- gRPC: server reflection (`grpc.reflection.v1alpha`) with no `.proto` files needed, unary plus server, client and bidirectional streaming, metadata, deadlines, TLS.
+- FIX: FIX 4.2 and 4.4 initiator sessions (Logon, Heartbeat, Test Request, Logout, sequence validation), dictionary-backed message builder and transcript, direct TCP or stunnel TLS. Postman, Insomnia, Bruno and Hoppscotch have no FIX support.
+- OpenAPI 3.x and Swagger 2.0 sync folders with change diffs, plus spec-aware field and enum autofill.
+- Visual workflow builder that chains HTTP, gRPC and FIX steps with loops, conditions, transforms, scripts and assertions, and records run history.
+- Postman-style scripting: `pm.test`, `pm.expect`, `pm.environment`, `pm.variables`, `pm.request`, `pm.response` in pre-request and post-response scripts for HTTP and gRPC.
+- Team collaboration: shared workspaces, invitation codes, live presence, a collaborative workflow canvas and save-conflict diffs. Data lives on a self-hosted Rust (Axum + SQLx) server with PostgreSQL. Sensitive environment values are encrypted at rest with AES-256-GCM. There is no vendor cloud or vendor account.
+- Not supported yet: GraphQL, WebSocket/SSE requests, importing Postman/Insomnia/Bruno collections, a CLI test runner, and use without a sync server.
+
+## Docs
+
+- [README](https://github.com/RobbyAJM/api-lab/blob/main/README.md): overview, features, comparison table, FAQ
+- [Performance](https://github.com/RobbyAJM/api-lab/blob/main/docs/performance.md): installer sizes against other clients, memory measurements, how to reproduce
+- [gRPC client](https://github.com/RobbyAJM/api-lab/blob/main/docs/grpc-client.md): server reflection, streaming, reflection-synced folders
+- [FIX protocol client](https://github.com/RobbyAJM/api-lab/blob/main/docs/fix-protocol-client.md): FIX 4.2/4.4 sessions, stunnel, message builder
+- [Migrating from Postman](https://github.com/RobbyAJM/api-lab/blob/main/docs/migrating-from-postman.md): supported `pm.*` scripting API and how to bring requests over
+- [Self-hosting](https://github.com/RobbyAJM/api-lab/blob/main/docs/self-hosting.md): running the sync server with PostgreSQL
+
+## Comparisons
+
+- [API Lab vs Postman](https://github.com/RobbyAJM/api-lab/blob/main/docs/comparisons/postman-alternative.md)
+- [API Lab vs Insomnia](https://github.com/RobbyAJM/api-lab/blob/main/docs/comparisons/insomnia-alternative.md)
+- [API Lab vs Bruno](https://github.com/RobbyAJM/api-lab/blob/main/docs/comparisons/bruno-alternative.md)
+- [API Lab vs Hoppscotch](https://github.com/RobbyAJM/api-lab/blob/main/docs/comparisons/hoppscotch-alternative.md)
+
+## Optional
+
+- [Releases and downloads](https://github.com/RobbyAJM/api-lab/releases)
+- [Source code](https://github.com/RobbyAJM/api-lab)
+- [License](https://github.com/RobbyAJM/api-lab/blob/main/LICENSE)
