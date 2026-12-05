@@ -49,6 +49,9 @@ Managed stunnel mode requires a `stunnel` executable on `PATH`, or an explicit e
    ```bash
    cp .env.example .env
    ```
+   Set `ENV_ENCRYPTION_KEY` in `.env` to the output of `openssl rand -hex 32`. The server refuses to start without a key of its own. For a throwaway local setup you can instead set `API_LAB_ALLOW_INSECURE_DEV_KEY=1`, which uses a public example key and logs a warning.
+
+   > **Upgrading from a build that defaulted to the example key:** the server now refuses to start when `ENV_ENCRYPTION_KEY` is unset or equal to the public example key. Data encrypted with the example key (sensitive environment variable values and invitation codes) can't be read under a new key. To switch, set a new key, then re-enter sensitive values and re-issue invitation codes. Until you do, `API_LAB_ALLOW_INSECURE_DEV_KEY=1` keeps the server starting with the old key. Only use it if the data isn't sensitive.
 
 2. **Prepare PostgreSQL 14+** (`DATABASE_URL` in `.env`). The sync server applies migrations automatically on startup.
 
