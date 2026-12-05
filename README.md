@@ -80,7 +80,7 @@ A canvas for chaining requests across protocols. Nodes include HTTP request, gRP
 Pre-request and post-response JavaScript with the familiar `pm.test`, `pm.expect`, `pm.environment`, `pm.variables`, `pm.request` and `pm.response` API, for both HTTP and gRPC. Supported calls are listed in [docs/migrating-from-postman.md](docs/migrating-from-postman.md).
 
 ### Environments and secrets
-Workspace environments with Shared values plus per-user Local values. Sensitive values are masked, and environment variables are encrypted at rest on the server with AES-256-GCM. Variables are highlighted and resolved inline, including in gRPC addresses and spec base URLs.
+Workspace environments with Shared values plus per-user Local values. Sensitive values are masked in the UI and encrypted at rest on the server with AES-256-GCM. Variables are highlighted and resolved inline, including in gRPC addresses and spec base URLs.
 
 ### Real-time team collaboration, self-hosted
 Shared workspaces with invitation codes and live presence: you can see who is online and jump to the tab a teammate has open. Save conflicts are detected and resolved with a diff, and notifications are pushed over WebSocket. Everything is stored on a server you run. There is no API Lab cloud and no vendor account.
@@ -154,14 +154,14 @@ Not yet. API Lab focuses on HTTP/REST, gRPC and FIX.
 Requires Rust (stable), Node.js with pnpm, and Docker (or PostgreSQL 14+).
 
 ```bash
-cp .env.example .env            # then set your own ENV_ENCRYPTION_KEY
+cp .env.example .env            # set ENV_ENCRYPTION_KEY=$(openssl rand -hex 32)
 docker compose up -d            # PostgreSQL with the schema applied
 pnpm install
 cargo run -p api-lab-server     # sync server on :8080
 pnpm --filter @api-lab/desktop tauri dev
 ```
 
-The server's SQL queries are checked at compile time, so the database must be running before `cargo` builds the server. See [docs/self-hosting.md](docs/self-hosting.md) for production setup and upgrades.
+The server refuses to start without its own `ENV_ENCRYPTION_KEY`; for a throwaway local setup, `API_LAB_ALLOW_INSECURE_DEV_KEY=1` uses a public example key instead. The server's SQL queries are checked at compile time, so the database must be running before `cargo` builds the server. See [docs/self-hosting.md](docs/self-hosting.md) for production setup and upgrades.
 
 ## Repository structure
 

@@ -15,6 +15,6 @@ Please include the affected component (desktop app, sync server or a package), t
 
 ## Scope notes for self-hosters
 
-- **`ENV_ENCRYPTION_KEY`** encrypts environment variables at rest with AES-256-GCM. Generate your own key: the value in `.env.example` is public, and the server uses it when the variable is unset.
+- **`ENV_ENCRYPTION_KEY`** encrypts sensitive environment values and invitation codes at rest with AES-256-GCM. The server refuses to start without a key of its own; `API_LAB_ALLOW_INSECURE_DEV_KEY=1` is for throwaway local setups only.
 - The sync server speaks plain HTTP. Put it behind a TLS-terminating reverse proxy before exposing it beyond `localhost`.
 - Keep PostgreSQL off the public network. The bundled `docker-compose.yml` binds it to `127.0.0.1`.

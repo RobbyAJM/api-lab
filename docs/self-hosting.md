@@ -27,11 +27,14 @@ cp .env.example .env
 |---|---|---|
 | `PORT` | HTTP and WebSocket port | `8080` |
 | `DATABASE_URL` | PostgreSQL connection string | `postgres://root:root@localhost:5432/api_lab?sslmode=disable` |
-| `ENV_ENCRYPTION_KEY` | 64 hex characters (32 bytes) used to encrypt environment variables at rest with AES-256-GCM | **Change it** |
+| `ENV_ENCRYPTION_KEY` | **Required.** 64 hex characters (32 bytes) used to encrypt sensitive environment values and invitation codes at rest with AES-256-GCM | none |
+| `API_LAB_ALLOW_INSECURE_DEV_KEY` | Local development only: `1` lets the server start with the public example key (and logs a warning) | unset |
 | `RUST_LOG` | Log filter | `info,api_lab=debug` |
 
 > [!IMPORTANT]
-> Generate your own `ENV_ENCRYPTION_KEY` before first use. The value in `.env.example` is public, and the server uses it when the variable is unset. Keep the key safe: if it is lost, encrypted environment values can't be read.
+> The server refuses to start if `ENV_ENCRYPTION_KEY` is missing, malformed, or equal to the public example key. Keep the key safe: if it is lost, encrypted values can't be read.
+>
+> **Upgrading from a build that defaulted to the example key:** data encrypted with that key (sensitive environment values and invitation codes) can't be read under a new key. Set a new key, then re-enter sensitive values and re-issue invitation codes. Until then, `API_LAB_ALLOW_INSECURE_DEV_KEY=1` keeps the server starting with the old key; use that only if the data isn't sensitive.
 
 Generate a key with either:
 
@@ -62,7 +65,7 @@ cargo build --release -p api-lab-server
 ./target/release/api-lab-server        # on Windows: .\target\release\api-lab-server.exe
 ```
 
-Run it from the repository root so it picks up `.env`, or provide the variables through your process manager (systemd, a Windows service, etc.). The server listens on `0.0.0.0:$PORT` and applies any pending migrations on startup.
+Run it from the repository root so it picks up `.env`, or provide the variables through your process manager (systemd, a Windows service, etc.). The server listens on `0.0.0.0:$PORT` and applies any pending migrations on startup. Its startup log shows the database host and name with the password redacted.
 
 ## 4. Connect the desktop app
 

@@ -43,7 +43,8 @@ Header lookups with `get()` ignore case.
 |---|---|
 | `code`, `status`, `responseTime`, `headers` (plain object; gRPC metadata for gRPC) | ✅ |
 | `json()`, `text()` | ✅ |
-| `pm.response.to.have.status(...)`, `pm.response.to.be.ok` | ❌ Use `pm.expect(pm.response.code).to.equal(200)` |
+| `pm.response.to.have.status(code or text)` (also `.not`) | ✅ |
+| `pm.response.to.be.ok`, `pm.response.to.have.header()`, `pm.response.to.have.jsonBody()` | ❌ Use `pm.expect(pm.response.code).to.equal(200)` |
 
 ### `pm.test` and `pm.expect`
 
@@ -54,9 +55,13 @@ Header lookups with `get()` ignore case.
 | `.to.equal(x)`, `.to.be.equal(x)` (strict `===`) | ✅ |
 | `.to.be.above(n)`, `.to.be.below(n)` | ✅ |
 | `.to.be.a(type)`, `.to.be.an(type)` (`'array'` is recognised) | ✅ |
-| `.to.include(x)` for strings and arrays | ✅ |
-| `.to.be.true()`, `.to.be.false()` | ✅ Write them **with parentheses** |
-| `.to.eql()` (deep equal), `.to.have.property()`, `.not`, `.to.be.oneOf()` | ❌ |
+| `.to.include(x)` for strings, arrays and object subsets | ✅ |
+| `.to.be.true`, `.to.be.false` (property form, as in Postman; `()` also works) | ✅ |
+| `.to.eql(x)`, `.to.deep.equal(x)` (deep equality) | ✅ |
+| `.to.have.property(name[, value])` | ✅ |
+| `.to.be.oneOf([...])` | ✅ |
+| `.not` negation of any of the above | ✅ |
+| Other Chai assertions (`.to.exist`, `.to.be.empty`, `.lengthOf`, `.match`, ...) | ❌ Reported as a "zero assertions" warning, never a silent pass |
 
 Example:
 

@@ -20,7 +20,7 @@
       "cwd": "${workspaceFolder}",
       "env": {
         "PORT": "8080",
-        "ENV_ENCRYPTION_KEY": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "API_LAB_ALLOW_INSECURE_DEV_KEY": "1",
         "RUST_LOG": "info,api_lab_server=debug,tower_http=debug"
       }
     },
