@@ -1,0 +1,169 @@
+{
+  "presets": [
+    {
+      "id": "animated",
+      "name": "Animated",
+      "summary": "Turns the style's built-in animation on.",
+      "description": "The head tilts slowly from side to side and the tail wags, faster than a cat's.",
+      "options": {
+        "animation": true
+      }
+    },
+    {
+      "id": "happy",
+      "name": "Happy",
+      "summary": "Friendly faces, nobody sad or angry.",
+      "description": "The tag `mood:positive` filters the eyes.",
+      "options": {
+        "tags": ["mood:positive"],
+        "mouthVariant": ["grin", "lolling", "pant", "smile"],
+        "furColor": ["e8b36a", "f0c98a"]
+      }
+    },
+    {
+      "id": "puppies",
+      "name": "Puppies",
+      "summary": "Round muzzles and big eyes in cream.",
+      "description": "The round muzzle is the shortest of the six, and the puppy and button eyes are the two youngest.",
+      "options": {
+        "muzzleVariant": ["round"],
+        "eyesVariant": ["puppy", "button"],
+        "furColor": ["f3dfc1", "ecd0a6"]
+      }
+    },
+    {
+      "id": "floppy-ears",
+      "name": "Floppy Ears",
+      "summary": "Ears that hang, on brown dogs.",
+      "description": "Three of the eight ear shapes lie on the head as flaps: the drop ear, the long ear down past the chin, and the ear of curls.",
+      "options": {
+        "earsVariant": ["drop", "long", "pompon"],
+        "furColor": ["8a5a3c", "a06b45", "6f4630"]
+      }
+    },
+    {
+      "id": "pointed-ears",
+      "name": "Pointed Ears",
+      "summary": "Ears that stand, on gray dogs.",
+      "description": "The tall prick ear and the broad, round bat ear.",
+      "options": {
+        "earsVariant": ["prick", "bat"],
+        "furColor": ["8d96a3", "a7afba", "747d8a"],
+        "muzzleVariant": ["long", "short"]
+      }
+    },
+    {
+      "id": "scruffy",
+      "name": "Scruffy",
+      "summary": "Beards, fluffy muzzles and hair on every head.",
+      "description": "The beard with its brows or the cloud of a muzzle, and always a tuft, a topknot or bangs on top.",
+      "options": {
+        "muzzleVariant": ["beard", "fluffy"],
+        "hairProbability": 100,
+        "furColor": ["b8a58c", "9c8a73", "d0c3ad"]
+      }
+    },
+    {
+      "id": "tricolour",
+      "name": "Tricolor",
+      "summary": "Dark sides or a cap, and a white blaze.",
+      "description": "A dark marking and a white one on every dog, over warm fur.",
+      "options": {
+        "patternProbability": 100,
+        "patternVariant": ["sides", "cap"],
+        "blazeProbability": 100,
+        "blazeVariant": ["stripe", "bib"],
+        "furColor": ["c98a4b", "b5733f"]
+      }
+    },
+    {
+      "id": "black-dogs",
+      "name": "Black Dogs",
+      "summary": "Dark fur and a red collar.",
+      "description": "No markings, and a collar on every dog.",
+      "options": {
+        "furColor": ["4a4a52", "5a5560"],
+        "patternProbability": 0,
+        "blazeProbability": 0,
+        "collarProbability": 100,
+        "collarColor": ["e5484d"]
+      }
+    },
+    {
+      "id": "indoors",
+      "name": "Indoors",
+      "summary": "Living room or kitchen behind the dog.",
+      "description": "Two of the seven scenes are rooms.",
+      "options": {
+        "sceneVariant": ["livingRoom", "kitchen"]
+      }
+    },
+    {
+      "id": "outdoors",
+      "name": "Outdoors",
+      "summary": "Beach, forest or meadow behind the dog.",
+      "description": "Three of the seven scenes, all under a sky.",
+      "options": {
+        "sceneVariant": ["beach", "forest", "meadow"]
+      }
+    },
+    {
+      "id": "studio",
+      "name": "Studio",
+      "summary": "No scene, a flat pale ground instead.",
+      "description": "Turns the scene off and puts a pale background colour in its place, for avatars that sit on a coloured page.",
+      "options": {
+        "sceneProbability": 0,
+        "backgroundColor": ["ffe3ea", "e3edff", "e2f5e9", "fdf1d4", "efe6ff"]
+      }
+    },
+    {
+      "id": "sepia",
+      "name": "Sepia",
+      "summary": "Everything in warm browns.",
+      "description": "The scene, the collar, the toy and the blush are off, because no option reaches all of their colors.",
+      "options": {
+        "blushColor": ["dcbe9f"],
+        "collarColor": ["75532e", "8e6941", "c09d78"],
+        "furColor": ["785630", "af8a63", "d6b797", "f2dac1"],
+        "inkColor": ["38240c"],
+        "tongueColor": ["bb9771"],
+        "backgroundColor": ["e9d8bd"],
+        "sceneProbability": 0,
+        "collarProbability": 0,
+        "cheeksProbability": 0,
+        "toyProbability": 0
+      }
+    },
+    {
+      "id": "greyscale",
+      "name": "Greyscale",
+      "summary": "Everything in grays.",
+      "description": "The scene, the collar, the toy and the blush are off, because no option reaches all of their colors.",
+      "options": {
+        "blushColor": ["c4c4c4"],
+        "collarColor": ["5b5b5b", "717171", "a4a4a4"],
+        "furColor": ["5e5e5e", "929292", "bdbdbd", "dedede"],
+        "inkColor": ["292929"],
+        "tongueColor": ["9f9f9f"],
+        "sceneProbability": 0,
+        "collarProbability": 0,
+        "cheeksProbability": 0,
+        "toyProbability": 0,
+        "backgroundColor": ["dcdce0"]
+      }
+    },
+    {
+      "id": "night-shift",
+      "name": "Dark",
+      "summary": "Near black ground for dark interfaces.",
+      "description": "The scene is off, and the furs are the ones that stay clear of the ground.",
+      "options": {
+        "sceneProbability": 0,
+        "backgroundColor": ["17181f"],
+        "patternProbability": 0,
+        "furColor": ["e8b36a", "f3dfc1", "c98a4b", "a7afba"]
+      }
+    }
+  ]
+}

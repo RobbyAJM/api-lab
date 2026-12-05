@@ -1,0 +1,112 @@
+{
+  "presets": [
+    {
+      "id": "animated",
+      "name": "Animated",
+      "summary": "Turns the style's built-in animation on.",
+      "description": "The animation is off by default and `animation: true` switches it on. `smileAnimation: true` plays just that one, and `animationSpeed` sets the pace. The motion respects prefers-reduced-motion.",
+      "options": {
+        "animation": true
+      }
+    },
+    {
+      "id": "happy",
+      "name": "Happy",
+      "summary": "Smiling screens.",
+      "description": "Two of the five mouths, with happy eyes.",
+      "options": {
+        "eyesVariant": ["happy", "round", "tall"],
+        "mouthVariant": ["bigSmile", "smile"],
+        "glowColor": ["ffe066", "7cffb2"]
+      }
+    },
+    {
+      "id": "paper",
+      "name": "Paper",
+      "summary": "Dark pixels on a light screen.",
+      "description": "The other way around: the screen is pale and the face is dark.",
+      "options": {
+        "backgroundColor": ["e8ecd8", "dfe6e9"],
+        "glowColor": ["2f3e2c", "26323a"]
+      }
+    },
+    {
+      "id": "terminal",
+      "name": "Terminal",
+      "summary": "Green pixels on near-black.",
+      "description": "The style is a lit dot matrix, and this is the oldest version of that: one phosphor green, one dark ground, no second color anywhere.",
+      "options": {
+        "backgroundColor": ["0a0f0a"],
+        "glowColor": ["4ade80"]
+      }
+    },
+    {
+      "id": "amber",
+      "name": "Amber",
+      "summary": "The warm counterpart to Terminal.",
+      "description": "Same idea, the other phosphor. Amber on a brown-black ground reads warmer in a list than green does.",
+      "options": {
+        "backgroundColor": ["120c05"],
+        "glowColor": ["ffb020"]
+      }
+    },
+    {
+      "id": "electric",
+      "name": "Electric",
+      "summary": "Six colors at full saturation.",
+      "description": "Past what the style ships. On a black ground these read as actual light rather than as paint.",
+      "options": {
+        "backgroundColor": ["000000"],
+        "glowColor": [
+          "ff2e88",
+          "00e5ff",
+          "7cff00",
+          "ffe600",
+          "ff6a00",
+          "b400ff"
+        ]
+      }
+    },
+    {
+      "id": "sunrise",
+      "name": "Sunrise",
+      "summary": "A gradient behind the matrix.",
+      "description": "Shows the gradient background options: two colors, a linear fill and a fixed angle. Both stops stay dark, because the lit pixels need something to be lit against.",
+      "options": {
+        "backgroundColor": ["1e1b4b", "3b0764"],
+        "backgroundColorFill": "linear",
+        "backgroundColorAngle": 45,
+        "glowColor": ["fde68a", "f9a8d4", "c4b5fd"]
+      }
+    },
+    {
+      "id": "sepia",
+      "name": "Sepia",
+      "summary": "Everything in warm browns.",
+      "description": "Every color of the style is an option, so nothing is left in color.",
+      "options": {
+        "backgroundColor": ["231405", "311f09", "39250d"],
+        "glowColor": ["dabb9c", "e6caad", "f1d8bf", "fff0dd"]
+      }
+    },
+    {
+      "id": "greyscale",
+      "name": "Greyscale",
+      "summary": "White pixels, no hue at all.",
+      "description": "For interfaces where color already carries meaning. The style loses nothing structural, because the shapes of the eyes and mouth are what identify an avatar.",
+      "options": {
+        "backgroundColor": ["141416"],
+        "glowColor": ["f4f4f5", "d4d4d8", "a1a1aa"]
+      }
+    },
+    {
+      "id": "close-up",
+      "name": "Close Up",
+      "summary": "Fewer grid cells, larger pixels.",
+      "description": "The face sits in the middle of a wide grid. Scaling up trades some of the grid for size, which is the trade you want at 32 pixels.",
+      "options": {
+        "scale": 1.3
+      }
+    }
+  ]
+}

@@ -1,0 +1,363 @@
+{
+  "presets": [
+    {
+      "id": "happy",
+      "name": "Happy",
+      "summary": "Friendly faces, nobody sad or angry.",
+      "description": "The tag `mood:positive` filters the brows, eyes and mouths. Hair in warm colors.",
+      "options": {
+        "tags": ["mood:positive"],
+        "hairColor": ["e5a14b", "d9634f", "c98bb0"]
+      }
+    },
+    {
+      "id": "masculine",
+      "name": "Masculine",
+      "summary": "Short hair, and a beard or a mustache on many.",
+      "description": "Tags pick short hair or none and allow beards. Earrings and headbands are out.",
+      "options": {
+        "tags": [
+          "hairLength",
+          "hairLength:short",
+          "hairLength:bald",
+          "!headwear",
+          "!accessory",
+          "mood:positive"
+        ],
+        "detailsProbability": 40,
+        "detailsVariant": ["mustache"]
+      }
+    },
+    {
+      "id": "feminine",
+      "name": "Feminine",
+      "summary": "Medium and long hair.",
+      "description": "Tags pick medium and long hair and leave out beards. Most wear earrings.",
+      "options": {
+        "tags": [
+          "hairLength",
+          "hairLength:long",
+          "hairLength:medium",
+          "!facialHair",
+          "accessory:earrings",
+          "mood:positive"
+        ],
+        "earringsProbability": 70,
+        "detailsProbability": 0
+      }
+    },
+    {
+      "id": "glasses",
+      "name": "Glasses",
+      "summary": "A pair of glasses on every face.",
+      "description": "Glasses are rare in the default set. Tags leave out the sunglasses. Dark hair makes the frames the first thing you see.",
+      "options": {
+        "tags": ["eyewear:glasses"],
+        "glassesProbability": 100,
+        "hairColor": ["2b1d14", "4a3222", "0e0e0e"]
+      }
+    },
+    {
+      "id": "long-hair",
+      "name": "Long Hair",
+      "summary": "Only hair past the shoulders.",
+      "description": "The tag for long hair alone, without the medium lengths.",
+      "options": {
+        "tags": ["hairLength", "hairLength:long"]
+      }
+    },
+    {
+      "id": "muted",
+      "name": "Muted",
+      "summary": "Hair in six dusty tones, skin left to the seed.",
+      "description": "The style's hair palette runs from black to teal and pink. This replaces it with six dusty tones that sit closer together, so a page full of these reads as one set rather than as a box of crayons.",
+      "options": {
+        "backgroundColor": ["ece7de"],
+        "hairColor": [
+          "6b705c",
+          "a5a58d",
+          "b98b73",
+          "7c9082",
+          "8e9aaf",
+          "9c6b58"
+        ]
+      }
+    },
+    {
+      "id": "electric",
+      "name": "Electric",
+      "summary": "Neon instead of the shipped colors.",
+      "description": "Colors past anything the style ships.",
+      "options": {
+        "hairColor": [
+          "ff2e88",
+          "00e5ff",
+          "ffe600",
+          "7cff00",
+          "ff6a00",
+          "b400ff"
+        ]
+      }
+    },
+    {
+      "id": "duotone",
+      "name": "Duotone",
+      "summary": "Three steps of one indigo and nothing else.",
+      "description": "One hue in a few lightnesses for the whole avatar, so only the shapes tell two avatars apart.",
+      "options": {
+        "backgroundColor": ["dfe3f5"],
+        "skinColor": ["8e97cc"],
+        "hairColor": ["2b2f5e"],
+        "inkColor": ["1e2246"],
+        "eyesColor": ["1e2246"],
+        "scleraColor": ["dfe3f5"],
+        "lipsColor": ["4a4f80"],
+        "tongueColor": ["6b73a8"],
+        "throatColor": ["353a6b"],
+        "uvulaColor": ["353a6b"],
+        "teethColor": ["dfe3f5"],
+        "detailsVariant": ["birthmark", "freckles", "mustache"]
+      }
+    },
+    {
+      "id": "sunrise",
+      "name": "Sunrise",
+      "summary": "A warm gradient behind, everything else untouched.",
+      "description": "Shows the gradient background options: two colors, a linear fill and a fixed angle. The seed still decides which of the two ends up on top, so the light comes from either side across a set.",
+      "options": {
+        "backgroundColor": ["ffd9b0", "ffa8bf"],
+        "backgroundColorFill": "linear",
+        "backgroundColorAngle": 135
+      }
+    },
+    {
+      "id": "pastel-wall",
+      "name": "Pastel Wall",
+      "summary": "Five soft backgrounds, everything else untouched.",
+      "description": "Changes nothing about the people, only what they stand in front of. The lightest way to make a set of avatars feel like it belongs together.",
+      "options": {
+        "backgroundColor": ["ffe3ea", "e3edff", "e2f5e9", "fdf1d4", "efe6ff"]
+      }
+    },
+    {
+      "id": "bold-pop",
+      "name": "Bold Pop",
+      "summary": "Saturated backgrounds, loud on purpose.",
+      "description": "The loud counterpart to Pastel Wall.",
+      "options": {
+        "backgroundColor": ["ff8fab", "ffb703", "4cc9a7", "4d96ff", "b57bff"]
+      }
+    },
+    {
+      "id": "night-shift",
+      "name": "Dark",
+      "summary": "Near black ground for dark interfaces.",
+      "description": "The colors in front of it are the ones that stay clear of the ground.",
+      "options": {
+        "backgroundColor": ["16161c"],
+        "hairColor": ["e5d7a3", "b9a05f", "afafaf", "85c2c6", "dba3be"]
+      }
+    },
+    {
+      "id": "sepia",
+      "name": "Sepia",
+      "summary": "Everything in warm browns.",
+      "description": "Left out, because no option reaches their colors: some hairstyles and some mouths.",
+      "options": {
+        "earringsColor": ["201304"],
+        "eyesColor": ["201304"],
+        "glassesColor": ["201304"],
+        "hairColor": ["201304", "6d4d29", "a47f56", "caa885", "ecd2b7"],
+        "inkColor": ["201304"],
+        "lipsColor": ["906b42"],
+        "scleraColor": ["fff0dd"],
+        "skinColor": ["634523", "88633c", "d6b696", "eed4ba"],
+        "teethColor": ["fff0dd"],
+        "throatColor": ["6e4e2a"],
+        "tongueColor": ["c4a27e"],
+        "uvulaColor": ["906b42"],
+        "backgroundColor": ["e9d8bd"],
+        "hairVariant": [
+          "long01",
+          "long02",
+          "long04",
+          "long05",
+          "long06",
+          "long07",
+          "long09",
+          "long10",
+          "long11",
+          "long12",
+          "long13",
+          "long14",
+          "long15",
+          "long16",
+          "long17",
+          "long19",
+          "long20",
+          "long21",
+          "long22",
+          "long23",
+          "long24",
+          "long25",
+          "long26",
+          "short01",
+          "short02",
+          "short03",
+          "short04",
+          "short05",
+          "short06",
+          "short07",
+          "short08",
+          "short09",
+          "short10",
+          "short11",
+          "short12",
+          "short13",
+          "short14",
+          "short15",
+          "short16",
+          "short17",
+          "short18",
+          "short19"
+        ],
+        "mouthVariant": [
+          "variant01",
+          "variant02",
+          "variant03",
+          "variant04",
+          "variant05",
+          "variant06",
+          "variant07",
+          "variant08",
+          "variant09",
+          "variant10",
+          "variant11",
+          "variant12",
+          "variant14",
+          "variant15",
+          "variant16",
+          "variant17",
+          "variant18",
+          "variant19",
+          "variant20",
+          "variant21",
+          "variant22",
+          "variant23",
+          "variant24",
+          "variant25",
+          "variant26",
+          "variant27",
+          "variant28",
+          "variant29",
+          "variant30"
+        ]
+      }
+    },
+    {
+      "id": "greyscale",
+      "name": "Greyscale",
+      "summary": "Everything in grays.",
+      "description": "Left out, because no option reaches their colors: some skin details, some hairstyles and some mouths.",
+      "options": {
+        "earringsColor": ["000000"],
+        "eyesColor": ["000000"],
+        "glassesColor": ["000000"],
+        "hairColor": ["0e0e0e", "545454", "878787", "afafaf", "d7d7d7"],
+        "inkColor": ["000000"],
+        "lipsColor": ["737373"],
+        "scleraColor": ["ffffff"],
+        "skinColor": ["4c4c4c", "6b6b6b", "bcbcbc", "d9d9d9"],
+        "teethColor": ["ffffff"],
+        "throatColor": ["565656"],
+        "tongueColor": ["a9a9a9"],
+        "uvulaColor": ["737373"],
+        "detailsVariant": ["birthmark", "freckles", "mustache"],
+        "hairVariant": [
+          "long01",
+          "long02",
+          "long04",
+          "long05",
+          "long06",
+          "long07",
+          "long09",
+          "long10",
+          "long11",
+          "long12",
+          "long13",
+          "long14",
+          "long15",
+          "long16",
+          "long17",
+          "long19",
+          "long20",
+          "long21",
+          "long22",
+          "long23",
+          "long24",
+          "long25",
+          "long26",
+          "short01",
+          "short02",
+          "short03",
+          "short04",
+          "short05",
+          "short06",
+          "short07",
+          "short08",
+          "short09",
+          "short10",
+          "short11",
+          "short12",
+          "short13",
+          "short14",
+          "short15",
+          "short16",
+          "short17",
+          "short18",
+          "short19"
+        ],
+        "mouthVariant": [
+          "variant01",
+          "variant02",
+          "variant03",
+          "variant04",
+          "variant05",
+          "variant06",
+          "variant07",
+          "variant08",
+          "variant09",
+          "variant10",
+          "variant11",
+          "variant12",
+          "variant14",
+          "variant15",
+          "variant16",
+          "variant17",
+          "variant18",
+          "variant19",
+          "variant20",
+          "variant21",
+          "variant22",
+          "variant23",
+          "variant24",
+          "variant25",
+          "variant26",
+          "variant27",
+          "variant28",
+          "variant29",
+          "variant30"
+        ]
+      }
+    },
+    {
+      "id": "close-up",
+      "name": "Close Up",
+      "summary": "Zoomed in on the face.",
+      "description": "A larger scale, so more of the tile is filled.",
+      "options": {
+        "scale": 1.1
+      }
+    }
+  ]
+}

@@ -1,0 +1,164 @@
+{
+  "presets": [
+    {
+      "id": "happy",
+      "name": "Happy",
+      "summary": "Friendly faces, nobody sad or angry.",
+      "description": "The tag `mood:positive` filters the eyes and mouths.",
+      "options": {
+        "tags": ["mood:positive"]
+      }
+    },
+    {
+      "id": "rusty",
+      "name": "Rusty",
+      "summary": "Worn metal in rust and ochre.",
+      "description": "Dirt and grunge on every robot.",
+      "options": {
+        "textureProbability": 100,
+        "textureVariant": ["dirty01", "dirty02", "grunge01", "grunge02"],
+        "backgroundColor": ["a0522d", "b8743a", "8a5a3c", "c08a4a"]
+      }
+    },
+    {
+      "id": "electric",
+      "name": "Electric",
+      "summary": "Acid shells at full saturation.",
+      "description": "The other direction: six colors past anything the style ships. The LEDs and hearts stay, because loud is the point here.",
+      "options": {
+        "backgroundColor": [
+          "ff2e88",
+          "00e5ff",
+          "ffe600",
+          "7cff00",
+          "ff6a00",
+          "b400ff"
+        ]
+      }
+    },
+    {
+      "id": "duotone",
+      "name": "Duotone",
+      "summary": "One indigo for the whole face.",
+      "description": "A single hue, which is the most restrained this style gets and the easiest to place next to an existing brand color. Seven eye sets and one mouth carry a color painted into the artwork rather than exposed as a group, so those variants drop out.",
+      "options": {
+        "backgroundColor": ["3d4272"],
+        "eyesVariant": [
+          "dizzy",
+          "glow",
+          "happy",
+          "robocop",
+          "round",
+          "roundFrame01",
+          "sensor"
+        ],
+        "mouthVariant": [
+          "bite",
+          "grill01",
+          "grill02",
+          "grill03",
+          "smile01",
+          "smile02",
+          "square01",
+          "square02"
+        ]
+      }
+    },
+    {
+      "id": "sunrise",
+      "name": "Sunrise",
+      "summary": "A warm gradient across the face plate.",
+      "description": "Shows the gradient background options: two colors, a linear fill and a fixed angle.",
+      "options": {
+        "backgroundColor": ["ffd9b0", "ffa8bf"],
+        "backgroundColorFill": "linear",
+        "backgroundColorAngle": 135
+      }
+    },
+    {
+      "id": "pastel-wall",
+      "name": "Pastel Wall",
+      "summary": "Five soft shells.",
+      "description": "The lightest way to make a set of avatars feel like it belongs together.",
+      "options": {
+        "backgroundColor": ["ffe3ea", "e3edff", "e2f5e9", "fdf1d4", "efe6ff"]
+      }
+    },
+    {
+      "id": "bold-pop",
+      "name": "Bold Pop",
+      "summary": "Five saturated shells.",
+      "description": "The loud counterpart to Pastel Wall, strong enough that the avatar holds its own against a busy page.",
+      "options": {
+        "backgroundColor": ["ff5d8f", "ffb703", "43aa8b", "4d96ff", "b57bff"]
+      }
+    },
+    {
+      "id": "sepia",
+      "name": "Sepia",
+      "summary": "Everything in warm browns.",
+      "description": "Left out, because no option reaches their colors: some eyes and some mouths.",
+      "options": {
+        "backgroundColor": ["6b4f35", "8a6a48", "a3855f", "c2a57c"],
+        "eyesVariant": [
+          "bulging",
+          "dizzy",
+          "glow",
+          "happy",
+          "robocop",
+          "round",
+          "roundFrame01",
+          "roundFrame02",
+          "sensor"
+        ],
+        "mouthVariant": [
+          "bite",
+          "grill01",
+          "grill02",
+          "grill03",
+          "smile01",
+          "smile02",
+          "square01",
+          "square02"
+        ]
+      }
+    },
+    {
+      "id": "greyscale",
+      "name": "Greyscale",
+      "summary": "Everything in grays.",
+      "description": "Left out, because no option reaches their colors: some eyes and some mouths.",
+      "options": {
+        "backgroundColor": ["5e5e62", "8c8c90", "b6b6b9", "44464a"],
+        "eyesVariant": [
+          "dizzy",
+          "glow",
+          "happy",
+          "robocop",
+          "round",
+          "roundFrame01",
+          "sensor"
+        ],
+        "mouthVariant": [
+          "bite",
+          "grill01",
+          "grill02",
+          "grill03",
+          "smile01",
+          "smile02",
+          "square01",
+          "square02"
+        ]
+      }
+    },
+    {
+      "id": "close-up",
+      "name": "Close Up",
+      "summary": "Scaled in on the face plate.",
+      "description": "Uses scale rather than color. At the size a comment thread gives an avatar, cropping in buys back the eyes and mouth.",
+      "options": {
+        "scale": 1.25
+      }
+    }
+  ]
+}

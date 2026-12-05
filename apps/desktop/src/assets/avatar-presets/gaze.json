@@ -1,0 +1,149 @@
+{
+  "presets": [
+    {
+      "id": "animated",
+      "name": "Animated",
+      "summary": "Turns the style's built-in animation on.",
+      "description": "The animation is off by default and `animation: true` switches it on, so the eyes wander and blink while the body hops. `hopAnimation: true` plays just that one, and `animationSpeed` sets the pace. The motion respects prefers-reduced-motion.",
+      "options": {
+        "animation": true
+      }
+    },
+    {
+      "id": "happy",
+      "name": "Happy",
+      "summary": "Smiling eyes.",
+      "description": "Two of the eleven pairs of eyes are smiles.",
+      "options": {
+        "eyesVariant": ["happy", "grin"],
+        "bodyColor": ["ff8f5c", "f76c8f", "ffb02e"]
+      }
+    },
+    {
+      "id": "round-bodies",
+      "name": "Round Bodies",
+      "summary": "Circles, eggs and pills with wide eyes.",
+      "description": "Four of the eleven silhouettes have no corner.",
+      "options": {
+        "shapeVariant": ["circle", "egg", "pill", "arch"],
+        "eyesVariant": ["big", "shine", "wide"],
+        "bodyColor": ["f3a6bd", "d9b0ee", "ffc4a3"]
+      }
+    },
+    {
+      "id": "geometric",
+      "name": "Geometric",
+      "summary": "Polygons in slate and pine.",
+      "description": "The silhouettes with corners, with small eyes set apart.",
+      "options": {
+        "shapeVariant": [
+          "hexagon",
+          "octagon",
+          "pentagon",
+          "diamond",
+          "square",
+          "triangle"
+        ],
+        "eyesVariant": ["bars", "small", "dots"],
+        "bodyColor": ["5f7f99", "5c8a72", "9a7350"]
+      }
+    },
+    {
+      "id": "close-set",
+      "name": "Close-Set",
+      "summary": "Eyes right next to each other.",
+      "description": "Two of the five spacings, on yellow and mint.",
+      "options": {
+        "spacingVariant": ["close", "snug"],
+        "bodyColor": ["ffd54a", "7fe0bd"]
+      }
+    },
+    {
+      "id": "one-color",
+      "name": "One Color",
+      "summary": "A blue body for everyone.",
+      "description": "The silhouette, the eyes and their spacing are all that separates two avatars.",
+      "options": {
+        "bodyColor": ["4f8df5"]
+      }
+    },
+    {
+      "id": "electric",
+      "name": "Electric",
+      "summary": "Bodies past anything the style ships.",
+      "description": "The same lever the other way, on a near black ground. The ink flips to the dark of the two by itself, because the neon bodies are the lighter side of every pairing.",
+      "options": {
+        "backgroundColor": ["0f0f12"],
+        "bodyColor": [
+          "ff2e88",
+          "00e5ff",
+          "7cff00",
+          "ffe600",
+          "ff6a00",
+          "b400ff"
+        ]
+      }
+    },
+    {
+      "id": "sunrise",
+      "name": "Sunrise",
+      "summary": "A warm gradient behind the body.",
+      "description": "Shows the gradient background options: two colors, a linear fill and a fixed angle. The seed still decides which of the two ends up on top.",
+      "options": {
+        "backgroundColor": ["ffd9b0", "ffa8bf"],
+        "backgroundColorFill": "linear",
+        "backgroundColorAngle": 135
+      }
+    },
+    {
+      "id": "bold-pop",
+      "name": "Bold Pop",
+      "summary": "Saturated ground behind the body.",
+      "description": "Louder than Pastel Wall.",
+      "options": {
+        "backgroundColor": ["ff5d8f", "ffb703", "43aa8b", "4d96ff", "b57bff"]
+      }
+    },
+    {
+      "id": "night-shift",
+      "name": "Dark",
+      "summary": "Near black ground for dark interfaces.",
+      "description": "One ground for everyone, and the avatars stay as they are.",
+      "options": {
+        "backgroundColor": ["16161a"]
+      }
+    },
+    {
+      "id": "sepia",
+      "name": "Sepia",
+      "summary": "Everything in warm browns.",
+      "description": "Every color in warm browns.",
+      "options": {
+        "bodyColor": ["d9b48c", "b98f6c", "9a7350"],
+        "glintColor": ["fff4e0", "2e1f12"],
+        "inkColor": ["2e1f12", "fff4e0"],
+        "backgroundColor": ["e9d8bd"]
+      }
+    },
+    {
+      "id": "greyscale",
+      "name": "Greyscale",
+      "summary": "Everything in grays.",
+      "description": "Useful for a print stylesheet, a disabled state, or anywhere color would carry meaning it should not.",
+      "options": {
+        "bodyColor": ["c9c9cb", "aeaeb0", "8e8e92"],
+        "glintColor": ["ffffff", "18181b"],
+        "inkColor": ["18181b", "ffffff"]
+      }
+    },
+    {
+      "id": "close-up",
+      "name": "Close Up",
+      "summary": "Zoomed in on the face.",
+      "description": "A larger scale, so the face fills more of the tile.",
+      "options": {
+        "scale": 1.3
+      }
+    }
+  ]
+}

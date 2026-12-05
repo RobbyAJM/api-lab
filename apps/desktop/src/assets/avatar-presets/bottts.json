@@ -1,0 +1,281 @@
+{
+  "presets": [
+    {
+      "id": "happy",
+      "name": "Happy",
+      "summary": "Friendly faces, nobody sad or angry.",
+      "description": "The tag `mood:positive` filters the eyes and mouths.",
+      "options": {
+        "tags": ["mood:positive"]
+      }
+    },
+    {
+      "id": "rusty",
+      "name": "Rusty",
+      "summary": "Worn metal in rust and ochre.",
+      "description": "Dirt and grunge on every robot.",
+      "options": {
+        "textureProbability": 100,
+        "textureVariant": ["dirty01", "dirty02", "grunge01", "grunge02"],
+        "baseColor": ["a0522d", "b8743a", "8a5a3c", "c08a4a"]
+      }
+    },
+    {
+      "id": "bare-metal",
+      "name": "Bare Metal",
+      "summary": "Clean robots in steel tones.",
+      "description": "No texture at all, and colors of unpainted metal.",
+      "options": {
+        "textureProbability": 0,
+        "baseColor": ["8f9aa6", "a9b4bf", "6f7a86"]
+      }
+    },
+    {
+      "id": "muted",
+      "name": "Muted",
+      "summary": "An earthy shell instead of the bright one.",
+      "description": "The style ships 22 saturated shell colors. This swaps them for six earthy ones, which turns the robots from toys into equipment. Works well in dense tables where 22 bright hues would fight each other. The variants whose LEDs and hearts are painted in a fixed color drop out too, since a red heart on a dusty shell is exactly what this preset is trying to avoid.",
+      "options": {
+        "backgroundColor": ["ece7de"],
+        "baseColor": [
+          "8a8f7a",
+          "a89078",
+          "7d8a94",
+          "9a8b9e",
+          "6f7f76",
+          "b0a08a"
+        ],
+        "eyesVariant": [
+          "bulging",
+          "dizzy",
+          "glow",
+          "happy",
+          "robocop",
+          "round",
+          "roundFrame01",
+          "roundFrame02",
+          "sensor"
+        ],
+        "mouthVariant": [
+          "bite",
+          "grill01",
+          "grill02",
+          "grill03",
+          "smile01",
+          "smile02",
+          "square01",
+          "square02"
+        ],
+        "topVariant": [
+          "bulb01",
+          "glowingBulb01",
+          "glowingBulb02",
+          "horns",
+          "lights",
+          "pyramid",
+          "radar"
+        ],
+        "sidesVariant": [
+          "antenna02",
+          "cables01",
+          "cables02",
+          "round",
+          "square",
+          "squareAssymetric"
+        ]
+      }
+    },
+    {
+      "id": "electric",
+      "name": "Electric",
+      "summary": "Acid shells on near black.",
+      "description": "The other direction: six colors pushed past anything in the style's own palette, on a dark background so they read as lit rather than painted.",
+      "options": {
+        "backgroundColor": ["101216"],
+        "baseColor": [
+          "00ff9d",
+          "ff007a",
+          "ffe600",
+          "00c8ff",
+          "b400ff",
+          "ff5e00"
+        ]
+      }
+    },
+    {
+      "id": "duotone",
+      "name": "Duotone",
+      "summary": "One indigo shell on a pale indigo wall.",
+      "description": "Background and shell take the same hue at two lightnesses. The most restrained this style gets, and the easiest to place next to an existing brand color. Five eye sets, one mouth and three antennas carry a color painted into the artwork rather than exposed as a group, so those variants drop out. A single blue LED undoes the whole treatment.",
+      "options": {
+        "backgroundColor": ["dfe3f5"],
+        "baseColor": ["3d4272"],
+        "eyesVariant": [
+          "bulging",
+          "dizzy",
+          "glow",
+          "happy",
+          "robocop",
+          "round",
+          "roundFrame01",
+          "roundFrame02",
+          "sensor"
+        ],
+        "mouthVariant": [
+          "bite",
+          "grill01",
+          "grill02",
+          "grill03",
+          "smile01",
+          "smile02",
+          "square01",
+          "square02"
+        ],
+        "topVariant": [
+          "bulb01",
+          "glowingBulb01",
+          "glowingBulb02",
+          "horns",
+          "lights",
+          "pyramid",
+          "radar"
+        ],
+        "sidesVariant": [
+          "antenna02",
+          "cables01",
+          "cables02",
+          "round",
+          "square",
+          "squareAssymetric"
+        ]
+      }
+    },
+    {
+      "id": "sunrise",
+      "name": "Sunrise",
+      "summary": "A warm gradient behind, the shell untouched.",
+      "description": "Shows the gradient background options: two colors, a linear fill and a fixed angle. The seed still decides which of the two ends up on top.",
+      "options": {
+        "backgroundColor": ["ffd9b0", "ffa8bf"],
+        "backgroundColorFill": "linear",
+        "backgroundColorAngle": 135
+      }
+    },
+    {
+      "id": "pastel-wall",
+      "name": "Pastel Wall",
+      "summary": "Five soft backgrounds, the shell untouched.",
+      "description": "Changes nothing about the robots, only what they stand in front of. The shell keeps all 22 of its colors, so the set stays as varied as the plain style.",
+      "options": {
+        "backgroundColor": ["ffe3ea", "e3edff", "e2f5e9", "fdf1d4", "efe6ff"]
+      }
+    },
+    {
+      "id": "bold-pop",
+      "name": "Bold Pop",
+      "summary": "Saturated backgrounds behind a saturated shell.",
+      "description": "The loud counterpart to Pastel Wall.",
+      "options": {
+        "backgroundColor": ["ff5d8f", "ffb703", "43aa8b", "4d96ff", "b57bff"]
+      }
+    },
+    {
+      "id": "night-shift",
+      "name": "Dark",
+      "summary": "Near black ground for dark interfaces.",
+      "description": "The colors in front of it are the ones that stay clear of the ground.",
+      "options": {
+        "backgroundColor": ["14161a"],
+        "baseColor": ["15a894", "1499da", "7681f5", "ca62bb", "7a9f12"]
+      }
+    },
+    {
+      "id": "sepia",
+      "name": "Sepia",
+      "summary": "Everything in warm browns.",
+      "description": "Left out, because no option reaches their colors: some eyes, some mouths and some tops.",
+      "options": {
+        "baseColor": ["6b4f35", "8a6a48", "a3855f", "c2a57c"],
+        "backgroundColor": ["e9d8bd"],
+        "sidesVariant": ["antenna02", "round", "square", "squareAssymetric"],
+        "eyesVariant": [
+          "bulging",
+          "dizzy",
+          "glow",
+          "happy",
+          "robocop",
+          "round",
+          "roundFrame01",
+          "roundFrame02",
+          "sensor"
+        ],
+        "mouthVariant": [
+          "bite",
+          "grill01",
+          "grill02",
+          "grill03",
+          "smile01",
+          "smile02",
+          "square01",
+          "square02"
+        ],
+        "topVariant": [
+          "bulb01",
+          "glowingBulb01",
+          "glowingBulb02",
+          "horns",
+          "lights",
+          "pyramid",
+          "radar"
+        ]
+      }
+    },
+    {
+      "id": "greyscale",
+      "name": "Greyscale",
+      "summary": "Everything in grays.",
+      "description": "Left out, because no option reaches their colors: some eyes, some mouths and some tops.",
+      "options": {
+        "baseColor": ["5e5e62", "8c8c90", "b6b6b9", "44464a"],
+        "sidesVariant": ["antenna02", "round", "square", "squareAssymetric"],
+        "eyesVariant": [
+          "dizzy",
+          "glow",
+          "happy",
+          "robocop",
+          "round",
+          "roundFrame01",
+          "sensor"
+        ],
+        "mouthVariant": [
+          "bite",
+          "grill01",
+          "grill02",
+          "grill03",
+          "smile01",
+          "smile02",
+          "square01",
+          "square02"
+        ],
+        "topVariant": [
+          "bulb01",
+          "glowingBulb01",
+          "glowingBulb02",
+          "horns",
+          "lights",
+          "pyramid",
+          "radar"
+        ]
+      }
+    },
+    {
+      "id": "close-up",
+      "name": "Close Up",
+      "summary": "Zoomed in on the face.",
+      "description": "A larger scale, so more of the tile is filled.",
+      "options": {
+        "scale": 1.2
+      }
+    }
+  ]
+}

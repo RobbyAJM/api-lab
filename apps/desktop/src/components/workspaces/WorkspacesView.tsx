@@ -12,7 +12,7 @@ import {
   sortWorkspaces,
 } from '../../utils/workspacePicker';
 import { formatRelativeRunTime } from '../../utils/workflowRunHistory';
-import { getDiceBearUrl } from '../../utils/dicebear';
+import { AvatarImage } from '../common/Avatar';
 import { validateInvitationToken, formatJoinErrorMessage } from '../../utils/workspaceJoin';
 import type { WorkspaceMemberPreview, WorkspaceOverview, WorkspaceSummary } from '@api-lab/api-types';
 import { X, Plus, UserPlus, Search, Star, MoreHorizontal, Settings, Trash2, Users } from 'lucide-react';
@@ -25,30 +25,23 @@ const barBtnCls =
   'flex items-center gap-1.5 h-6 px-2 rounded-[3px] text-xs text-zinc-300 hover:text-zinc-100 hover:bg-zinc-800 transition disabled:opacity-40';
 
 /** One member picture as a small rounded card; falls back to the initial. */
-const MemberTile: React.FC<{ member: WorkspaceMemberPreview; z: number }> = ({ member, z }) => {
-  const [failed, setFailed] = useState(false);
-  return (
-    <span
-      className="relative w-6 h-6 rounded-[5px] ring-2 ring-zinc-950 bg-zinc-800 overflow-hidden flex items-center justify-center flex-shrink-0"
-      style={{ zIndex: z }}
-      title={member.name}
-    >
-      {failed ? (
+const MemberTile: React.FC<{ member: WorkspaceMemberPreview; z: number }> = ({ member, z }) => (
+  <span
+    className="relative w-6 h-6 rounded-[5px] ring-2 ring-zinc-950 bg-zinc-800 overflow-hidden flex items-center justify-center flex-shrink-0"
+    style={{ zIndex: z }}
+    title={member.name}
+  >
+    <AvatarImage
+      avatar={member.avatar}
+      className="w-full h-full object-cover"
+      fallback={
         <span className="text-[10px] font-mono font-bold text-zinc-300">
           {(member.name.trim()[0] || 'U').toUpperCase()}
         </span>
-      ) : (
-        <img
-          src={getDiceBearUrl(member.avatar || 'bottts:api-lab')}
-          alt=""
-          loading="lazy"
-          onError={() => setFailed(true)}
-          className="w-full h-full object-cover"
-        />
-      )}
-    </span>
-  );
-};
+      }
+    />
+  </span>
+);
 
 /** Overlapping stack of member cards with a "+N" card for the rest. */
 const MemberStack: React.FC<{ members: WorkspaceMemberPreview[]; count: number }> = ({ members, count }) => {

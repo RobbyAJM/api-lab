@@ -13,13 +13,7 @@ import {
 import { useAppStore } from '../../store/useAppStore';
 import { useUpdateStore } from '../../store/useUpdateStore';
 import { apiRequest } from '../../api/client';
-import {
-  parseAvatar,
-  formatAvatar,
-  type DiceBearStyle,
-  type AvatarOptions,
-} from '../../utils/dicebear';
-import { DiceBearPlayground } from './DiceBearPlayground';
+import { AvatarPlayground } from './avatar/AvatarPlayground';
 import { UpdateSettingsTab } from './UpdateSettingsTab';
 import { THEMES } from '../../utils/theme';
 import { getServerUrl, setServerUrl, testServerConnection } from '../../utils/serverConfig';
@@ -92,9 +86,6 @@ export const SettingsView: React.FC = () => {
 
   // Profile Form State
   const [name, setName] = useState('');
-  const [style, setStyle] = useState<DiceBearStyle>('croodles-neutral');
-  const [seed, setSeed] = useState('api-lab');
-  const [avatarOptions, setAvatarOptions] = useState<AvatarOptions>({});
 
   const [savingProfile, setSavingProfile] = useState(false);
   const [profileSuccess, setProfileSuccess] = useState(false);
@@ -125,13 +116,7 @@ export const SettingsView: React.FC = () => {
   useEffect(() => {
     if (user) {
       setName(user.name || '');
-      const parsed = parseAvatar(user.avatar);
-      setStyle(parsed.style);
-      setSeed(parsed.seed);
-      setAvatarOptions(parsed.options);
-
-      setProfileSuccess(false);
-      setProfileError(null);
+      // Save status is left alone: saving itself updates `user`.
       setServerUrlInput(getServerUrl());
       setConnStatus(null);
       setTestedServerVersion(null);
@@ -139,10 +124,7 @@ export const SettingsView: React.FC = () => {
   }, [user]);
 
   const currentWorkspace = workspaces.find((w) => w.id === activeWorkspaceId);
-  const previewAvatar = formatAvatar(style, seed, avatarOptions);
-
-  const handleSaveProfile = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleSaveProfile = async (avatar: string) => {
     if (!token || !user) return;
     setSavingProfile(true);
     setProfileError(null);
@@ -153,7 +135,7 @@ export const SettingsView: React.FC = () => {
         method: 'PUT',
         body: JSON.stringify({
           name: name.trim() || user.name,
-          avatar: previewAvatar,
+          avatar,
         }),
       });
 
@@ -255,65 +237,20 @@ export const SettingsView: React.FC = () => {
           <p className="text-xs text-zinc-500 truncate">{section.description}</p>
         </header>
 
+        {appSettingsTab === 'profile' ? (
+          <AvatarPlayground
+            savedAvatar={user?.avatar}
+            name={name}
+            onNameChange={setName}
+            nameDirty={name.trim() !== (user?.name ?? '')}
+            saving={savingProfile}
+            saveError={profileError}
+            saveSuccess={profileSuccess}
+            onSave={handleSaveProfile}
+          />
+        ) : (
         <div className="flex-1 overflow-y-auto min-h-0 select-text">
           <div className={`${contentWidth} px-6 py-5`}>
-            {appSettingsTab === 'profile' && (
-              <form onSubmit={handleSaveProfile} className="space-y-4">
-                {/* Top Profile Summary Bar */}
-                <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 p-3 bg-zinc-900/60 rounded border border-zinc-800">
-                  <div className="flex items-center gap-3 flex-1 min-w-0">
-                    <div className="w-48 sm:w-64">
-                      <label className="block text-[11px] font-medium text-zinc-400 mb-1">
-                        Display Name
-                      </label>
-                      <input
-                        type="text"
-                        value={name}
-                        onChange={(e) => setName(e.target.value)}
-                        required
-                        placeholder="Your display name"
-                        className="w-full bg-zinc-900 border border-zinc-800 rounded px-2.5 py-1.5 text-xs text-zinc-100 focus:outline-none focus:border-blue-500"
-                      />
-                    </div>
-                    <div className="hidden sm:block text-[11px] text-zinc-500 font-mono mt-4 truncate">
-                      {user?.email}
-                    </div>
-                  </div>
-
-                  <div className="flex items-center gap-3 justify-end flex-shrink-0">
-                    {profileError && <span className="text-xs text-red-400">{profileError}</span>}
-                    {profileSuccess && (
-                      <span className="text-xs text-emerald-400 flex items-center gap-1 font-medium">
-                        <Check size={13} />
-                        <span>Profile updated!</span>
-                      </span>
-                    )}
-
-                    <button
-                      type="submit"
-                      disabled={savingProfile}
-                      className="px-4 py-2 bg-blue-600 hover:bg-blue-500 text-white rounded text-xs font-medium transition disabled:opacity-50 flex items-center gap-1.5"
-                    >
-                      <Check size={13} />
-                      <span>{savingProfile ? 'Saving...' : 'Save Profile & Avatar'}</span>
-                    </button>
-                  </div>
-                </div>
-
-                {/* Interactive DiceBear Playground */}
-                <DiceBearPlayground
-                  style={style}
-                  seed={seed}
-                  options={avatarOptions}
-                  onChange={(newStyle, newSeed, newOptions) => {
-                    setStyle(newStyle);
-                    setSeed(newSeed);
-                    setAvatarOptions(newOptions);
-                  }}
-                />
-              </form>
-            )}
-
             {/* Appearance & Themes Tab with verified swatch palette */}
             {appSettingsTab === 'appearance' && (
               <div className="space-y-4">
@@ -503,6 +440,7 @@ export const SettingsView: React.FC = () => {
             {appSettingsTab === 'update' && <UpdateSettingsTab />}
           </div>
         </div>
+        )}
       </div>
     </div>
   );

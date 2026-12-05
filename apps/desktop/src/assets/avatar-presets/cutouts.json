@@ -1,0 +1,177 @@
+{
+  "presets": [
+    {
+      "id": "happy",
+      "name": "Happy",
+      "summary": "Friendly faces, nobody sad or angry.",
+      "description": "The tag `mood:positive` filters the mouths. Faces in warm paper.",
+      "options": {
+        "tags": ["mood:positive"],
+        "cheeksProbability": 100,
+        "paperFaceColor": ["ffc93c", "ff9a6b", "ff8fae"]
+      }
+    },
+    {
+      "id": "long-hair",
+      "name": "Long Hair",
+      "summary": "Long strips of paper hair.",
+      "description": "Tags pick the long cut for everyone.",
+      "options": {
+        "tags": ["hairLength", "hairLength:long"],
+        "hairProbability": 100
+      }
+    },
+    {
+      "id": "bare",
+      "name": "Bare",
+      "summary": "No hair and no cheeks.",
+      "description": "The paper shapes of the head alone, which leaves the face to tell the avatars apart.",
+      "options": {
+        "hairProbability": 0,
+        "cheeksProbability": 0,
+        "browsVariant": ["strips", "mono"]
+      }
+    },
+    {
+      "id": "muted",
+      "name": "Muted",
+      "summary": "Dusty tones instead of the shipped ones.",
+      "description": "The same avatars in colors that hold still, which suits a list where a dozen appear at once.",
+      "options": {
+        "paperFaceColor": [
+          "c2a878",
+          "bd9080",
+          "8fa3ad",
+          "9aa88f",
+          "b09aa8",
+          "a8998c"
+        ],
+        "paperBackColor": ["6f7a72", "7a6b63", "6b7280", "7c6b78"],
+        "paperHairColor": ["4a4a42", "3f4642", "4a4250", "52483f"],
+        "cheeksProbability": 0,
+        "paperMouthColor": ["8f6b63", "7c6b58", "96736b", "6b6259"]
+      }
+    },
+    {
+      "id": "electric",
+      "name": "Electric",
+      "summary": "Fluorescent card, quiet ground.",
+      "description": "Only the face scraps go loud. The hair stays dark so the collage keeps a top and a bottom instead of turning into one bright field.",
+      "options": {
+        "backgroundColor": ["f6f1e7"],
+        "paperFaceColor": [
+          "ff2e88",
+          "00e5ff",
+          "7cff00",
+          "ffe600",
+          "ff6a00",
+          "b400ff"
+        ]
+      }
+    },
+    {
+      "id": "duotone",
+      "name": "Duotone",
+      "summary": "Two papers, blue and cream.",
+      "description": "One color for the face, one for everything behind and on top of it. The head shapes and the cut of the features are all that separates two avatars.",
+      "options": {
+        "backgroundColor": ["e6ecef"],
+        "paperFaceColor": ["9ec9e8"],
+        "paperBackColor": ["37718e"],
+        "paperHairColor": ["1d3d52"],
+        "paperMouthColor": ["37718e"],
+        "cheeksProbability": 0
+      }
+    },
+    {
+      "id": "sunrise",
+      "name": "Sunrise",
+      "summary": "A warm gradient under the paper.",
+      "description": "Shows the gradient background options: two colors, a linear fill and a fixed angle. Both stops stay light, so the shadows under the scraps keep their contrast.",
+      "options": {
+        "backgroundColor": ["ffd5a8", "ffb0c4"],
+        "backgroundColorFill": "linear",
+        "backgroundColorAngle": 45
+      }
+    },
+    {
+      "id": "pastel-wall",
+      "name": "Pastel Wall",
+      "summary": "Colored ground under the collage.",
+      "description": "The five grounds the style ships are all near-white. These are pale but present, which gives the paper something to sit on.",
+      "options": {
+        "backgroundColor": [
+          "b6e3f4",
+          "c0aede",
+          "d1d4f9",
+          "ffd5dc",
+          "ffdfbf",
+          "d9f2d9"
+        ]
+      }
+    },
+    {
+      "id": "bold-pop",
+      "name": "Bold Pop",
+      "summary": "Six grounds, loud under the paper.",
+      "description": "The scraps are mid-toned and each carries a drop shadow, so they hold their edge against a saturated ground.",
+      "options": {
+        "backgroundColor": [
+          "ff2e63",
+          "00c2a8",
+          "ffb300",
+          "3d5afe",
+          "8e24aa",
+          "00e676"
+        ]
+      }
+    },
+    {
+      "id": "night-shift",
+      "name": "Dark",
+      "summary": "Near black ground for dark interfaces.",
+      "description": "The colors in front of it are the ones that stay clear of the ground.",
+      "options": {
+        "backgroundColor": ["17171b"],
+        "paperFaceColor": ["e8c98a", "e8a08a", "a8cbe8", "b9d8ae", "f0c4d0"]
+      }
+    },
+    {
+      "id": "sepia",
+      "name": "Sepia",
+      "summary": "Torn brown paper on tan.",
+      "description": "The cheeks are switched off here rather than recolored: the style's only cheek scrap is printed pink, and no color option reaches it.",
+      "options": {
+        "backgroundColor": ["ede2ce"],
+        "paperFaceColor": ["c9a678", "b08d5f", "d9bd94"],
+        "paperBackColor": ["8f6d43", "6d5031"],
+        "paperHairColor": ["4a3018", "3a2916", "5c4223"],
+        "paperMouthColor": ["7a5c37"],
+        "cheeksProbability": 0
+      }
+    },
+    {
+      "id": "greyscale",
+      "name": "Greyscale",
+      "summary": "Newsprint, no hue anywhere.",
+      "description": "Paper cut from a black and white page. The drop shadow under each scrap does the work that color usually does, so the layers still read apart.",
+      "options": {
+        "backgroundColor": ["ececee"],
+        "paperFaceColor": ["c1c1c7", "a1a1aa", "d4d4d8"],
+        "paperBackColor": ["71717a", "52525b"],
+        "paperHairColor": ["27272a", "3f3f46", "18181b"],
+        "paperMouthColor": ["52525b"],
+        "cheeksProbability": 0
+      }
+    },
+    {
+      "id": "close-up",
+      "name": "Close Up",
+      "summary": "Zoomed in on the face.",
+      "description": "A larger scale, so the face fills more of the tile.",
+      "options": {
+        "scale": 1.25
+      }
+    }
+  ]
+}

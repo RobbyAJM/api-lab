@@ -1,0 +1,290 @@
+{
+  "presets": [
+    {
+      "id": "animated",
+      "name": "Animated",
+      "summary": "Turns the style's built-in animation on.",
+      "description": "The animation is off by default and `animation: true` switches it on. `animationSpeed` sets the pace. The motion respects prefers-reduced-motion.",
+      "options": {
+        "animation": true
+      }
+    },
+    {
+      "id": "happy",
+      "name": "Happy",
+      "summary": "Friendly faces, nobody sad or angry.",
+      "description": "The tag `mood:positive` filters the brows and mouths. Clothes in bright colors.",
+      "options": {
+        "tags": ["mood:positive"],
+        "eyesVariant": ["happy", "star", "open"],
+        "cheeksProbability": 100,
+        "cheeksVariant": ["blush"],
+        "shirtColor": ["ffc93c", "ff8a5c", "ff6f91"],
+        "jacketColor": ["ffc93c", "ff8a5c", "5ec9a4"],
+        "outfitVariant": ["plain", "stripes", "overalls", "hoodie"]
+      }
+    },
+    {
+      "id": "masculine",
+      "name": "Masculine",
+      "summary": "Short hair, and a beard or a mustache on many.",
+      "description": "Tags pick short hair and allow beards. Suits, ties and jackets, without headwear.",
+      "options": {
+        "tags": [
+          "hairLength",
+          "hairLength:short",
+          "facialHair",
+          "!headwear",
+          "mood:positive"
+        ],
+        "beardProbability": 65,
+        "outfitVariant": ["suit", "tie", "hoodie", "jacket"],
+        "cheeksProbability": 0
+      }
+    },
+    {
+      "id": "feminine",
+      "name": "Feminine",
+      "summary": "Medium and long hair.",
+      "description": "Tags pick medium and long hair and leave out beards. Dresses, coats and stripes, without headwear.",
+      "options": {
+        "tags": [
+          "hairLength",
+          "hairLength:long",
+          "hairLength:medium",
+          "!facialHair",
+          "!headwear",
+          "mood:positive"
+        ],
+        "outfitVariant": ["dress", "coat", "stripes"],
+        "beardProbability": 0
+      }
+    },
+    {
+      "id": "hats",
+      "name": "Hats",
+      "summary": "Caps and beanies.",
+      "description": "Tags pick the headwear with a name, the animal ears stay out.",
+      "options": {
+        "tags": ["headwear", "headwear:cap", "headwear:beanie"],
+        "hatColor": ["e63946", "2a9d8f", "f4a261"]
+      }
+    },
+    {
+      "id": "animal-ears",
+      "name": "Animal Ears",
+      "summary": "Cat and bunny ears on everyone.",
+      "description": "Two of the 21 tops, with a pullover for everyone.",
+      "options": {
+        "topVariant": ["animalEars", "bunnyEars"],
+        "outfitVariant": ["hoodie"],
+        "topProbability": 100
+      }
+    },
+    {
+      "id": "office",
+      "name": "Office",
+      "summary": "Suits and ties.",
+      "description": "Two of the ten outfits, in navy and gray.",
+      "options": {
+        "outfitVariant": ["suit", "tie"],
+        "jacketColor": ["25325c", "3c4f5c"],
+        "shirtColor": ["ffffff", "e6eef7"],
+        "pantsColor": ["25325c", "3c4f5c"],
+        "shoesColor": ["2b2b2b"]
+      }
+    },
+    {
+      "id": "duotone",
+      "name": "Duotone",
+      "summary": "One blue, four steps of it.",
+      "description": "Skin, hair and every garment take a step of the same hue. What separates two avatars is the haircut, the outfit shape and the face.",
+      "options": {
+        "backgroundColor": ["e6ecef"],
+        "skinColor": ["9ec9e8"],
+        "hairColor": ["12293a"],
+        "hatColor": ["1d3d52"],
+        "shirtColor": ["37718e"],
+        "pantsColor": ["1d3d52"],
+        "shoesColor": ["12293a"],
+        "jacketColor": ["4a8bab"],
+        "mouthVariant": [
+          "smile",
+          "bigSmile",
+          "flat",
+          "ooh",
+          "smirk",
+          "wideSmile",
+          "frown",
+          "grin"
+        ],
+        "topVariant": [
+          "short",
+          "spiky",
+          "bowl",
+          "sideSwept",
+          "curly",
+          "mohawk",
+          "buns",
+          "ponytail",
+          "bob",
+          "shoulderLength",
+          "longStraight",
+          "longWavy",
+          "partedLong",
+          "braids",
+          "twinTails",
+          "cap",
+          "beanie",
+          "afro",
+          "halfShaved"
+        ]
+      }
+    },
+    {
+      "id": "sunrise",
+      "name": "Sunrise",
+      "summary": "A warm gradient behind the figure.",
+      "description": "Shows the gradient background options: two colors, a linear fill and a fixed angle. The seed still decides which of the two ends up on top, so the light comes from either side across a set.",
+      "options": {
+        "backgroundColor": ["ffd5a8", "ff9db4"],
+        "backgroundColorFill": "linear",
+        "backgroundColorAngle": 45
+      }
+    },
+    {
+      "id": "bold-pop",
+      "name": "Bold Pop",
+      "summary": "Saturated ground behind the figure.",
+      "description": "The five grounds the style ships are all pale. A loud one turns the same figure from a portrait into a poster.",
+      "options": {
+        "backgroundColor": [
+          "ff2e63",
+          "00c2a8",
+          "ffb300",
+          "3d5afe",
+          "8e24aa",
+          "00e676"
+        ]
+      }
+    },
+    {
+      "id": "night-shift",
+      "name": "Dark",
+      "summary": "Near black ground for dark interfaces.",
+      "description": "The colors in front of it are the ones that stay clear of the ground.",
+      "options": {
+        "backgroundColor": ["16161a"],
+        "shirtColor": ["f1f3f5", "fab005", "40c057", "228be6", "e64980"],
+        "pantsColor": ["7a86a8", "4a4e69", "495057"]
+      }
+    },
+    {
+      "id": "sepia",
+      "name": "Sepia",
+      "summary": "Everything in warm browns.",
+      "description": "Left out, because no option reaches their colors: some cheeks, some glasses, some mouths and some tops.",
+      "options": {
+        "backgroundColor": ["d2b290", "ecd2b8", "f4ddc5"],
+        "hairColor": ["34210b", "624422", "926d44", "b38f68", "f4dcc4"],
+        "hatColor": ["8a663e", "b5916a", "be9b75", "ffefdb"],
+        "jacketColor": ["4c3316", "6f4e2a", "916c43", "b5916a", "fff0dd"],
+        "pantsColor": ["563b1b", "674825", "74532e", "a47f56"],
+        "shirtColor": ["674825", "9a754c", "ab855e", "b9956f", "d9ba9a"],
+        "shoesColor": ["4c3316", "825f37", "9a744b", "c4a17d", "ffefdc"],
+        "skinColor": ["614321", "846039", "ba9771", "ceae8b", "edd3b8"],
+        "cheeksVariant": ["freckles"],
+        "glassesVariant": ["cat", "round", "shades", "square"],
+        "mouthVariant": [
+          "bigSmile",
+          "flat",
+          "frown",
+          "grin",
+          "ooh",
+          "smile",
+          "smirk",
+          "wideSmile"
+        ],
+        "topVariant": [
+          "afro",
+          "beanie",
+          "bob",
+          "bowl",
+          "braids",
+          "buns",
+          "cap",
+          "curly",
+          "halfShaved",
+          "longStraight",
+          "longWavy",
+          "mohawk",
+          "partedLong",
+          "ponytail",
+          "short",
+          "shoulderLength",
+          "sideSwept",
+          "spiky",
+          "twinTails"
+        ]
+      }
+    },
+    {
+      "id": "greyscale",
+      "name": "Greyscale",
+      "summary": "Everything in grays.",
+      "description": "Left out, because no option reaches their colors: all cheeks, some glasses, some mouths and some tops.",
+      "options": {
+        "backgroundColor": ["b8b8b8", "d7d7d7", "e1e1e1"],
+        "hairColor": ["262626", "4b4b4b", "757575", "969696", "e0e0e0"],
+        "hatColor": ["6e6e6e", "989898", "a2a2a2", "f2f2f2"],
+        "jacketColor": ["393939", "565656", "747474", "989898", "f9f9f9"],
+        "pantsColor": ["414141", "4f4f4f", "565656", "878787"],
+        "shirtColor": ["4f4f4f", "7d7d7d", "8d8d8d", "9d9d9d", "c0c0c0"],
+        "shoesColor": ["393939", "666666", "7d7d7d", "a8a8a8", "f3f3f3"],
+        "skinColor": ["4a4a4a", "686868", "9e9e9e", "b4b4b4", "d8d8d8"],
+        "cheeksProbability": 0,
+        "glassesVariant": ["cat", "round", "shades", "square"],
+        "mouthVariant": [
+          "bigSmile",
+          "flat",
+          "frown",
+          "grin",
+          "ooh",
+          "smile",
+          "smirk",
+          "wideSmile"
+        ],
+        "topVariant": [
+          "afro",
+          "beanie",
+          "bob",
+          "bowl",
+          "braids",
+          "buns",
+          "cap",
+          "curly",
+          "halfShaved",
+          "longStraight",
+          "longWavy",
+          "mohawk",
+          "partedLong",
+          "ponytail",
+          "short",
+          "shoulderLength",
+          "sideSwept",
+          "spiky",
+          "twinTails"
+        ]
+      }
+    },
+    {
+      "id": "close-up",
+      "name": "Close Up",
+      "summary": "Zoomed in on the face.",
+      "description": "A larger scale, so the face fills more of the tile.",
+      "options": {
+        "scale": 1.25
+      }
+    }
+  ]
+}

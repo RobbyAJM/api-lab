@@ -1,0 +1,94 @@
+{
+  "presets": [
+    {
+      "id": "happy",
+      "name": "Happy",
+      "summary": "Friendly faces, nobody sad or angry.",
+      "description": "The tag `mood:positive` filters the mouths. Drawn in red and pink.",
+      "options": {
+        "tags": ["mood:positive"],
+        "eyesVariant": ["happy", "dots", "wink", "winkRight"],
+        "inkColor": ["c2410c", "be185d"]
+      }
+    },
+    {
+      "id": "sleepy",
+      "name": "Sleepy",
+      "summary": "Closed eyes in a soft gray.",
+      "description": "Two pairs of closed eyes, with calm mouths, in gray.",
+      "options": {
+        "eyesVariant": ["closed", "sleepy"],
+        "mouthVariant": ["line", "soft", "pleased"],
+        "inkColor": ["8a8f99"]
+      }
+    },
+    {
+      "id": "colored-ink",
+      "name": "Colored Ink",
+      "summary": "Lines in green, blue and violet.",
+      "description": "The shipped inks are near black. The ground stays pale.",
+      "options": {
+        "inkColor": ["15803d", "1d4ed8", "7c3aed"]
+      }
+    },
+    {
+      "id": "sunrise",
+      "name": "Sunrise",
+      "summary": "A warm gradient under the brush.",
+      "description": "Shows the gradient background options: two colors, a linear fill and a fixed angle.",
+      "options": {
+        "backgroundColor": ["ffd9b0", "ffa8bf"],
+        "backgroundColorFill": "linear",
+        "backgroundColorAngle": 135
+      }
+    },
+    {
+      "id": "pastel-wall",
+      "name": "Pastel Wall",
+      "summary": "Five soft grounds.",
+      "description": "The lightest way to make a set of avatars feel like it belongs together.",
+      "options": {
+        "backgroundColor": ["ffe3ea", "e3edff", "e2f5e9", "fdf1d4", "efe6ff"]
+      }
+    },
+    {
+      "id": "inverted",
+      "name": "Dark",
+      "summary": "Near black ground for dark interfaces.",
+      "description": "Light lines on a dark ground, so the drawing turns around.",
+      "options": {
+        "backgroundColor": ["111113"],
+        "inkColor": ["f2f2f4"]
+      }
+    },
+    {
+      "id": "sepia",
+      "name": "Sepia",
+      "summary": "Everything in warm browns.",
+      "description": "Every color in warm browns.",
+      "options": {
+        "backgroundColor": ["e9d8bd", "dcc59f", "f2e6d0"],
+        "inkColor": ["4a3422"]
+      }
+    },
+    {
+      "id": "greyscale",
+      "name": "Greyscale",
+      "summary": "Everything in grays.",
+      "description": "Useful for a print stylesheet, a disabled state, or anywhere color would carry meaning it should not.",
+      "options": {
+        "backgroundColor": ["e6e6e8", "d2d2d5", "f2f2f3"],
+        "inkColor": ["26262a"]
+      }
+    },
+    {
+      "id": "close-up",
+      "name": "Close Up",
+      "summary": "Zoomed in on the face.",
+      "description": "A larger scale, so more of the tile is filled.",
+      "options": {
+        "scale": 1.3
+      }
+    }
+  ]
+}
