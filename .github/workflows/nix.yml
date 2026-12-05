@@ -1,0 +1,54 @@
+name: Nix
+
+on:
+  pull_request:
+    paths:
+      - 'flake.nix'
+      - 'flake.lock'
+      - 'nix/**'
+      - 'Cargo.lock'
+      - 'pnpm-lock.yaml'
+      - '.github/workflows/nix.yml'
+  push:
+    branches:
+      - main
+    paths:
+      - 'flake.nix'
+      - 'flake.lock'
+      - 'nix/**'
+      - 'Cargo.lock'
+      - 'pnpm-lock.yaml'
+      - '.github/workflows/nix.yml'
+
+concurrency:
+  group: api-lab-nix-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build flake package
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Setup Nix
+        uses: cachix/install-nix-action@v31
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+
+      - name: Check flake
+        run: nix flake check --keep-going
+
+      - name: Build desktop package
+        run: nix build .#api-lab --print-build-logs
+
+      - name: Verify installed files
+        run: |
+          test -x ./result/bin/api-lab-desktop
+          test -f "./result/share/applications/API Lab.desktop"
+          grep -q "$PWD/result/bin/api-lab-desktop" "./result/share/applications/API Lab.desktop"
