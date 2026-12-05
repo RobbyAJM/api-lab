@@ -1,14 +1,32 @@
 import type { VariableResponse } from '@api-lab/api-types';
 import type { VariableSource } from './variableHighlight';
+import { effectiveValue, hasLocalValue } from './variableResolution.ts';
 
 export interface ResolvedVariableDetail {
   key: string;
   exists: boolean;
   value: string;
   isSensitive: boolean;
+  /** True when `value` comes from the user's local value. */
+  isLocal?: boolean;
+  /** The shared value, only filled in when a local value overrides it. */
+  sharedValue?: string;
+  /** Raw local value (null = unset); filled in for VariableResponse sources. */
+  localValue?: string | null;
   id?: string;
   environmentId?: string;
   environmentName?: string;
+}
+
+function applyVariableObject(result: ResolvedVariableDetail, v: any) {
+  result.value = effectiveValue({ key: v.key ?? result.key, value: v.value ?? '', local_value: v.local_value });
+  result.isSensitive = Boolean(v.is_sensitive);
+  result.id = v.id;
+  result.localValue = v.local_value ?? null;
+  if (hasLocalValue(v)) {
+    result.isLocal = true;
+    result.sharedValue = v.value ?? '';
+  }
 }
 
 /**
@@ -36,9 +54,7 @@ export function resolveVariableMeta(
     const found = variables.find((v) => v.key === key);
     if (found) {
       result.exists = true;
-      result.value = found.value ?? '';
-      result.isSensitive = Boolean(found.is_sensitive);
-      result.id = found.id;
+      applyVariableObject(result, found);
       result.environmentId = found.environment_id || activeEnv?.id;
     }
     return result;
@@ -50,9 +66,7 @@ export function resolveVariableMeta(
       result.exists = true;
       const v = variables.get(key);
       if (typeof v === 'object' && v !== null && 'value' in v) {
-        result.value = (v as any).value ?? '';
-        result.isSensitive = Boolean((v as any).is_sensitive);
-        result.id = (v as any).id;
+        applyVariableObject(result, v);
       } else {
         result.value = String(v ?? '');
       }
@@ -73,9 +87,7 @@ export function resolveVariableMeta(
     result.exists = true;
     const v = (variables as Record<string, any>)[key];
     if (typeof v === 'object' && v !== null && 'value' in v) {
-      result.value = v.value ?? '';
-      result.isSensitive = Boolean(v.is_sensitive);
-      result.id = v.id;
+      applyVariableObject(result, v);
       if (v.environment_id) result.environmentId = v.environment_id;
     } else {
       result.value = String(v ?? '');

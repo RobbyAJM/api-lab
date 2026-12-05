@@ -63,6 +63,7 @@ import { isUntitledEndpoint } from '../../utils/untitledRequest';
 import { looksLikeCurlCommand, parseCurlCommand, type CurlParseResult } from '../../utils/curlImport';
 import { SaveRequestModal } from './SaveRequestModal';
 import { CurlImportConfirmModal } from './CurlImportConfirmModal';
+import { effectiveValue } from '../../utils/variableResolution';
 
 export interface MultipartField {
   name: string;
@@ -209,7 +210,7 @@ export const HttpRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
   const activeVariables = React.useMemo(() => {
     const map: Record<string, string> = {};
     for (const v of envVars) {
-      map[v.key] = v.value;
+      map[v.key] = effectiveValue(v);
     }
     Object.assign(map, hookVariableOverrides);
     return map;
@@ -509,13 +510,13 @@ export const HttpRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
       const cachedVars = queryClient.getQueryData<VariableResponse[]>(['variables', activeEnvironmentId]);
       if (cachedVars) {
         for (const v of cachedVars) {
-          vars[v.key] = v.value;
+          vars[v.key] = effectiveValue(v);
         }
       } else {
         try {
           const fetched = await apiRequest<VariableResponse[]>(`/environments/${activeEnvironmentId}/variables`);
           for (const v of fetched) {
-            vars[v.key] = v.value;
+            vars[v.key] = effectiveValue(v);
           }
         } catch {
           // ignore
@@ -1007,7 +1008,7 @@ export const HttpRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
         {
           get: (path) => apiRequest(path),
           post: (path, body) => apiRequest(path, { method: 'POST', body: JSON.stringify(body) }),
-          patch: (path, body) => apiRequest(path, { method: 'PATCH', body: JSON.stringify(body) }),
+          put: (path, body) => apiRequest(path, { method: 'PUT', body: JSON.stringify(body) }),
         }
       );
       if (syncRes.syncedCount > 0) {

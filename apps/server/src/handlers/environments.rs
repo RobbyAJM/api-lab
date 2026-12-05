@@ -1,9 +1,9 @@
 use axum::extract::{Path, State};
 use axum::Json;
-use rust_core::crypto::{decrypt_aes_gcm, encrypt_aes_gcm};
+use rust_core::crypto::{decode_stored_value, encode_stored_value, recode_stored_value};
 use rust_core::dto::{
-    CreateEnvironmentDto, CreateVariableDto, UpdateEnvironmentDto, UpdateVariableDto,
-    VariableResponse, WsSyncEvent,
+    CreateEnvironmentDto, CreateVariableDto, SetLocalValueDto, UpdateEnvironmentDto,
+    UpdateVariableDto, VariableResponse, WsSyncEvent,
 };
 use rust_core::models::Environment;
 use serde_json::json;
@@ -153,6 +153,84 @@ pub async fn delete_environment(
 
 // === Variables ===
 
+const DECRYPTION_FAILED: &str = "[DECRYPTION FAILED]";
+
+/// Decodes a stored value for display; a broken ciphertext must not fail the whole list.
+fn decode_for_display(stored: &str, sensitive: bool, key: &str) -> String {
+    decode_stored_value(stored, sensitive, key).unwrap_or_else(|_| DECRYPTION_FAILED.into())
+}
+
+struct VariableRow {
+    key: String,
+    value_encrypted: String,
+    is_sensitive: bool,
+    workspace_id: Uuid,
+}
+
+async fn load_variable(pool: &sqlx::PgPool, id: Uuid) -> Result<VariableRow, ApiError> {
+    sqlx::query_as!(
+        VariableRow,
+        r#"
+        SELECT ev.key, ev.value_encrypted, ev.is_sensitive, e.workspace_id
+        FROM environment_variables ev
+        JOIN environments e ON ev.environment_id = e.id
+        WHERE ev.id = $1
+        "#,
+        id
+    )
+    .fetch_optional(pool)
+    .await
+    .map_err(ApiError::Database)?
+    .ok_or_else(|| ApiError::NotFound("variable not found".into()))
+}
+
+/// Builds the response for one variable as seen by `user_id` (shared value + their local value).
+async fn variable_response_for_user(
+    state: &SharedState,
+    id: Uuid,
+    user_id: Uuid,
+) -> Result<VariableResponse, ApiError> {
+    let r = sqlx::query!(
+        r#"
+        SELECT ev.id, ev.environment_id, ev.key, ev.value_encrypted, ev.is_sensitive,
+               ev.created_at, ev.updated_at,
+               lv.value_encrypted AS "local_value_encrypted?"
+        FROM environment_variables ev
+        LEFT JOIN environment_variable_local_values lv
+               ON lv.variable_id = ev.id AND lv.user_id = $2
+        WHERE ev.id = $1
+        "#,
+        id,
+        user_id
+    )
+    .fetch_optional(&state.pool)
+    .await
+    .map_err(ApiError::Database)?
+    .ok_or_else(|| ApiError::NotFound("variable not found".into()))?;
+
+    Ok(VariableResponse {
+        id: r.id,
+        environment_id: r.environment_id,
+        key: r.key,
+        value: decode_for_display(&r.value_encrypted, r.is_sensitive, &state.encryption_key),
+        is_sensitive: r.is_sensitive,
+        local_value: r
+            .local_value_encrypted
+            .map(|lv| decode_for_display(&lv, r.is_sensitive, &state.encryption_key)),
+        created_at: r.created_at,
+        updated_at: r.updated_at,
+    })
+}
+
+fn broadcast_variable(state: &SharedState, workspace_id: Uuid, action: &str, id: Uuid) {
+    let _ = state.tx_ws.send(WsSyncEvent {
+        workspace_id,
+        entity: "variable".into(),
+        action: action.into(),
+        entity_id: id,
+    });
+}
+
 pub async fn list_variables(
     auth: AuthUser,
     Path(environment_id): Path<Uuid>,
@@ -161,38 +239,41 @@ pub async fn list_variables(
     let ws_id = get_workspace_id_for_environment(&state.pool, environment_id).await?;
     let _ = get_workspace_role(&state.pool, ws_id, auth.user.id).await?;
 
+    // Only the caller's own local value is ever joined.
     let rows = sqlx::query!(
         r#"
-        SELECT id, environment_id, key, value_encrypted, is_sensitive, created_at, updated_at
-        FROM environment_variables
-        WHERE environment_id = $1
-        ORDER BY key ASC
+        SELECT ev.id, ev.environment_id, ev.key, ev.value_encrypted, ev.is_sensitive,
+               ev.created_at, ev.updated_at,
+               lv.value_encrypted AS "local_value_encrypted?"
+        FROM environment_variables ev
+        LEFT JOIN environment_variable_local_values lv
+               ON lv.variable_id = ev.id AND lv.user_id = $2
+        WHERE ev.environment_id = $1
+        ORDER BY ev.key ASC
         "#,
-        environment_id
+        environment_id,
+        auth.user.id
     )
     .fetch_all(&state.pool)
     .await
     .map_err(ApiError::Database)?;
 
-    let mut result = Vec::with_capacity(rows.len());
-    for r in rows {
-        let value = if r.is_sensitive {
-            decrypt_aes_gcm(&r.value_encrypted, &state.encryption_key)
-                .unwrap_or_else(|_| "[DECRYPTION FAILED]".into())
-        } else {
-            r.value_encrypted
-        };
-
-        result.push(VariableResponse {
+    let key = &state.encryption_key;
+    let result = rows
+        .into_iter()
+        .map(|r| VariableResponse {
             id: r.id,
             environment_id: r.environment_id,
             key: r.key,
-            value,
+            value: decode_for_display(&r.value_encrypted, r.is_sensitive, key),
             is_sensitive: r.is_sensitive,
+            local_value: r
+                .local_value_encrypted
+                .map(|lv| decode_for_display(&lv, r.is_sensitive, key)),
             created_at: r.created_at,
             updated_at: r.updated_at,
-        });
-    }
+        })
+        .collect();
 
     Ok(Json(result))
 }
@@ -211,18 +292,19 @@ pub async fn create_variable(
         return Err(ApiError::BadRequest("variable key cannot be empty".into()));
     }
 
-    let stored_val = if dto.is_sensitive {
-        encrypt_aes_gcm(&dto.value, &state.encryption_key)?
-    } else {
-        dto.value.clone()
-    };
+    let stored_val = encode_stored_value(&dto.value, dto.is_sensitive, &state.encryption_key)?;
+    let stored_local = dto
+        .local_value
+        .as_deref()
+        .map(|lv| encode_stored_value(lv, dto.is_sensitive, &state.encryption_key))
+        .transpose()?;
 
     let var_id = Uuid::new_v4();
-    let row = sqlx::query!(
+    let mut tx = state.pool.begin().await.map_err(ApiError::Database)?;
+    sqlx::query!(
         r#"
         INSERT INTO environment_variables (id, environment_id, key, value_encrypted, is_sensitive)
         VALUES ($1, $2, $3, $4, $5)
-        RETURNING id, environment_id, key, value_encrypted, is_sensitive, created_at, updated_at
         "#,
         var_id,
         environment_id,
@@ -230,26 +312,29 @@ pub async fn create_variable(
         stored_val,
         dto.is_sensitive
     )
-    .fetch_one(&state.pool)
+    .execute(&mut *tx)
     .await
     .map_err(ApiError::Database)?;
 
-    let _ = state.tx_ws.send(WsSyncEvent {
-        workspace_id: ws_id,
-        entity: "variable".into(),
-        action: "create".into(),
-        entity_id: var_id,
-    });
+    if let Some(stored_local) = stored_local {
+        sqlx::query!(
+            r#"
+            INSERT INTO environment_variable_local_values (variable_id, user_id, value_encrypted)
+            VALUES ($1, $2, $3)
+            "#,
+            var_id,
+            auth.user.id,
+            stored_local
+        )
+        .execute(&mut *tx)
+        .await
+        .map_err(ApiError::Database)?;
+    }
+    tx.commit().await.map_err(ApiError::Database)?;
 
-    Ok(Json(VariableResponse {
-        id: row.id,
-        environment_id: row.environment_id,
-        key: row.key,
-        value: dto.value,
-        is_sensitive: row.is_sensitive,
-        created_at: row.created_at,
-        updated_at: row.updated_at,
-    }))
+    broadcast_variable(&state, ws_id, "create", var_id);
+
+    Ok(Json(variable_response_for_user(&state, var_id, auth.user.id).await?))
 }
 
 pub async fn update_variable(
@@ -258,20 +343,7 @@ pub async fn update_variable(
     State(state): State<SharedState>,
     Json(dto): Json<UpdateVariableDto>,
 ) -> Result<Json<VariableResponse>, ApiError> {
-    let var = sqlx::query!(
-        r#"
-        SELECT ev.id, ev.environment_id, ev.key, ev.value_encrypted, ev.is_sensitive, e.workspace_id
-        FROM environment_variables ev
-        JOIN environments e ON ev.environment_id = e.id
-        WHERE ev.id = $1
-        "#,
-        id
-    )
-    .fetch_optional(&state.pool)
-    .await
-    .map_err(ApiError::Database)?
-    .ok_or_else(|| ApiError::NotFound("variable not found".into()))?;
-
+    let var = load_variable(&state.pool, id).await?;
     let _ = get_workspace_role(&state.pool, var.workspace_id, auth.user.id).await?;
 
     let is_sensitive = dto.is_sensitive.unwrap_or(var.is_sensitive);
@@ -280,52 +352,70 @@ pub async fn update_variable(
         return Err(ApiError::BadRequest("variable key cannot be empty".into()));
     }
 
-    let plain_val = if let Some(v) = dto.value {
-        v
-    } else if var.is_sensitive {
-        decrypt_aes_gcm(&var.value_encrypted, &state.encryption_key)?
-    } else {
-        var.value_encrypted.clone()
+    let plain_val = match dto.value {
+        Some(v) => v,
+        None => decode_stored_value(&var.value_encrypted, var.is_sensitive, &state.encryption_key)?,
     };
+    let stored_val = encode_stored_value(&plain_val, is_sensitive, &state.encryption_key)?;
 
-    let stored_val = if is_sensitive {
-        encrypt_aes_gcm(&plain_val, &state.encryption_key)?
-    } else {
-        plain_val.clone()
-    };
-
-    let updated = sqlx::query!(
+    let mut tx = state.pool.begin().await.map_err(ApiError::Database)?;
+    sqlx::query!(
         r#"
         UPDATE environment_variables
         SET key = $1, value_encrypted = $2, is_sensitive = $3, updated_at = NOW()
         WHERE id = $4
-        RETURNING id, environment_id, key, is_sensitive, created_at, updated_at
         "#,
         key,
         stored_val,
         is_sensitive,
         id
     )
-    .fetch_one(&state.pool)
+    .execute(&mut *tx)
     .await
     .map_err(ApiError::Database)?;
 
-    let _ = state.tx_ws.send(WsSyncEvent {
-        workspace_id: var.workspace_id,
-        entity: "variable".into(),
-        action: "update".into(),
-        entity_id: id,
-    });
+    // The sensitivity flag covers every user's local value too: re-encode them all.
+    if is_sensitive != var.is_sensitive {
+        let locals = sqlx::query!(
+            r#"
+            SELECT user_id, value_encrypted
+            FROM environment_variable_local_values
+            WHERE variable_id = $1
+            FOR UPDATE
+            "#,
+            id
+        )
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(ApiError::Database)?;
 
-    Ok(Json(VariableResponse {
-        id: updated.id,
-        environment_id: updated.environment_id,
-        key: updated.key,
-        value: plain_val,
-        is_sensitive: updated.is_sensitive,
-        created_at: updated.created_at,
-        updated_at: updated.updated_at,
-    }))
+        for lv in locals {
+            let recoded = recode_stored_value(
+                &lv.value_encrypted,
+                var.is_sensitive,
+                is_sensitive,
+                &state.encryption_key,
+            )?;
+            sqlx::query!(
+                r#"
+                UPDATE environment_variable_local_values
+                SET value_encrypted = $1, updated_at = NOW()
+                WHERE variable_id = $2 AND user_id = $3
+                "#,
+                recoded,
+                id,
+                lv.user_id
+            )
+            .execute(&mut *tx)
+            .await
+            .map_err(ApiError::Database)?;
+        }
+    }
+    tx.commit().await.map_err(ApiError::Database)?;
+
+    broadcast_variable(&state, var.workspace_id, "update", id);
+
+    Ok(Json(variable_response_for_user(&state, id, auth.user.id).await?))
 }
 
 pub async fn delete_variable(
@@ -333,20 +423,7 @@ pub async fn delete_variable(
     Path(id): Path<Uuid>,
     State(state): State<SharedState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let var = sqlx::query!(
-        r#"
-        SELECT e.workspace_id
-        FROM environment_variables ev
-        JOIN environments e ON ev.environment_id = e.id
-        WHERE ev.id = $1
-        "#,
-        id
-    )
-    .fetch_optional(&state.pool)
-    .await
-    .map_err(ApiError::Database)?
-    .ok_or_else(|| ApiError::NotFound("variable not found".into()))?;
-
+    let var = load_variable(&state.pool, id).await?;
     let _ = get_workspace_role(&state.pool, var.workspace_id, auth.user.id).await?;
 
     sqlx::query!("DELETE FROM environment_variables WHERE id = $1", id)
@@ -354,12 +431,57 @@ pub async fn delete_variable(
         .await
         .map_err(ApiError::Database)?;
 
-    let _ = state.tx_ws.send(WsSyncEvent {
-        workspace_id: var.workspace_id,
-        entity: "variable".into(),
-        action: "delete".into(),
-        entity_id: id,
-    });
+    broadcast_variable(&state, var.workspace_id, "delete", id);
 
     Ok(Json(json!({ "message": "variable deleted" })))
+}
+
+// === Local values (private per user; never broadcast to the workspace) ===
+
+pub async fn set_local_value(
+    auth: AuthUser,
+    Path(id): Path<Uuid>,
+    State(state): State<SharedState>,
+    Json(dto): Json<SetLocalValueDto>,
+) -> Result<Json<VariableResponse>, ApiError> {
+    let var = load_variable(&state.pool, id).await?;
+    let _ = get_workspace_role(&state.pool, var.workspace_id, auth.user.id).await?;
+
+    let stored = encode_stored_value(&dto.value, var.is_sensitive, &state.encryption_key)?;
+    sqlx::query!(
+        r#"
+        INSERT INTO environment_variable_local_values (variable_id, user_id, value_encrypted)
+        VALUES ($1, $2, $3)
+        ON CONFLICT (variable_id, user_id)
+        DO UPDATE SET value_encrypted = EXCLUDED.value_encrypted, updated_at = NOW()
+        "#,
+        id,
+        auth.user.id,
+        stored
+    )
+    .execute(&state.pool)
+    .await
+    .map_err(ApiError::Database)?;
+
+    Ok(Json(variable_response_for_user(&state, id, auth.user.id).await?))
+}
+
+pub async fn clear_local_value(
+    auth: AuthUser,
+    Path(id): Path<Uuid>,
+    State(state): State<SharedState>,
+) -> Result<Json<VariableResponse>, ApiError> {
+    let var = load_variable(&state.pool, id).await?;
+    let _ = get_workspace_role(&state.pool, var.workspace_id, auth.user.id).await?;
+
+    sqlx::query!(
+        "DELETE FROM environment_variable_local_values WHERE variable_id = $1 AND user_id = $2",
+        id,
+        auth.user.id
+    )
+    .execute(&state.pool)
+    .await
+    .map_err(ApiError::Database)?;
+
+    Ok(Json(variable_response_for_user(&state, id, auth.user.id).await?))
 }

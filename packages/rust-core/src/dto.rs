@@ -443,6 +443,15 @@ pub struct CreateVariableDto {
     pub key: String,
     pub value: String,
     pub is_sensitive: bool,
+    /// Optional private value for the creating user only.
+    #[serde(default)]
+    pub local_value: Option<String>,
+}
+
+/// Body of `PUT /variables/{id}/local-value`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SetLocalValueDto {
+    pub value: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -459,6 +468,9 @@ pub struct VariableResponse {
     pub key: String,
     pub value: String,
     pub is_sensitive: bool,
+    /// The calling user's private override; `None` = falls back to `value`.
+    #[serde(default)]
+    pub local_value: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }

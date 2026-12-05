@@ -42,6 +42,7 @@ import {
 import { FormattedBodyViewer } from './FormattedBodyViewer';
 import { ConfirmDeleteModal } from '../common/ConfirmDeleteModal';
 import { Select } from '../common/Select';
+import { effectiveValue } from '../../utils/variableResolution';
 
 export const ResponseViewer: React.FC<{ endpoint: Endpoint }> = ({ endpoint }) => {
   const queryClient = useQueryClient();
@@ -582,7 +583,7 @@ export const ResponseViewer: React.FC<{ endpoint: Endpoint }> = ({ endpoint }) =
                       onClick={() => {
                         const varsMap: Record<string, string> = {};
                         for (const v of envVars) {
-                          if (v.key) varsMap[v.key] = v.value;
+                          if (v.key) varsMap[v.key] = effectiveValue(v);
                         }
                         const traceText = formatCopyTrace({
                           endpoint,

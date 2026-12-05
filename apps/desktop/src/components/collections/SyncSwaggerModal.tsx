@@ -39,6 +39,7 @@ import {
   AlertTriangle,
   ChevronRight,
 } from 'lucide-react';
+import { effectiveValue } from '../../utils/variableResolution';
 
 interface SyncSwaggerModalProps {
   collection: Collection;
@@ -99,7 +100,7 @@ export const SyncSwaggerModal: React.FC<SyncSwaggerModalProps> = ({
   const effectiveVariables = useMemo(() => {
     const map: Record<string, string> = {};
     for (const v of envVars) {
-      map[v.key] = v.value;
+      map[v.key] = effectiveValue(v);
     }
     if (activeVariables) {
       Object.assign(map, activeVariables);
@@ -110,7 +111,7 @@ export const SyncSwaggerModal: React.FC<SyncSwaggerModalProps> = ({
   const previewVariables = useMemo(() => {
     const map: Record<string, string> = {};
     for (const v of envVars) {
-      map[v.key] = v.is_sensitive ? '••••••' : v.value;
+      map[v.key] = v.is_sensitive ? '••••••' : effectiveValue(v);
     }
     if (activeVariables) {
       for (const [k, val] of Object.entries(activeVariables)) {

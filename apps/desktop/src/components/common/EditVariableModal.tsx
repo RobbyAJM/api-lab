@@ -5,6 +5,8 @@ import { apiRequest } from '../../api/client';
 import type { Environment, VariableResponse } from '@api-lab/api-types';
 import { X, Lock, Eye, EyeOff, Save } from 'lucide-react';
 import { Select } from './Select';
+import { InfoTip } from './InfoTip';
+import { resolveLocalEdit } from '../../utils/environmentManager';
 
 export const EditVariableModal: React.FC = () => {
   const queryClient = useQueryClient();
@@ -17,8 +19,10 @@ export const EditVariableModal: React.FC = () => {
 
   const [key, setKey] = useState('');
   const [value, setValue] = useState('');
+  const [localValue, setLocalValue] = useState('');
   const [isSensitive, setIsSensitive] = useState(false);
   const [showPlainValue, setShowPlainValue] = useState(false);
+  const [showLocalValue, setShowLocalValue] = useState(false);
   const [targetEnvId, setTargetEnvId] = useState<string>('');
   const [error, setError] = useState<string | null>(null);
 
@@ -36,8 +40,10 @@ export const EditVariableModal: React.FC = () => {
     if (editVariableModal?.isOpen) {
       setKey(editVariableModal.key || '');
       setValue(editVariableModal.value || '');
+      setLocalValue(editVariableModal.localValue ?? '');
       setIsSensitive(Boolean(editVariableModal.isSensitive));
       setShowPlainValue(false);
+      setShowLocalValue(false);
       setError(null);
 
       // Default environment: provided, or active, or first in workspace
@@ -58,18 +64,28 @@ export const EditVariableModal: React.FC = () => {
       }
 
       if (editVariableModal?.variableId) {
-        // Update existing variable
-        return await apiRequest<VariableResponse>(
-          `/variables/${editVariableModal.variableId}`,
-          {
-            method: 'PATCH',
-            body: JSON.stringify({
-              key: trimmedKey,
-              value,
-              is_sensitive: isSensitive,
-            }),
-          }
-        );
+        const id = editVariableModal.variableId;
+        // Update existing variable (shared fields), then the caller's local value.
+        let result = await apiRequest<VariableResponse>(`/variables/${id}`, {
+          method: 'PATCH',
+          body: JSON.stringify({
+            key: trimmedKey,
+            value,
+            is_sensitive: isSensitive,
+          }),
+        });
+        const local = resolveLocalEdit(editVariableModal.localValue, localValue);
+        if (local.action === 'set') {
+          result = await apiRequest<VariableResponse>(`/variables/${id}/local-value`, {
+            method: 'PUT',
+            body: JSON.stringify({ value: local.value }),
+          });
+        } else if (local.action === 'clear') {
+          result = await apiRequest<VariableResponse>(`/variables/${id}/local-value`, {
+            method: 'DELETE',
+          });
+        }
+        return result;
       } else {
         // Create new variable in target environment
         if (!targetEnvId) {
@@ -83,6 +99,7 @@ export const EditVariableModal: React.FC = () => {
               key: trimmedKey,
               value,
               is_sensitive: isSensitive,
+              ...(localValue !== '' ? { local_value: localValue } : {}),
             }),
           }
         );
@@ -190,7 +207,7 @@ export const EditVariableModal: React.FC = () => {
           <div>
             <div className="flex items-center justify-between mb-1">
               <label className="text-zinc-400 font-medium text-[11px]">
-                Value
+                Shared value
               </label>
               {isSensitive && (
                 <button
@@ -207,7 +224,40 @@ export const EditVariableModal: React.FC = () => {
               type={isSensitive && !showPlainValue ? 'password' : 'text'}
               value={value}
               onChange={(e) => setValue(e.target.value)}
-              placeholder="Enter variable value..."
+              placeholder="Visible to everyone in the workspace"
+              className="w-full bg-zinc-900 border border-zinc-800 rounded px-2.5 py-1.5 font-mono text-zinc-200 text-xs focus:border-primary focus:outline-none"
+            />
+          </div>
+
+          {/* Local Value (private to the signed-in user) */}
+          <div>
+            <div className="flex items-center justify-between mb-1">
+              <span className="flex items-center gap-1 text-zinc-400 font-medium text-[11px]">
+                Local value
+                <InfoTip label="About local values">
+                  <span className="block font-semibold text-zinc-100 mb-1">Local value</span>
+                  Your private value for this variable, saved to your account and never shared
+                  with teammates. When set, your requests use it instead of the shared value; leave
+                  it empty to use the shared value.
+                </InfoTip>
+              </span>
+              {isSensitive && (
+                <button
+                  type="button"
+                  onClick={() => setShowLocalValue(!showLocalValue)}
+                  className="flex items-center gap-1 text-[10px] text-zinc-400 hover:text-zinc-200 transition"
+                >
+                  {showLocalValue ? <EyeOff size={11} /> : <Eye size={11} />}
+                  <span>{showLocalValue ? 'Hide' : 'Show'}</span>
+                </button>
+              )}
+            </div>
+            <input
+              type={isSensitive && !showLocalValue ? 'password' : 'text'}
+              value={localValue}
+              onChange={(e) => setLocalValue(e.target.value)}
+              placeholder="Empty = use the shared value"
+              aria-label="Local value"
               className="w-full bg-zinc-900 border border-zinc-800 rounded px-2.5 py-1.5 font-mono text-zinc-200 text-xs focus:border-primary focus:outline-none"
             />
           </div>

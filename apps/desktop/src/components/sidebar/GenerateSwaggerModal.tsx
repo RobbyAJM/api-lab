@@ -13,6 +13,7 @@ import {
 import { VariableInput } from '../common/VariableInput';
 import { X, RefreshCw, FolderPlus, Globe, CheckCircle2, AlertTriangle } from 'lucide-react';
 import type { VariableResponse } from '@api-lab/api-types';
+import { effectiveValue } from '../../utils/variableResolution';
 
 interface GenerateSwaggerModalProps {
   collectionId: string;
@@ -79,8 +80,8 @@ export const GenerateSwaggerModal: React.FC<GenerateSwaggerModalProps> = ({
           `/environments/${activeEnvironmentId}/variables`
         ).catch(() => [] as VariableResponse[]));
       for (const v of source) {
-        vars[v.key] = v.value;
-        preview[v.key] = v.is_sensitive ? '••••••' : v.value;
+        vars[v.key] = effectiveValue(v);
+        preview[v.key] = v.is_sensitive ? '••••••' : effectiveValue(v);
       }
     }
     return { vars, preview };

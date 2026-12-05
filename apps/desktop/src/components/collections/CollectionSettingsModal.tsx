@@ -11,6 +11,7 @@ import type {
 import { VariableInput } from '../common/VariableInput';
 import { Select } from '../common/Select';
 import { X, Shield, Settings, Sliders, Plus, Trash2, Save, Check } from 'lucide-react';
+import { effectiveValue } from '../../utils/variableResolution';
 
 interface CollectionSettingsModalProps {
   collection?: Collection;
@@ -77,7 +78,7 @@ export const CollectionSettingsModal: React.FC<CollectionSettingsModalProps> = (
   const effectiveVariables = React.useMemo(() => {
     const map: Record<string, string> = { ...(activeVariables || {}) };
     for (const v of envVars) {
-      map[v.key] = v.value;
+      map[v.key] = effectiveValue(v);
     }
     return map;
   }, [envVars, activeVariables]);

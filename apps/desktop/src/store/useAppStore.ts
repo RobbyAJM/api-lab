@@ -223,6 +223,8 @@ interface AppState {
     isOpen: boolean;
     key: string;
     value?: string;
+    /** The signed-in user's local value; null/undefined = unset. */
+    localValue?: string | null;
     isSensitive?: boolean;
     variableId?: string;
     environmentId?: string;
@@ -275,6 +277,7 @@ interface AppState {
   openEditVariableModal: (params: {
     key: string;
     value?: string;
+    localValue?: string | null;
     isSensitive?: boolean;
     variableId?: string;
     environmentId?: string;

@@ -35,6 +35,7 @@ import {
   AlertTriangle,
   ChevronRight,
 } from 'lucide-react';
+import { effectiveValue } from '../../utils/variableResolution';
 
 interface SyncReflectionModalProps {
   collection: Collection;
@@ -91,7 +92,7 @@ export const SyncReflectionModal: React.FC<SyncReflectionModalProps> = ({
   const effectiveVariables = useMemo(() => {
     const map: Record<string, string> = {};
     for (const v of envVars) {
-      map[v.key] = v.value;
+      map[v.key] = effectiveValue(v);
     }
     if (activeVariables) {
       Object.assign(map, activeVariables);

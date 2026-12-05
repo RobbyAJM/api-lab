@@ -25,6 +25,7 @@ import { resolveInheritedAuth } from '../../utils/folderSettings';
 import { authFormFromSettings, withFolderAuth, type AuthFormState } from '../../utils/folderAuth';
 import { FolderAuthPanel, FolderSettingsTabs } from './FolderAuthPanel';
 import { X, Settings, Save, Info } from 'lucide-react';
+import { effectiveValue } from '../../utils/variableResolution';
 
 export const SwaggerFolderSettingsModal: React.FC = () => {
   const queryClient = useQueryClient();
@@ -74,7 +75,7 @@ export const SwaggerFolderSettingsModal: React.FC = () => {
   const previewVariables = useMemo(() => {
     const map: Record<string, string> = {};
     for (const v of envVars) {
-      map[v.key] = v.is_sensitive ? '••••••' : v.value;
+      map[v.key] = v.is_sensitive ? '••••••' : effectiveValue(v);
     }
     return map;
   }, [envVars]);

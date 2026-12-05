@@ -1,4 +1,5 @@
 import type { Environment, VariableResponse } from '@api-lab/api-types';
+import { hasLocalValue } from './variableResolution.ts';
 
 export interface EnvironmentApi {
   post: <T = any>(path: string, body: any) => Promise<T>;
@@ -31,7 +32,7 @@ export function validateEnvironmentName(name: string): { valid: boolean; error?:
 }
 
 /**
- * Filters environment variables by search keyword across key and value.
+ * Filters environment variables by search keyword across key, shared value and local value.
  */
 export function filterVariables(variables: VariableResponse[], query: string): VariableResponse[] {
   const q = (query || '').trim().toLowerCase();
@@ -40,7 +41,7 @@ export function filterVariables(variables: VariableResponse[], query: string): V
   }
   const tokens = q.split(/\s+/).filter(Boolean);
   return variables.filter((v) => {
-    const haystack = `${v.key} ${v.value}`.toLowerCase();
+    const haystack = `${v.key} ${v.value} ${v.local_value ?? ''}`.toLowerCase();
     return tokens.every((token) => haystack.includes(token));
   });
 }
@@ -56,7 +57,12 @@ export interface DuplicateResult {
  */
 export async function duplicateEnvironment(
   sourceEnv: { id: string; name: string },
-  sourceVariables: Array<{ key: string; value: string; is_sensitive: boolean }>,
+  sourceVariables: Array<{
+    key: string;
+    value: string;
+    is_sensitive: boolean;
+    local_value?: string | null;
+  }>,
   workspaceId: string,
   api: EnvironmentApi
 ): Promise<DuplicateResult> {
@@ -73,10 +79,12 @@ export async function duplicateEnvironment(
   if (Array.isArray(sourceVariables) && sourceVariables.length > 0) {
     await Promise.all(
       sourceVariables.map(async (v) => {
+        // Only the caller's own local value is known (and copied); teammates' never are.
         await api.post(`/environments/${newEnvironment.id}/variables`, {
           key: v.key,
           value: v.value,
           is_sensitive: v.is_sensitive,
+          ...(hasLocalValue(v) ? { local_value: v.local_value } : {}),
         });
         copiedCount++;
       })
@@ -178,4 +186,80 @@ export function diffBulkVariables(
   }
   const remove = [...plainByKey.values()].filter((v) => !keep.has(v.id)).map((v) => v.id);
   return { create, update, remove, conflicts };
+}
+
+/**
+ * Bulk edit (Local scope): serialises the signed-in user's local values of
+ * non-sensitive variables as `KEY=value` lines. Variables without a local value
+ * are left out; sensitive ones are never shown in clear text.
+ */
+export function serializeLocalValuesToBulkText(variables: VariableResponse[]): string {
+  return variables
+    .filter((v) => !v.is_sensitive && hasLocalValue(v))
+    .map((v) => `${v.key}=${v.local_value}`)
+    .join('\n');
+}
+
+export interface BulkLocalDiff {
+  /** Set or change the local value of an existing variable. */
+  set: Array<{ id: string; key: string; value: string }>;
+  /** Clear the local value (the variable itself stays). */
+  clear: string[];
+  /** Unknown keys: create the variable with an empty shared value plus this local value. */
+  createWithLocal: Array<{ key: string; value: string }>;
+  /** Keys of sensitive variables, which bulk edit never touches. */
+  conflicts: string[];
+}
+
+/**
+ * Works out the API calls needed to make the user's local values match the
+ * bulk text. Removing a line clears that local value; it never deletes the variable.
+ */
+export function diffBulkLocalValues(
+  existing: VariableResponse[],
+  entries: Array<{ key: string; value: string }>
+): BulkLocalDiff {
+  const byKey = new Map(existing.map((v) => [v.key, v]));
+  const set: BulkLocalDiff['set'] = [];
+  const createWithLocal: BulkLocalDiff['createWithLocal'] = [];
+  const conflicts: string[] = [];
+  const keep = new Set<string>();
+
+  for (const entry of entries) {
+    const current = byKey.get(entry.key);
+    if (!current) {
+      createWithLocal.push(entry);
+      continue;
+    }
+    if (current.is_sensitive) {
+      conflicts.push(entry.key);
+      continue;
+    }
+    keep.add(current.id);
+    if (!hasLocalValue(current) || current.local_value !== entry.value) {
+      set.push({ id: current.id, key: entry.key, value: entry.value });
+    }
+  }
+  const clear = existing
+    .filter((v) => !v.is_sensitive && hasLocalValue(v) && !keep.has(v.id))
+    .map((v) => v.id);
+  return { set, clear, createWithLocal, conflicts };
+}
+
+export type LocalEditAction =
+  | { action: 'none' }
+  | { action: 'set'; value: string }
+  | { action: 'clear' };
+
+/**
+ * Decides what saving a local-value input means. An empty input means "use the
+ * shared value" (clear), except when the stored local value already is the
+ * empty string (set by a script), which is left as it is.
+ */
+export function resolveLocalEdit(original: string | null | undefined, input: string): LocalEditAction {
+  const has = original !== null && original !== undefined;
+  if (input === '') {
+    return has && original !== '' ? { action: 'clear' } : { action: 'none' };
+  }
+  return input === original ? { action: 'none' } : { action: 'set', value: input };
 }

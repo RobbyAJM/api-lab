@@ -89,9 +89,78 @@ pub fn decrypt_aes_gcm(encrypted_hex: &str, key_hex: &str) -> Result<String, Cor
         .map_err(|e| CoreError::Crypto(format!("decrypted payload not valid UTF-8: {e}")))
 }
 
+/// Turns a plain variable value into its stored form: AES-GCM ciphertext when
+/// `sensitive`, the plain text otherwise.
+#[must_use = "the stored value must be persisted"]
+pub fn encode_stored_value(plain: &str, sensitive: bool, key_hex: &str) -> Result<String, CoreError> {
+    if sensitive {
+        encrypt_aes_gcm(plain, key_hex)
+    } else {
+        Ok(plain.to_owned())
+    }
+}
+
+/// Inverse of [`encode_stored_value`].
+pub fn decode_stored_value(stored: &str, sensitive: bool, key_hex: &str) -> Result<String, CoreError> {
+    if sensitive {
+        decrypt_aes_gcm(stored, key_hex)
+    } else {
+        Ok(stored.to_owned())
+    }
+}
+
+/// Re-encodes a stored value when a variable's sensitivity flag changes.
+/// Returns the input unchanged when `from == to`.
+#[must_use = "the re-encoded value must be persisted"]
+pub fn recode_stored_value(
+    stored: &str,
+    from_sensitive: bool,
+    to_sensitive: bool,
+    key_hex: &str,
+) -> Result<String, CoreError> {
+    if from_sensitive == to_sensitive {
+        return Ok(stored.to_owned());
+    }
+    let plain = decode_stored_value(stored, from_sensitive, key_hex)?;
+    encode_stored_value(&plain, to_sensitive, key_hex)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const KEY: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    #[test]
+    fn test_stored_value_plain_roundtrip() {
+        let stored = encode_stored_value("hello", false, KEY).unwrap();
+        assert_eq!(stored, "hello");
+        assert_eq!(decode_stored_value(&stored, false, KEY).unwrap(), "hello");
+    }
+
+    #[test]
+    fn test_stored_value_sensitive_roundtrip() {
+        let stored = encode_stored_value("secret", true, KEY).unwrap();
+        assert_ne!(stored, "secret");
+        assert_eq!(decode_stored_value(&stored, true, KEY).unwrap(), "secret");
+    }
+
+    #[test]
+    fn test_recode_stored_value() {
+        assert_eq!(recode_stored_value("abc", false, false, KEY).unwrap(), "abc");
+        let enc = recode_stored_value("abc", false, true, KEY).unwrap();
+        assert_ne!(enc, "abc");
+        assert_eq!(decode_stored_value(&enc, true, KEY).unwrap(), "abc");
+        assert_eq!(recode_stored_value(&enc, true, true, KEY).unwrap(), enc);
+        assert_eq!(recode_stored_value(&enc, true, false, KEY).unwrap(), "abc");
+    }
+
+    #[test]
+    fn test_decode_with_wrong_key_errors() {
+        let enc = encode_stored_value("abc", true, KEY).unwrap();
+        let other = "f".repeat(64);
+        assert!(decode_stored_value(&enc, true, &other).is_err());
+    }
 
     #[test]
     fn test_password_hashing() {
