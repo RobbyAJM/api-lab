@@ -813,22 +813,13 @@ export const EnvironmentsView: React.FC = () => {
 
             {mode === 'bulk' ? (
               <div className="flex-1 flex flex-col min-h-0">
-                <textarea
-                  value={bulkText[bulkScope]}
-                  onChange={(e) => {
-                    const text = e.target.value;
-                    setBulkText((prev) => ({ ...prev, [bulkScope]: text }));
-                  }}
-                  spellCheck={false}
-                  aria-label={bulkScope === 'shared' ? 'Shared values' : 'My local values'}
-                  placeholder={
-                    bulkScope === 'shared'
-                      ? 'BASE_URL=https://api.example.com\nTIMEOUT_MS=5000'
-                      : 'ACCESS_TOKEN=my-own-token\nCLIENT_EMAIL=me@example.com'
-                  }
-                  className="flex-1 min-h-0 w-full resize-none bg-zinc-950 px-4 py-3 font-mono text-xs leading-5 text-zinc-100 placeholder-zinc-700 focus:outline-none"
-                />
-                <div className="flex items-start gap-3 px-3 py-2 border-t border-zinc-800/80 flex-shrink-0">
+                {/* Scope bar: sits right under the Table / Bulk edit toggle so it is seen first. */}
+                <div className="h-9 flex items-center gap-3 px-3 border-b border-zinc-800/80 flex-shrink-0">
+                  <span className="flex-1 min-w-0 truncate text-[11px] text-zinc-500 select-none">
+                    {bulkScope === 'shared'
+                      ? 'Editing shared values: visible to everyone in this workspace.'
+                      : 'Editing your local values: private to you, override the shared value.'}
+                  </span>
                   <div
                     className="flex items-center border border-zinc-800 rounded-[3px] overflow-hidden flex-shrink-0"
                     role="tablist"
@@ -852,6 +843,23 @@ export const EnvironmentsView: React.FC = () => {
                       </button>
                     ))}
                   </div>
+                </div>
+                <textarea
+                  value={bulkText[bulkScope]}
+                  onChange={(e) => {
+                    const text = e.target.value;
+                    setBulkText((prev) => ({ ...prev, [bulkScope]: text }));
+                  }}
+                  spellCheck={false}
+                  aria-label={bulkScope === 'shared' ? 'Shared values' : 'My local values'}
+                  placeholder={
+                    bulkScope === 'shared'
+                      ? 'BASE_URL=https://api.example.com\nTIMEOUT_MS=5000'
+                      : 'ACCESS_TOKEN=my-own-token\nCLIENT_EMAIL=me@example.com'
+                  }
+                  className="flex-1 min-h-0 w-full resize-none bg-zinc-950 px-4 py-3 font-mono text-xs leading-5 text-zinc-100 placeholder-zinc-700 focus:outline-none"
+                />
+                <div className="flex items-start gap-3 px-3 py-2 border-t border-zinc-800/80 flex-shrink-0">
                   <div className="flex-1 min-w-0 text-[11px] leading-relaxed">
                     {bulkErrors.length > 0 ? (
                       <ul className="text-red-400 space-y-0.5 max-h-20 overflow-y-auto">
