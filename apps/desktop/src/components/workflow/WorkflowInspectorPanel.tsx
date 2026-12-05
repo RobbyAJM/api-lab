@@ -229,7 +229,7 @@ export const WorkflowInspectorPanel: React.FC<WorkflowInspectorPanelProps> = ({
     queryFn: async () => {
       if (!sampleEndpointId) return null;
       try {
-        return await apiRequest<SavedResponse>(`/endpoints/${sampleEndpointId}/saved-response`);
+        return await apiRequest<SavedResponse | null>(`/endpoints/${sampleEndpointId}/saved-response`);
       } catch {
         return null;
       }

@@ -1,7 +1,7 @@
 import React, { useState, useRef } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import type { Endpoint, Workflow } from '@api-lab/api-types';
-import { apiRequest } from '../../api/client';
+import { apiRequest, notifyApiError } from '../../api/client';
 import { useAppStore } from '../../store/useAppStore';
 import { Avatar } from '../common/Avatar';
 import { FloatingPortal } from '../common/FloatingPortal';
@@ -50,6 +50,7 @@ export const OnlineUsersPopover: React.FC = () => {
       }
     } catch (err) {
       console.error('Failed to open peer tab:', err);
+      notifyApiError(err);
     }
   };
 

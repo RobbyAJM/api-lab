@@ -6,9 +6,11 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import './index.css';
 import { logger } from './utils/logger.ts';
 import { initDesktopLogging } from './utils/loggerRuntime.ts';
-import { isApiError } from './utils/apiError.ts';
+import { errorToastAllowed, isApiError } from './utils/apiError.ts';
+import { installUnhandledApiErrorToasts, notifyApiError } from './api/client';
 
 void initDesktopLogging();
+installUnhandledApiErrorToasts(window);
 
 /**
  * Server failures are already logged by `apiRequest`; here they only add the query or
@@ -21,12 +23,20 @@ function logQueryFailure(kind: 'query' | 'mutation', key: unknown, error: unknow
 }
 
 const queryClient = new QueryClient({
+  // Error toasts are raised only for failures nobody handles: every failed query (a
+  // queryFn that recovers catches inside itself), and mutations without their own onError.
+  // `meta: { errorToast: false }` opts out where the component renders the error itself.
   queryCache: new QueryCache({
-    onError: (error, query) => logQueryFailure('query', query.queryKey, error),
+    onError: (error, query) => {
+      logQueryFailure('query', query.queryKey, error);
+      if (errorToastAllowed(query.meta)) notifyApiError(error);
+    },
   }),
   mutationCache: new MutationCache({
-    onError: (error, _variables, _context, mutation) =>
-      logQueryFailure('mutation', mutation.options.mutationKey, error),
+    onError: (error, _variables, _context, mutation) => {
+      logQueryFailure('mutation', mutation.options.mutationKey, error);
+      if (!mutation.options.onError && errorToastAllowed(mutation.meta)) notifyApiError(error);
+    },
   }),
   defaultOptions: {
     queries: {

@@ -149,6 +149,7 @@ export const WorkspacesView: React.FC = () => {
       setActiveWorkspaceId(created.id);
       setStrip(null);
     },
+    meta: { errorToast: false },
   });
 
   const joinWsMutation = useMutation({
@@ -164,6 +165,7 @@ export const WorkspacesView: React.FC = () => {
 
   const deleteWsMutation = useMutation({
     mutationFn: (id: string) => apiRequest(`/workspaces/${id}`, { method: 'DELETE' }),
+    meta: { errorToast: false },
     onSuccess: (_, deletedId) => {
       const remaining = workspaces.filter((w) => w.id !== deletedId);
       invalidateWorkspaces();

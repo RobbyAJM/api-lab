@@ -27,6 +27,8 @@ export interface ApiErrorInit {
   timestamp: string;
   message: string;
   cause?: unknown;
+  /** The request was made with `{ silent: true }`: the failure is expected. */
+  silent?: boolean;
 }
 
 export class ApiError extends Error {
@@ -39,6 +41,7 @@ export class ApiError extends Error {
   readonly requestId?: string;
   readonly durationMs: number;
   readonly timestamp: string;
+  readonly silent: boolean;
 
   constructor(init: ApiErrorInit) {
     super(init.message);
@@ -61,6 +64,7 @@ export class ApiError extends Error {
     this.requestId = init.requestId;
     this.durationMs = init.durationMs;
     this.timestamp = init.timestamp;
+    this.silent = init.silent ?? false;
   }
 }
 
@@ -82,6 +86,40 @@ export function apiErrorFields(error: ApiError): Record<string, unknown> {
   };
 }
 
+/**
+ * True when a failure deserves an error toast: an HTTP error from a non-silent request
+ * that is not a 401 (an expired or missing session is handled by the login flow).
+ * Network failures are left to the Backend Server Unavailable card.
+ */
+export function shouldToastApiError(error: unknown): error is ApiError {
+  return isApiError(error) && error.kind === 'http' && !error.silent && error.status !== 401;
+}
+
+/**
+ * Query/mutation `meta` opt-out: `meta: { errorToast: false }` marks a query or mutation
+ * whose component shows its own error (e.g. inline under a form field).
+ */
+export function errorToastAllowed(meta: unknown): boolean {
+  return !(meta && typeof meta === 'object' && (meta as { errorToast?: unknown }).errorToast === false);
+}
+
+/**
+ * Wraps `dispatch` so each toastable error is reported once, even when it reaches
+ * several handlers (a mutation's cache handler and then `unhandledrejection`).
+ * Returns true when `dispatch` was called.
+ */
+export function createApiErrorNotifier(
+  dispatch: (error: ApiError) => void
+): (error: unknown) => boolean {
+  const seen = new WeakSet<ApiError>();
+  return (error) => {
+    if (!shouldToastApiError(error) || seen.has(error)) return false;
+    seen.add(error);
+    dispatch(error);
+    return true;
+  };
+}
+
 /** Level used to log a failed response: 5xx are errors, 4xx are warnings. */
 export function levelForStatus(status: number): 'error' | 'warn' {
   return status === 0 || status >= 500 ? 'error' : 'warn';
@@ -90,7 +128,7 @@ export function levelForStatus(status: number): 'error' | 'warn' {
 export interface ApiRequestOptions extends RequestInit {
   /**
    * Expected failures (probes, optional lookups): logged at debug level and never
-   * reported through `onHttpError` (so no error toast).
+   * toasted, even when nothing catches them.
    */
   silent?: boolean;
 }
@@ -102,8 +140,6 @@ export interface ApiRequestDeps {
   logger: Pick<Logger, 'log' | 'debug'>;
   now?: () => number;
   onBackendStatus?: (unavailable: boolean) => void;
-  /** Called for non-2xx responses of non-silent requests (Phase 4 shows a toast). */
-  onHttpError?: (error: ApiError) => void;
 }
 
 async function readServerMessage(response: Response): Promise<string | undefined> {
@@ -152,6 +188,7 @@ export async function executeApiRequest<T>(
       // Keep the original message ("Failed to fetch") so existing UI text is unchanged.
       message: cause instanceof Error ? cause.message : String(cause),
       cause,
+      silent,
     });
     deps.logger.log(silent ? 'debug' : 'error', 'api', `server unreachable: ${method} ${safePath}`, {
       ...apiErrorFields(error),
@@ -177,6 +214,7 @@ export async function executeApiRequest<T>(
       durationMs,
       timestamp: new Date(now()).toISOString(),
       message: serverMessage ?? `Request failed: ${response.status} ${response.statusText}`,
+      silent,
     });
     deps.logger.log(
       silent ? 'debug' : levelForStatus(response.status),
@@ -184,7 +222,6 @@ export async function executeApiRequest<T>(
       `request failed: ${method} ${safePath} → ${response.status}`,
       apiErrorFields(error)
     );
-    if (!silent) deps.onHttpError?.(error);
     throw error;
   }
 

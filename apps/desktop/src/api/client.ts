@@ -11,14 +11,16 @@ import {
 } from '../utils/serverConfig';
 import {
   ApiError,
+  createApiErrorNotifier,
   executeApiRequest,
   isApiError,
+  shouldToastApiError,
   type ApiRequestOptions,
 } from '../utils/apiError.ts';
 import { logger } from '../utils/logger.ts';
 import type { ServerFailureInfo } from '../utils/diagnostics.ts';
 
-export { ApiError, isApiError, type ApiRequestOptions };
+export { ApiError, isApiError, shouldToastApiError, type ApiRequestOptions };
 
 export {
   getServerUrl,
@@ -55,21 +57,36 @@ export function notifyBackendStatus(unavailable: boolean) {
 }
 
 /**
- * Fired on `window` for every non-2xx response of a non-silent request.
- * `detail` is the {@link ApiError}. The error toast stack listens for it.
+ * Fired on `window` with an {@link ApiError} as `detail` when a server error was not
+ * handled by the code that made the request. The error toast stack listens for it.
  */
 export const API_ERROR_EVENT = 'api_lab:api_error';
 
-export function notifyApiError(error: ApiError) {
+/**
+ * Shows an error toast for `error` when it deserves one ({@link shouldToastApiError}:
+ * non-silent HTTP failure, not 401) and has not been toasted yet. Called for failures
+ * nothing else handled (query errors, mutations without `onError`, unhandled
+ * rejections) and by components that catch an error but have nowhere to show it.
+ * Returns true when a toast was raised.
+ */
+export const notifyApiError = createApiErrorNotifier((error) => {
   if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
     window.dispatchEvent(new CustomEvent<ApiError>(API_ERROR_EVENT, { detail: error }));
   }
+});
+
+/** Toasts server errors that reach `unhandledrejection` (e.g. an uncaught `mutateAsync`). */
+export function installUnhandledApiErrorToasts(target: Pick<Window, 'addEventListener'>) {
+  target.addEventListener('unhandledrejection', (event) => {
+    notifyApiError((event as PromiseRejectionEvent).reason);
+  });
 }
 
 /**
  * Request to the API Lab server. Failures throw {@link ApiError} (status, path, server
  * message, request ID, duration) and are written to the log file and DevTools console.
- * Pass `{ silent: true }` for expected failures that should not raise an error toast.
+ * Errors are toasted only when the caller does not handle them (see {@link notifyApiError}).
+ * Pass `{ silent: true }` for expected failures that should never raise an error toast.
  */
 export async function apiRequest<T>(
   path: string,
@@ -82,7 +99,6 @@ export async function apiRequest<T>(
       token: getAuthToken(),
       logger,
       onBackendStatus: notifyBackendStatus,
-      onHttpError: notifyApiError,
     });
   } catch (error) {
     if (isApiError(error) && error.kind === 'network') {

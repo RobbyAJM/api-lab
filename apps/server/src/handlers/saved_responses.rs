@@ -15,7 +15,7 @@ pub async fn get_saved_response(
     auth: AuthUser,
     Path(endpoint_id): Path<Uuid>,
     State(state): State<SharedState>,
-) -> Result<Json<SavedResponse>, ApiError> {
+) -> Result<Json<Option<SavedResponse>>, ApiError> {
     // Fast path: fetch saved response directly joining workspace_members for access check in 1 roundtrip
     let row = sqlx::query_as!(
         SavedResponse,
@@ -34,15 +34,16 @@ pub async fn get_saved_response(
     .await
     .map_err(ApiError::Database)?;
 
-    if let Some(saved) = row {
-        return Ok(Json(saved));
+    if row.is_some() {
+        return Ok(Json(row));
     }
 
-    // Fallback: distinguish 404 (no saved response) from 403 (unauthorized) / 404 (endpoint not found)
+    // Fallback: an unknown endpoint is still 404 and a non-member still 403, but an
+    // endpoint without a saved response is a normal state: 200 with `null`.
     let ws_id = get_workspace_id_for_endpoint(&state.pool, endpoint_id).await?;
     let _ = get_workspace_role(&state.pool, ws_id, auth.user.id).await?;
 
-    Err(ApiError::NotFound("no saved response found for this endpoint".into()))
+    Ok(Json(None))
 }
 
 pub async fn put_saved_response(
