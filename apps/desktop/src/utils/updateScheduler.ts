@@ -1,13 +1,11 @@
-export const DAILY_CHECK_HOUR = 10;
-export const DAILY_CHECK_MINUTE = 0;
+/** Automatic update checks run once per hour, measured from the last completed check. */
+export const AUTO_CHECK_INTERVAL_MS = 60 * 60 * 1000;
 export const UPDATER_PREFS_STORAGE_KEY = 'api_lab_updater_prefs';
 export const OFFLINE_RETRY_COOLDOWN_MS = 30 * 60 * 1000;
 export const SCHEDULER_HEARTBEAT_MS = 60 * 1000;
 
 export interface UpdaterPreferences {
   autoCheckEnabled: boolean;
-  /** Local YYYY-MM-DD date key for which the daily 10:00 AM slot has been satisfied. */
-  lastScheduledCheckDate: string | null;
   /** ISO-8601 timestamp of the most recent completed update check (scheduled or manual). */
   lastCheckedAt: string | null;
 }
@@ -19,7 +17,6 @@ export interface StorageLike {
 
 export const DEFAULT_UPDATER_PREFS: UpdaterPreferences = {
   autoCheckEnabled: true,
-  lastScheduledCheckDate: null,
   lastCheckedAt: null,
 };
 
@@ -35,45 +32,61 @@ export function getLocalDateKey(date: Date): string {
   return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`;
 }
 
-/**
- * Returns today's 10:00:00.000 AM timestamp in the user's local timezone.
- */
-export function getTodayScheduledTime(now: Date): Date {
-  return new Date(
-    now.getFullYear(),
-    now.getMonth(),
-    now.getDate(),
-    DAILY_CHECK_HOUR,
-    DAILY_CHECK_MINUTE,
-    0,
-    0
-  );
+function parseCheckedAtMs(lastCheckedAt: string | null): number | null {
+  if (!lastCheckedAt) return null;
+  const ms = new Date(lastCheckedAt).getTime();
+  return Number.isNaN(ms) ? null : ms;
 }
 
 /**
- * Returns true if `now` is at or after today's 10:00 AM local scheduled time.
+ * Computes the next Date when an automatic check should occur:
+ * - Never checked (or unparseable timestamp) -> `now` (due immediately)
+ * - Last check was an hour or more ago -> `now` (due immediately, e.g. after launch or sleep)
+ * - Otherwise -> one hour after the last completed check
+ * A last-checked timestamp in the future (clock skew) is clamped so the next check
+ * is never more than one interval away.
  */
-export function isAtOrPastDailySchedule(now: Date): boolean {
-  return now.getTime() >= getTodayScheduledTime(now).getTime();
+export function getNextScheduledCheckTime(
+  now: Date,
+  lastCheckedAt: string | null,
+  intervalMs: number = AUTO_CHECK_INTERVAL_MS
+): Date {
+  const lastMs = parseCheckedAtMs(lastCheckedAt);
+  if (lastMs === null) {
+    return new Date(now.getTime());
+  }
+  const nowMs = now.getTime();
+  const dueMs = Math.min(lastMs + intervalMs, nowMs + intervalMs);
+  return new Date(Math.max(dueMs, nowMs));
 }
 
 /**
- * Determines whether an automatic scheduled update check should run right now.
- * Triggers daily at 10:00 AM local time, and triggers immediately if opened later
- * in the day (e.g., 11:00 AM) when today's scheduled check has not yet completed.
+ * Returns milliseconds remaining until the next hourly check (0 when due).
+ */
+export function getMsUntilNextCheck(
+  now: Date,
+  lastCheckedAt: string | null,
+  intervalMs: number = AUTO_CHECK_INTERVAL_MS
+): number {
+  const next = getNextScheduledCheckTime(now, lastCheckedAt, intervalMs);
+  return Math.max(0, next.getTime() - now.getTime());
+}
+
+/**
+ * Determines whether an automatic scheduled update check should run right now:
+ * enabled, and at least one hour has passed since the last completed check
+ * (or no check has ever completed).
  */
 export function shouldRunScheduledCheck(
   now: Date,
-  lastScheduledCheckDate: string | null,
-  autoCheckEnabled: boolean
+  lastCheckedAt: string | null,
+  autoCheckEnabled: boolean,
+  intervalMs: number = AUTO_CHECK_INTERVAL_MS
 ): boolean {
   if (!autoCheckEnabled) {
     return false;
   }
-  if (!isAtOrPastDailySchedule(now)) {
-    return false;
-  }
-  return lastScheduledCheckDate !== getLocalDateKey(now);
+  return getMsUntilNextCheck(now, lastCheckedAt, intervalMs) === 0;
 }
 
 /**
@@ -92,53 +105,6 @@ export function canRetryFailedScheduledCheck(
 }
 
 /**
- * A check completed at or after 10:00 AM local time satisfies today's daily slot.
- * A manual check before 10:00 AM does not suppress today's 10:00 AM automatic check.
- */
-export function shouldMarkSlotConsumed(now: Date): boolean {
-  return isAtOrPastDailySchedule(now);
-}
-
-/**
- * Computes the next local Date when an automatic check should occur:
- * - Before 10:00 AM today -> today at 10:00:00 AM local
- * - At/after 10:00 AM today and not yet checked today -> `now` (due immediately)
- * - Already checked for today's slot -> tomorrow at 10:00:00 AM local
- */
-export function getNextScheduledCheckTime(
-  now: Date,
-  lastScheduledCheckDate: string | null
-): Date {
-  const todaySlot = getTodayScheduledTime(now);
-  if (now.getTime() < todaySlot.getTime()) {
-    return todaySlot;
-  }
-  if (lastScheduledCheckDate !== getLocalDateKey(now)) {
-    return new Date(now.getTime());
-  }
-  return new Date(
-    now.getFullYear(),
-    now.getMonth(),
-    now.getDate() + 1,
-    DAILY_CHECK_HOUR,
-    DAILY_CHECK_MINUTE,
-    0,
-    0
-  );
-}
-
-/**
- * Returns milliseconds remaining until the next scheduled 10:00 AM check.
- */
-export function getMsUntilNextCheck(
-  now: Date,
-  lastScheduledCheckDate: string | null
-): number {
-  const next = getNextScheduledCheckTime(now, lastScheduledCheckDate);
-  return Math.max(0, next.getTime() - now.getTime());
-}
-
-/**
  * Loads persisted updater preferences safely from storage.
  */
 export function loadUpdaterPrefs(storage?: StorageLike): UpdaterPreferences {
@@ -153,11 +119,6 @@ export function loadUpdaterPrefs(storage?: StorageLike): UpdaterPreferences {
         typeof parsed.autoCheckEnabled === 'boolean'
           ? parsed.autoCheckEnabled
           : DEFAULT_UPDATER_PREFS.autoCheckEnabled,
-      lastScheduledCheckDate:
-        typeof parsed.lastScheduledCheckDate === 'string' &&
-        /^\d{4}-\d{2}-\d{2}$/.test(parsed.lastScheduledCheckDate)
-          ? parsed.lastScheduledCheckDate
-          : null,
       lastCheckedAt:
         typeof parsed.lastCheckedAt === 'string' && parsed.lastCheckedAt.trim().length > 0
           ? parsed.lastCheckedAt
@@ -199,16 +160,16 @@ export function formatTime12Hour(date: Date): string {
  */
 export function formatNextCheckLabel(
   now: Date,
-  lastScheduledCheckDate: string | null,
+  lastCheckedAt: string | null,
   autoCheckEnabled: boolean
 ): string {
   if (!autoCheckEnabled) {
     return 'Disabled';
   }
-  if (shouldRunScheduledCheck(now, lastScheduledCheckDate, true)) {
+  if (shouldRunScheduledCheck(now, lastCheckedAt, true)) {
     return 'Due now';
   }
-  const next = getNextScheduledCheckTime(now, lastScheduledCheckDate);
+  const next = getNextScheduledCheckTime(now, lastCheckedAt);
   const nextKey = getLocalDateKey(next);
   const todayKey = getLocalDateKey(now);
   const tomorrowKey = getLocalDateKey(

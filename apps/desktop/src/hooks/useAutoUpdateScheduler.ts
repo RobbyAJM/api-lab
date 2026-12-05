@@ -9,14 +9,14 @@ import {
 import { isTauriRuntime } from '../utils/appVersion';
 
 /**
- * Schedules automatic daily update checks at 10:00 AM user local time.
- * If API Lab is opened later in the day (e.g., 11:00 AM) and today's check has
- * not yet run, triggers immediately. Uses a 60s heartbeat + exact short timer
- * + focus/visibility/online listeners to stay resilient across OS sleep and DST.
+ * Schedules automatic hourly update checks, measured from the last completed check
+ * (scheduled or manual). If API Lab is opened (or wakes from sleep) more than an hour
+ * after the last check, triggers immediately. Uses a 60s heartbeat + exact short timer
+ * + focus/visibility/online listeners to stay resilient across OS sleep.
  */
 export function useAutoUpdateScheduler(): void {
   const autoCheckEnabled = useUpdateStore((s) => s.autoCheckEnabled);
-  const lastScheduledCheckDate = useUpdateStore((s) => s.lastScheduledCheckDate);
+  const lastCheckedAt = useUpdateStore((s) => s.lastCheckedAt);
 
   useEffect(() => {
     if (!isTauriRuntime() || !autoCheckEnabled) {
@@ -45,7 +45,7 @@ export function useAutoUpdateScheduler(): void {
       }
 
       const now = new Date();
-      if (shouldRunScheduledCheck(now, state.lastScheduledCheckDate, state.autoCheckEnabled)) {
+      if (shouldRunScheduledCheck(now, state.lastCheckedAt, state.autoCheckEnabled)) {
         if (
           bypassRetryCooldown ||
           canRetryFailedScheduledCheck(now.getTime(), state.lastFailedAutoAttemptAt)
@@ -56,7 +56,7 @@ export function useAutoUpdateScheduler(): void {
       }
 
       clearExactTimer();
-      const msUntilNext = getMsUntilNextCheck(now, state.lastScheduledCheckDate);
+      const msUntilNext = getMsUntilNextCheck(now, state.lastCheckedAt);
       if (msUntilNext > 0 && msUntilNext <= SCHEDULER_HEARTBEAT_MS + 1_000) {
         exactTimerId = window.setTimeout(() => {
           exactTimerId = null;
@@ -90,5 +90,5 @@ export function useAutoUpdateScheduler(): void {
       document.removeEventListener('visibilitychange', handleVisibility);
       window.removeEventListener('online', handleOnline);
     };
-  }, [autoCheckEnabled, lastScheduledCheckDate]);
+  }, [autoCheckEnabled, lastCheckedAt]);
 }

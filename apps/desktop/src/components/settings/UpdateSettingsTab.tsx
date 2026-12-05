@@ -42,7 +42,6 @@ export const UpdateSettingsTab: React.FC = () => {
     error,
     isTauri,
     autoCheckEnabled,
-    lastScheduledCheckDate,
     lastCheckedAt,
     checkForUpdates,
     downloadAndInstallUpdate,
@@ -56,7 +55,6 @@ export const UpdateSettingsTab: React.FC = () => {
       error: s.error,
       isTauri: s.isTauri,
       autoCheckEnabled: s.autoCheckEnabled,
-      lastScheduledCheckDate: s.lastScheduledCheckDate,
       lastCheckedAt: s.lastCheckedAt,
       checkForUpdates: s.checkForUpdates,
       downloadAndInstallUpdate: s.downloadAndInstallUpdate,
@@ -65,7 +63,7 @@ export const UpdateSettingsTab: React.FC = () => {
     }))
   );
 
-  // Refresh relative labels ("Today at 10:00 AM", "Due now") every minute while tab is open.
+  // Refresh relative labels ("Today at 2:05 PM", "Due now") every minute while tab is open.
   const [now, setNow] = useState<Date>(() => new Date());
   useEffect(() => {
     const id = window.setInterval(() => setNow(new Date()), 60_000);
@@ -143,7 +141,7 @@ export const UpdateSettingsTab: React.FC = () => {
         <div className="flex items-center justify-between px-3 py-2">
           <span className="text-zinc-400">Next Auto-Check</span>
           <span className="text-zinc-200 tabular-nums">
-            {formatNextCheckLabel(now, lastScheduledCheckDate, autoCheckEnabled)}
+            {formatNextCheckLabel(now, lastCheckedAt, autoCheckEnabled)}
           </span>
         </div>
       </div>
@@ -294,11 +292,11 @@ export const UpdateSettingsTab: React.FC = () => {
           />
           <span className="space-y-0.5">
             <span className="block text-xs font-medium text-zinc-200">
-              Automatically check for updates daily at 10:00 AM (local time)
+              Automatically check for updates every hour
             </span>
             <span className="block text-[11px] text-zinc-400">
-              If API Lab is opened after 10:00 AM and today&apos;s check has not run yet, it will
-              check immediately.
+              Runs one hour after the last check. If API Lab is opened more than an hour after the
+              last check, it will check immediately.
             </span>
           </span>
         </label>
