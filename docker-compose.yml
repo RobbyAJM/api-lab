@@ -1,0 +1,34 @@
+# PostgreSQL for the API Lab sync server.
+#
+#   docker compose up -d
+#
+# On first start the schema in ./migrations is applied, so the server's
+# compile-time-checked SQL queries build on a fresh machine. The server applies
+# the same migrations again on startup; they are written to be safe to re-run.
+#
+# The defaults match .env.example. If you change the credentials or the host
+# port, update DATABASE_URL in .env to match. See docs/self-hosting.md.
+name: api-lab
+
+services:
+  db:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-root}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-root}
+      POSTGRES_DB: ${POSTGRES_DB:-api_lab}
+    ports:
+      # Bound to localhost only; the sync server is the only client.
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - api-lab-db:/var/lib/postgresql/data
+      - ./migrations:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 2s
+      timeout: 5s
+      retries: 15
+
+volumes:
+  api-lab-db:
