@@ -10,10 +10,8 @@ import {
   type UpdateDownloadProgress,
 } from '../utils/appUpdater';
 import {
-  getLocalDateKey,
   loadUpdaterPrefs,
   saveUpdaterPrefs,
-  shouldMarkSlotConsumed,
 } from '../utils/updateScheduler';
 import { isTauriRuntime } from '../utils/appVersion';
 import { useFixSessionStore } from './useFixSessionStore';
@@ -39,7 +37,6 @@ interface UpdateState {
   error: string | null;
   isTauri: boolean;
   autoCheckEnabled: boolean;
-  lastScheduledCheckDate: string | null;
   lastCheckedAt: string | null;
   lastFailedAutoAttemptAt: number | null;
 
@@ -101,7 +98,6 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
   error: null,
   isTauri: initialIsTauri,
   autoCheckEnabled: initialPrefs.autoCheckEnabled,
-  lastScheduledCheckDate: initialPrefs.lastScheduledCheckDate,
   lastCheckedAt: initialPrefs.lastCheckedAt,
   lastFailedAutoAttemptAt: null,
 
@@ -141,14 +137,10 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
 
       const now = new Date();
       const current = get();
-      const nextScheduledDate = shouldMarkSlotConsumed(now)
-        ? getLocalDateKey(now)
-        : current.lastScheduledCheckDate;
       const lastCheckedAt = now.toISOString();
 
       saveUpdaterPrefs({
         autoCheckEnabled: current.autoCheckEnabled,
-        lastScheduledCheckDate: nextScheduledDate,
         lastCheckedAt,
       });
 
@@ -160,8 +152,7 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
           availableUpdate: result.info,
           downloadProgress: null,
           error: null,
-          lastScheduledCheckDate: nextScheduledDate,
-          lastCheckedAt,
+            lastCheckedAt,
           lastFailedAutoAttemptAt: null,
         });
       } else {
@@ -172,8 +163,7 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
           availableUpdate: null,
           downloadProgress: null,
           error: null,
-          lastScheduledCheckDate: nextScheduledDate,
-          lastCheckedAt,
+            lastCheckedAt,
           lastFailedAutoAttemptAt: null,
         });
       }
@@ -276,7 +266,6 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
     const current = get();
     saveUpdaterPrefs({
       autoCheckEnabled: enabled,
-      lastScheduledCheckDate: current.lastScheduledCheckDate,
       lastCheckedAt: current.lastCheckedAt,
     });
     set({ autoCheckEnabled: enabled });
