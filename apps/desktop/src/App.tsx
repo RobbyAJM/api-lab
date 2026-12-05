@@ -39,6 +39,9 @@ import {
   type WorkbenchTabRef,
 } from './utils/systemTabs';
 import { BACKEND_STATUS_EVENT } from './api/client';
+import { ErrorToastStack } from './components/common/ErrorToastStack';
+import { openDevtools } from './utils/diagnosticsCollector.ts';
+import { isTauriRuntime } from './utils/appVersion.ts';
 import { testServerConnection, getServerUrl } from './utils/serverConfig';
 import type { UserSummary, WorkspaceSummary } from '@api-lab/api-types';
 
@@ -330,6 +333,13 @@ export const App: React.FC = () => {
         e.preventDefault();
         toggleSystemTab('environments');
       }
+      // Open developer tools (Ctrl + Shift + I / F12)
+      else if (matchesShortcut(e, 'open_devtools')) {
+        if (isTauriRuntime()) {
+          e.preventDefault();
+          void openDevtools();
+        }
+      }
       // Open / Toggle App Settings tab (Ctrl + ,)
       else if (matchesShortcut(e, 'open_settings')) {
         e.preventDefault();
@@ -458,6 +468,7 @@ export const App: React.FC = () => {
       <ShortcutsHelpModal />
       <ThemePickerModal />
       <ContextMenuHost />
+      <ErrorToastStack />
 
       {/* Top Bar spanning full width */}
       <TopBar />

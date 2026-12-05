@@ -12,6 +12,31 @@ import type {
 } from '@api-lab/api-types';
 import { substituteVariables } from '../utils/responseViewerUtils.ts';
 import { normalizeSubstitutedHttpUrl } from '../utils/swaggerParser.ts';
+import { logger } from '../utils/logger.ts';
+
+/**
+ * `invoke` with logging: rejected commands are logged as errors (Rust already logs the
+ * runner outcome itself); successful calls are logged at debug level with their duration.
+ */
+async function invokeLogged<T>(command: string, args?: Record<string, unknown>): Promise<T> {
+  const { invoke } = await import('@tauri-apps/api/core');
+  const started = performance.now();
+  try {
+    const result = await invoke<T>(command, args);
+    logger.debug('native', `${command} ok`, {
+      command,
+      durationMs: Math.round(performance.now() - started),
+    });
+    return result;
+  } catch (error) {
+    logger.error('native', `${command} failed`, {
+      command,
+      durationMs: Math.round(performance.now() - started),
+      error,
+    });
+    throw error;
+  }
+}
 
 async function isTauri(): Promise<boolean> {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
@@ -22,8 +47,7 @@ export async function executeNativeHttp(
   variables: Record<string, string>
 ): Promise<HttpExecutionResponse> {
   if (await isTauri()) {
-    const { invoke } = await import('@tauri-apps/api/core');
-    return invoke<HttpExecutionResponse>('execute_http_request', {
+    return invokeLogged<HttpExecutionResponse>('execute_http_request', {
       req,
       variables,
     });
@@ -72,8 +96,7 @@ export async function executeNativeGrpc(
   variables: Record<string, string>
 ): Promise<GrpcExecutionResponse> {
   if (await isTauri()) {
-    const { invoke } = await import('@tauri-apps/api/core');
-    return invoke<GrpcExecutionResponse>('execute_grpc_request', {
+    return invokeLogged<GrpcExecutionResponse>('execute_grpc_request', {
       req,
       variables,
     });
@@ -95,8 +118,7 @@ export async function discoverNativeGrpcServices(
   variables: Record<string, string>
 ): Promise<GrpcReflectionResponse> {
   if (await isTauri()) {
-    const { invoke } = await import('@tauri-apps/api/core');
-    return invoke<GrpcReflectionResponse>('discover_grpc_services', {
+    return invokeLogged<GrpcReflectionResponse>('discover_grpc_services', {
       req,
       variables,
     });
@@ -113,8 +135,7 @@ export async function generateNativeGrpcSamplePayload(
   variables: Record<string, string>
 ): Promise<GrpcSamplePayloadResponse> {
   if (await isTauri()) {
-    const { invoke } = await import('@tauri-apps/api/core');
-    return invoke<GrpcSamplePayloadResponse>('generate_grpc_sample_payload', {
+    return invokeLogged<GrpcSamplePayloadResponse>('generate_grpc_sample_payload', {
       req,
       variables,
     });
@@ -133,12 +154,12 @@ export async function executeNativeGrpcStream(
   onMessage: (msg: any) => void
 ): Promise<GrpcExecutionResponse> {
   if (await isTauri()) {
-    const { invoke, Channel } = await import('@tauri-apps/api/core');
+    const { Channel } = await import('@tauri-apps/api/core');
     const channel = new Channel<any>();
     channel.onmessage = (msg) => {
       onMessage(msg);
     };
-    return invoke<GrpcExecutionResponse>('execute_grpc_stream', {
+    return invokeLogged<GrpcExecutionResponse>('execute_grpc_stream', {
       req,
       variables,
       streamId,
@@ -166,10 +187,10 @@ export async function connectNativeFixSession(
   if (!(await isTauri())) {
     throw new Error('FIX sessions require the native desktop runtime.');
   }
-  const { invoke, Channel } = await import('@tauri-apps/api/core');
+  const { Channel } = await import('@tauri-apps/api/core');
   const channel = new Channel<FixSessionEvent>();
   channel.onmessage = (event) => onEvent(event);
-  return invoke<void>('connect_fix_session', {
+  return invokeLogged<void>('connect_fix_session', {
     req,
     variables,
     sessionId,
@@ -185,22 +206,19 @@ export async function sendNativeFixSessionMessage(
   if (!(await isTauri())) {
     throw new Error('FIX sessions require the native desktop runtime.');
   }
-  const { invoke } = await import('@tauri-apps/api/core');
-  return invoke<void>('send_fix_session_message', { sessionId, message, variables });
+  return invokeLogged<void>('send_fix_session_message', { sessionId, message, variables });
 }
 
 export async function disconnectNativeFixSession(sessionId: string): Promise<boolean> {
   if (!(await isTauri())) {
     return false;
   }
-  const { invoke } = await import('@tauri-apps/api/core');
-  return invoke<boolean>('disconnect_fix_session', { sessionId });
+  return invokeLogged<boolean>('disconnect_fix_session', { sessionId });
 }
 
 export async function cancelNativeGrpcStream(streamId: string): Promise<boolean> {
   if (await isTauri()) {
-    const { invoke } = await import('@tauri-apps/api/core');
-    return invoke<boolean>('cancel_grpc_stream', { streamId });
+    return invokeLogged<boolean>('cancel_grpc_stream', { streamId });
   }
   return false;
 }
@@ -210,8 +228,7 @@ export async function sendNativeGrpcStreamMessage(
   payload: any
 ): Promise<boolean> {
   if (await isTauri()) {
-    const { invoke } = await import('@tauri-apps/api/core');
-    await invoke('send_grpc_stream_message', { streamId, payload });
+    await invokeLogged('send_grpc_stream_message', { streamId, payload });
     return true;
   }
   return false;

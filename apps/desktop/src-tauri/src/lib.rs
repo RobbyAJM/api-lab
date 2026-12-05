@@ -1,6 +1,8 @@
 pub mod fix_runner;
 pub mod grpc_runner;
 pub mod http_runner;
+pub mod logging;
+pub mod redact;
 
 use std::collections::HashMap;
 use rust_core::dto::{
@@ -18,7 +20,11 @@ mod commands {
         req: HttpExecutionRequest,
         variables: HashMap<String, String>,
     ) -> HttpExecutionResponse {
-        http_runner::run_http(req, variables).await
+        let started = std::time::Instant::now();
+        let target = format!("{} {}", req.method, redact::redact_url(&req.url));
+        let resp = http_runner::run_http(req, variables).await;
+        logging::log_runner_outcome("execute_http_request", &target, resp.error.as_deref(), started.elapsed());
+        resp
     }
 
     #[tauri::command]
@@ -26,7 +32,11 @@ mod commands {
         req: GrpcExecutionRequest,
         variables: HashMap<String, String>,
     ) -> GrpcExecutionResponse {
-        grpc_runner::run_grpc(req, variables).await
+        let started = std::time::Instant::now();
+        let target = format!("{}/{}/{}", req.server_address, req.service, req.method);
+        let resp = grpc_runner::run_grpc(req, variables).await;
+        logging::log_runner_outcome("execute_grpc_request", &target, resp.error.as_deref(), started.elapsed());
+        resp
     }
 
     #[tauri::command]
@@ -34,7 +44,11 @@ mod commands {
         req: GrpcReflectionRequest,
         variables: HashMap<String, String>,
     ) -> GrpcReflectionResponse {
-        grpc_runner::run_grpc_reflection(req, variables).await
+        let started = std::time::Instant::now();
+        let target = req.server_address.clone();
+        let resp = grpc_runner::run_grpc_reflection(req, variables).await;
+        logging::log_runner_outcome("discover_grpc_services", &target, resp.error.as_deref(), started.elapsed());
+        resp
     }
 
     #[tauri::command]
@@ -42,7 +56,11 @@ mod commands {
         req: GrpcSamplePayloadRequest,
         variables: HashMap<String, String>,
     ) -> GrpcSamplePayloadResponse {
-        grpc_runner::run_grpc_sample_payload(req, variables).await
+        let started = std::time::Instant::now();
+        let target = format!("{}/{}/{}", req.server_address, req.service, req.method);
+        let resp = grpc_runner::run_grpc_sample_payload(req, variables).await;
+        logging::log_runner_outcome("generate_grpc_sample_payload", &target, resp.error.as_deref(), started.elapsed());
+        resp
     }
 
     #[tauri::command]
@@ -52,10 +70,14 @@ mod commands {
         stream_id: String,
         channel: tauri::ipc::Channel<serde_json::Value>,
     ) -> GrpcExecutionResponse {
-        grpc_runner::run_grpc_stream(req, variables, stream_id, move |msg| {
+        let started = std::time::Instant::now();
+        let target = format!("{}/{}/{}", req.server_address, req.service, req.method);
+        let resp = grpc_runner::run_grpc_stream(req, variables, stream_id, move |msg| {
             let _ = channel.send(msg);
         })
-        .await
+        .await;
+        logging::log_runner_outcome("execute_grpc_stream", &target, resp.error.as_deref(), started.elapsed());
+        resp
     }
 
     #[tauri::command]
@@ -68,7 +90,11 @@ mod commands {
         stream_id: String,
         payload: serde_json::Value,
     ) -> Result<(), String> {
-        grpc_runner::send_stream_message(&stream_id, payload).await
+        let result = grpc_runner::send_stream_message(&stream_id, payload).await;
+        if let Err(error) = &result {
+            tracing::warn!(stream_id, error = %redact::redact_text(error), "gRPC stream message failed");
+        }
+        result
     }
 
     #[tauri::command]
@@ -95,9 +121,17 @@ mod commands {
                 }
             }
         });
+        let started = std::time::Instant::now();
+        let target = format!("{}:{}", req.host, req.port);
         let result =
             fix_runner::connect_fix_session(req, variables, session_id, event_tx).await;
         let _ = forward.await;
+        logging::log_runner_outcome(
+            "connect_fix_session",
+            &target,
+            result.as_ref().err().map(String::as_str),
+            started.elapsed(),
+        );
         result
     }
 
@@ -107,12 +141,160 @@ mod commands {
         message: String,
         variables: HashMap<String, String>,
     ) -> Result<(), String> {
-        fix_runner::send_fix_message(&session_id, message, &variables).await
+        let result = fix_runner::send_fix_message(&session_id, message, &variables).await;
+        if let Err(error) = &result {
+            tracing::warn!(fix_id = %session_id, error = %redact::redact_text(error), "FIX message failed");
+        }
+        result
     }
 
     #[tauri::command]
     pub fn disconnect_fix_session(session_id: String) -> bool {
         fix_runner::disconnect_fix_session(&session_id)
+    }
+
+    /// Where logs live and the persisted verbose preference. Managed by Tauri.
+    pub struct LoggingState {
+        pub dir: std::path::PathBuf,
+        pub prefs_path: std::path::PathBuf,
+        pub handle: Option<logging::LoggingHandle>,
+    }
+
+    #[derive(serde::Serialize)]
+    pub struct SystemInfo {
+        pub os: &'static str,
+        pub os_family: &'static str,
+        pub arch: &'static str,
+        pub app_version: String,
+        pub tauri_version: &'static str,
+        pub webview_version: Option<String>,
+        pub exe_path: Option<String>,
+    }
+
+    #[tauri::command]
+    pub fn log_frontend(entries: Vec<logging::FrontendLogEntry>) {
+        for entry in entries.iter().take(logging::MAX_FRONTEND_BATCH) {
+            logging::write_frontend_entry(entry);
+        }
+        if entries.len() > logging::MAX_FRONTEND_BATCH {
+            tracing::warn!(
+                target: "web",
+                dropped = entries.len() - logging::MAX_FRONTEND_BATCH,
+                "frontend log batch truncated"
+            );
+        }
+    }
+
+    #[tauri::command]
+    pub fn get_log_info(state: tauri::State<'_, LoggingState>) -> Result<logging::LogInfo, String> {
+        let verbose = logging::read_verbose_flag(&state.prefs_path);
+        logging::log_info(&state.dir, verbose).map_err(|e| e.to_string())
+    }
+
+    #[tauri::command]
+    pub fn open_log_dir(
+        app: tauri::AppHandle,
+        state: tauri::State<'_, LoggingState>,
+    ) -> Result<(), String> {
+        use tauri_plugin_opener::OpenerExt;
+        std::fs::create_dir_all(&state.dir).map_err(|e| e.to_string())?;
+        app.opener()
+            .open_path(state.dir.to_string_lossy(), None::<&str>)
+            .map_err(|e| {
+                tracing::warn!(error = %e, "could not open log directory");
+                e.to_string()
+            })
+    }
+
+    #[tauri::command]
+    pub fn set_verbose_logging(
+        state: tauri::State<'_, LoggingState>,
+        enabled: bool,
+    ) -> Result<(), String> {
+        if let Some(handle) = &state.handle {
+            handle.set_verbose(enabled).map_err(|e| e.to_string())?;
+        }
+        logging::write_verbose_flag(&state.prefs_path, enabled).map_err(|e| e.to_string())?;
+        tracing::info!(verbose = enabled, "log level changed");
+        Ok(())
+    }
+
+    #[tauri::command]
+    pub fn read_log_tail(
+        state: tauri::State<'_, LoggingState>,
+        lines: u16,
+    ) -> Result<Vec<String>, String> {
+        logging::tail_newest(&state.dir, usize::from(lines)).map_err(|e| e.to_string())
+    }
+
+    #[tauri::command]
+    pub fn get_system_info(app: tauri::AppHandle) -> SystemInfo {
+        SystemInfo {
+            os: std::env::consts::OS,
+            os_family: std::env::consts::FAMILY,
+            arch: std::env::consts::ARCH,
+            app_version: app.package_info().version.to_string(),
+            tauri_version: tauri::VERSION,
+            webview_version: tauri::webview_version().ok(),
+            exe_path: std::env::current_exe()
+                .ok()
+                .map(|p| p.to_string_lossy().into_owned()),
+        }
+    }
+
+    /// Opens the WebView inspector for the calling window.
+    #[tauri::command]
+    pub fn open_devtools(window: tauri::WebviewWindow) {
+        tracing::info!(window = window.label(), "DevTools opened");
+        window.open_devtools();
+    }
+
+    /// Initializes logging during `setup`. Never fails: a broken log directory falls back
+    /// to stderr so the app still starts.
+    pub fn setup_logging(app: &tauri::App) -> LoggingState {
+        use tauri::{Emitter, Manager};
+
+        let fallback = std::env::temp_dir().join("com.apilab.desktop").join("logs");
+        let dir = app.path().app_log_dir().unwrap_or(fallback);
+        let prefs_path = app
+            .path()
+            .app_config_dir()
+            .unwrap_or_else(|_| dir.clone())
+            .join("logging.json");
+        let verbose = logging::read_verbose_flag(&prefs_path);
+
+        let handle = match logging::init_logging(&dir, verbose) {
+            Ok(handle) => Some(handle),
+            Err(error) => {
+                eprintln!("api-lab: file logging disabled: {error}");
+                let _ = tracing_subscriber::fmt().with_ansi(false).try_init();
+                None
+            }
+        };
+        logging::install_panic_hook();
+
+        let emitter = app.handle().clone();
+        logging::set_forward_sink(Box::new(move |entry| {
+            let _ = emitter.emit(logging::FORWARD_EVENT, entry);
+        }));
+
+        let info = app.package_info();
+        tracing::info!(
+            version = %info.version,
+            os = std::env::consts::OS,
+            arch = std::env::consts::ARCH,
+            webview = %tauri::webview_version().unwrap_or_else(|_| "unknown".into()),
+            verbose,
+            log_dir = %dir.display(),
+            exe = %std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default(),
+            "API Lab desktop starting"
+        );
+
+        LoggingState {
+            dir,
+            prefs_path,
+            handle,
+        }
     }
 
     #[tauri::command]
@@ -255,6 +437,9 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_process::init())
         .setup(|app| {
+            use tauri::Manager;
+            let logging_state = commands::setup_logging(app);
+            app.manage(logging_state);
             if let Err(error) = app
                 .handle()
                 .plugin(tauri_plugin_updater::Builder::new().build())
@@ -281,7 +466,14 @@ pub fn run() {
             toggle_maximize_window,
             close_window,
             is_window_maximized,
-            start_dragging_window
+            start_dragging_window,
+            log_frontend,
+            get_log_info,
+            open_log_dir,
+            set_verbose_logging,
+            read_log_tail,
+            get_system_info,
+            open_devtools
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

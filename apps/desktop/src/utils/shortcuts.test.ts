@@ -615,3 +615,13 @@ test('command palette: all three system tabs are reachable by name', () => {
   assert.ok(ids('variables').includes('open_environment'));
   assert.ok(ids('app settings').includes('open_settings'));
 });
+
+test('matchesShortcut: open_devtools via Ctrl+Shift+I, Cmd+Alt+I and F12', () => {
+  assert.equal(matchesShortcut({ key: 'I', ctrlKey: true, shiftKey: true }, 'open_devtools'), true);
+  assert.equal(matchesShortcut({ key: 'i', ctrlKey: true, shiftKey: true }, 'open_devtools'), true);
+  assert.equal(matchesShortcut({ key: 'i', metaKey: true, altKey: true }, 'open_devtools'), true);
+  assert.equal(matchesShortcut({ key: 'F12' }, 'open_devtools'), true);
+  assert.equal(matchesShortcut({ key: 'i', ctrlKey: true }, 'open_devtools'), false);
+  assert.equal(matchesShortcut({ key: 'I', shiftKey: true }, 'open_devtools'), false);
+  assert.equal(matchesShortcut({ key: 'I', ctrlKey: true, shiftKey: true, altKey: true }, 'open_devtools'), false);
+});

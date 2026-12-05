@@ -35,6 +35,7 @@ import {
   type PendingBatch,
   type RemoteCursor,
 } from '../utils/workflowCollab';
+import { logger } from '../utils/logger.ts';
 
 export type WorkflowCollabStatus = 'disabled' | 'connecting' | 'live' | 'offline';
 
@@ -261,7 +262,16 @@ export function useWorkflowCollab(options: UseWorkflowCollabOptions): WorkflowCo
         const msg = decodeCollabMessage(event.data);
         if (msg) handleMessage(msg);
       };
-      ws.onclose = () => {
+      ws.onclose = (event) => {
+        if (!disposed) {
+          logger.warn('collab', 'workflow collaboration socket closed, reconnecting', {
+            code: event.code,
+            reason: event.reason || undefined,
+            wasClean: event.wasClean,
+            attempt,
+            workflowId: options.workflowId,
+          });
+        }
         if (wsRef.current === ws) {
           wsRef.current = null;
           sessionRef.current = null;

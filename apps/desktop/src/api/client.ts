@@ -9,6 +9,16 @@ import {
   normalizeServerUrl,
   type ServerConnectionTestResult,
 } from '../utils/serverConfig';
+import {
+  ApiError,
+  executeApiRequest,
+  isApiError,
+  type ApiRequestOptions,
+} from '../utils/apiError.ts';
+import { logger } from '../utils/logger.ts';
+import type { ServerFailureInfo } from '../utils/diagnostics.ts';
+
+export { ApiError, isApiError, type ApiRequestOptions };
 
 export {
   getServerUrl,
@@ -44,44 +54,52 @@ export function notifyBackendStatus(unavailable: boolean) {
   }
 }
 
+/**
+ * Fired on `window` for every non-2xx response of a non-silent request.
+ * `detail` is the {@link ApiError}. The error toast stack listens for it.
+ */
+export const API_ERROR_EVENT = 'api_lab:api_error';
+
+export function notifyApiError(error: ApiError) {
+  if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+    window.dispatchEvent(new CustomEvent<ApiError>(API_ERROR_EVENT, { detail: error }));
+  }
+}
+
+/**
+ * Request to the API Lab server. Failures throw {@link ApiError} (status, path, server
+ * message, request ID, duration) and are written to the log file and DevTools console.
+ * Pass `{ silent: true }` for expected failures that should not raise an error toast.
+ */
 export async function apiRequest<T>(
   path: string,
-  options: RequestInit = {}
+  options: ApiRequestOptions = {}
 ): Promise<T> {
-  const token = getAuthToken();
-  const headers = new Headers(options.headers || {});
-  headers.set('Content-Type', 'application/json');
-
-  if (token) {
-    headers.set('Authorization', `Bearer ${token}`);
-  }
-
-  const apiBase = getApiBaseUrl();
-  let response: Response;
   try {
-    response = await fetch(`${apiBase}${path}`, {
-      ...options,
-      headers,
+    return await executeApiRequest<T>(path, options, {
+      fetch: (input, init) => fetch(input, init),
+      baseUrl: getApiBaseUrl(),
+      token: getAuthToken(),
+      logger,
+      onBackendStatus: notifyBackendStatus,
+      onHttpError: notifyApiError,
     });
-  } catch (err: any) {
-    notifyBackendStatus(true);
-    throw err;
-  }
-
-  notifyBackendStatus(false);
-
-  if (!response.ok) {
-    let errMsg = `Request failed: ${response.status} ${response.statusText}`;
-    try {
-      const errJson = await response.json();
-      if (errJson.error) {
-        errMsg = errJson.error;
-      }
-    } catch {
-      // fallback
+  } catch (error) {
+    if (isApiError(error) && error.kind === 'network') {
+      lastServerFailure = {
+        message: error.message,
+        method: error.method,
+        path: error.path,
+        timestamp: error.timestamp,
+      };
     }
-    throw new Error(errMsg);
+    throw error;
   }
+}
 
-  return response.json();
+let lastServerFailure: ServerFailureInfo | null = null;
+
+/** The most recent request that could not reach the server (for the server card's diagnostics). */
+export function getLastServerFailure(): ServerFailureInfo | null {
+  return lastServerFailure;
 }

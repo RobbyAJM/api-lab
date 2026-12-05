@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { logger } from '../utils/logger.ts';
 import {
   checkForAppUpdate,
   installAppUpdate,
@@ -178,6 +179,7 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
       }
     } catch (err) {
       const message = normalizeUpdaterError(err);
+      logger.warn('update', `update check failed: ${message}`, { source, error: err });
       const nowMs = Date.now();
 
       // If an update was already discovered, preserve the TopBar update affordance on
@@ -246,6 +248,7 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
         error: null,
       });
     } catch (err) {
+      logger.error('update', 'update download/install failed', { error: err });
       set({
         status: 'error',
         error: normalizeUpdaterError(err),
@@ -261,6 +264,7 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
       await cleanupActiveSessions();
       await relaunchApp();
     } catch (err) {
+      logger.error('update', 'restart to apply update failed', { error: err });
       set({
         status: 'error',
         error: normalizeUpdaterError(err),
