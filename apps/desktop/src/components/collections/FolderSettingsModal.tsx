@@ -28,6 +28,7 @@ import type {
   VariableResponse,
 } from '@api-lab/api-types';
 import { X, Settings, Shield, Save, Folder } from 'lucide-react';
+import { effectiveValue } from '../../utils/variableResolution';
 
 export const FolderSettingsModal: React.FC = () => {
   const queryClient = useQueryClient();
@@ -77,7 +78,7 @@ export const FolderSettingsModal: React.FC = () => {
   const activeVariables = React.useMemo(() => {
     const map: Record<string, string> = {};
     for (const v of envVars) {
-      map[v.key] = v.value;
+      map[v.key] = effectiveValue(v);
     }
     return map;
   }, [envVars]);

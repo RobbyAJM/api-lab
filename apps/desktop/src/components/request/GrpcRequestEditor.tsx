@@ -61,6 +61,7 @@ import {
   resolveInheritedAuth,
   getInheritedAuthHeader,
 } from '../../utils/folderSettings';
+import { effectiveValue } from '../../utils/variableResolution';
 
 function substituteVars(obj: any, vars: Record<string, string>): any {
   if (!obj || !vars) return obj;
@@ -158,7 +159,7 @@ export const GrpcRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
   const activeVariables = React.useMemo(() => {
     const map: Record<string, string> = {};
     for (const v of envVars) {
-      map[v.key] = v.value;
+      map[v.key] = effectiveValue(v);
     }
     Object.assign(map, hookVariableOverrides);
     return map;
@@ -174,13 +175,13 @@ export const GrpcRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
           staleTime: 5_000,
         });
         for (const v of fetched) {
-          activeVars[v.key] = v.value;
+          activeVars[v.key] = effectiveValue(v);
         }
       } catch {
         const cachedVars = queryClient.getQueryData<VariableResponse[]>(['variables', activeEnvironmentId]);
         if (cachedVars) {
           for (const v of cachedVars) {
-            activeVars[v.key] = v.value;
+            activeVars[v.key] = effectiveValue(v);
           }
         }
       }
@@ -942,7 +943,7 @@ export const GrpcRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
         {
           get: (path) => apiRequest(path),
           post: (path, body) => apiRequest(path, { method: 'POST', body: JSON.stringify(body) }),
-          patch: (path, body) => apiRequest(path, { method: 'PATCH', body: JSON.stringify(body) }),
+          put: (path, body) => apiRequest(path, { method: 'PUT', body: JSON.stringify(body) }),
         }
       );
       if (syncRes.syncedCount > 0) {
@@ -1099,7 +1100,7 @@ export const GrpcRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
         {
           get: (path) => apiRequest(path),
           post: (path, body) => apiRequest(path, { method: 'POST', body: JSON.stringify(body) }),
-          patch: (path, body) => apiRequest(path, { method: 'PATCH', body: JSON.stringify(body) }),
+          put: (path, body) => apiRequest(path, { method: 'PUT', body: JSON.stringify(body) }),
         }
       );
       if (syncRes.syncedCount > 0) {

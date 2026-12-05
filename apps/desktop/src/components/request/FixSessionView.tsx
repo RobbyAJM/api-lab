@@ -100,6 +100,7 @@ import {
   getEditorTabClass,
   resolveEndpointRename,
 } from '../../utils/endpointEditorChrome';
+import { effectiveValue } from '../../utils/variableResolution';
 
 const TRANSPORT_OPTIONS: Array<{
   value: FixTransport;
@@ -199,13 +200,13 @@ export const FixSessionView: React.FC<{ endpoint: Endpoint }> = ({ endpoint }) =
           ),
         staleTime: 5_000,
       });
-      for (const variable of fetched) activeVars[variable.key] = variable.value;
+      for (const variable of fetched) activeVars[variable.key] = effectiveValue(variable);
     } catch {
       const cached = queryClient.getQueryData<VariableResponse[]>([
         'variables',
         activeEnvironmentId,
       ]);
-      for (const variable of cached || []) activeVars[variable.key] = variable.value;
+      for (const variable of cached || []) activeVars[variable.key] = effectiveValue(variable);
     }
     return activeVars;
   }

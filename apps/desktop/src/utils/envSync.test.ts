@@ -2,98 +2,73 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { syncEnvironmentVariables, type EnvSyncApi } from './envSync.ts';
 
-test('syncEnvironmentVariables: creates new variable when key did not exist', async () => {
+function mockApi(existing: any[]) {
   const calls: { method: string; path: string; body?: any }[] = [];
-
-  const mockApi: EnvSyncApi = {
+  const api: EnvSyncApi = {
     get: async (path: string) => {
       calls.push({ method: 'GET', path });
-      return [{ id: 'var-1', key: 'EXISTING', value: 'old_val' }];
+      return existing as any;
     },
     post: async (path: string, body: any) => {
       calls.push({ method: 'POST', path, body });
-      return { id: 'var-2', ...body };
+      return body;
     },
-    patch: async (path: string, body: any) => {
-      calls.push({ method: 'PATCH', path, body });
-      return { id: 'patched', ...body };
+    put: async (path: string, body: any) => {
+      calls.push({ method: 'PUT', path, body });
+      return body;
     },
   };
+  return { api, calls };
+}
 
-  const originalVars = { EXISTING: 'old_val' };
-  const updatedVars = {
-    EXISTING: 'old_val',
-    nutrade_token: 'jwt_secret_token_123',
-  };
-
+test('syncEnvironmentVariables: new key is created with empty shared value and a local value', async () => {
+  const { api, calls } = mockApi([{ id: 'var-1', key: 'EXISTING', value: 'old_val', local_value: null }]);
   const res = await syncEnvironmentVariables(
-    originalVars,
-    updatedVars,
+    { EXISTING: 'old_val' },
+    { EXISTING: 'old_val', nutrade_token: 'jwt_secret_token_123' },
     'env-100',
-    mockApi
+    api
   );
 
   assert.equal(res.syncedCount, 1);
   assert.deepEqual(res.syncedKeys, ['nutrade_token']);
-
-  // Check POST call
   const postCall = calls.find((c) => c.method === 'POST');
   assert.ok(postCall);
   assert.equal(postCall.path, '/environments/env-100/variables');
   assert.deepEqual(postCall.body, {
     key: 'nutrade_token',
-    value: 'jwt_secret_token_123',
+    value: '',
     is_sensitive: false,
+    local_value: 'jwt_secret_token_123',
   });
 });
 
-test('syncEnvironmentVariables: updates existing variable when value changed', async () => {
-  const calls: { method: string; path: string; body?: any }[] = [];
-
-  const mockApi: EnvSyncApi = {
-    get: async (path: string) => {
-      calls.push({ method: 'GET', path });
-      return [{ id: 'var-jwt', key: 'nutrade_token', value: 'old_expired_jwt' }];
-    },
-    post: async (path: string, body: any) => {
-      calls.push({ method: 'POST', path, body });
-      return body;
-    },
-    patch: async (path: string, body: any) => {
-      calls.push({ method: 'PATCH', path, body });
-      return body;
-    },
-  };
-
-  const originalVars = { nutrade_token: 'old_expired_jwt' };
-  const updatedVars = { nutrade_token: 'new_refreshed_jwt' };
-
+test('syncEnvironmentVariables: existing key writes the local value, never the shared value', async () => {
+  const { api, calls } = mockApi([{ id: 'var-jwt', key: 'nutrade_token', value: 'shared_jwt', local_value: null }]);
   const res = await syncEnvironmentVariables(
-    originalVars,
-    updatedVars,
+    { nutrade_token: 'shared_jwt' },
+    { nutrade_token: 'new_refreshed_jwt' },
     'env-100',
-    mockApi
+    api
   );
 
   assert.equal(res.syncedCount, 1);
-  assert.deepEqual(res.syncedKeys, ['nutrade_token']);
+  assert.equal(calls.filter((c) => c.method === 'POST').length, 0);
+  const putCall = calls.find((c) => c.method === 'PUT');
+  assert.ok(putCall);
+  assert.equal(putCall.path, '/variables/var-jwt/local-value');
+  assert.deepEqual(putCall.body, { value: 'new_refreshed_jwt' });
+});
 
-  const patchCall = calls.find((c) => c.method === 'PATCH');
-  assert.ok(patchCall);
-  assert.equal(patchCall.path, '/variables/var-jwt');
-  assert.deepEqual(patchCall.body, { value: 'new_refreshed_jwt' });
+test('syncEnvironmentVariables: no call when the effective (local) value already matches', async () => {
+  const { api, calls } = mockApi([{ id: 'v', key: 'T', value: 'shared', local_value: 'mine' }]);
+  const res = await syncEnvironmentVariables({ T: 'shared' }, { T: 'mine' }, 'env-1', api);
+  assert.equal(res.syncedCount, 0);
+  assert.equal(calls.filter((c) => c.method === 'PUT').length, 0);
 });
 
 test('syncEnvironmentVariables: returns 0 when no variables changed or environment is null', async () => {
-  const mockApi: EnvSyncApi = {
-    get: async () => [],
-    post: async () => {},
-    patch: async () => {},
-  };
-
-  const res1 = await syncEnvironmentVariables({ A: '1' }, { A: '1' }, 'env-1', mockApi);
-  assert.equal(res1.syncedCount, 0);
-
-  const res2 = await syncEnvironmentVariables({ A: '1' }, { A: '2' }, null, mockApi);
-  assert.equal(res2.syncedCount, 0);
+  const { api } = mockApi([]);
+  assert.equal((await syncEnvironmentVariables({ A: '1' }, { A: '1' }, 'env-1', api)).syncedCount, 0);
+  assert.equal((await syncEnvironmentVariables({ A: '1' }, { A: '2' }, null, api)).syncedCount, 0);
 });

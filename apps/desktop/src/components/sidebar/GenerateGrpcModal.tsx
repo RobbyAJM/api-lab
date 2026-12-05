@@ -16,6 +16,7 @@ import {
 import { VariableInput } from '../common/VariableInput';
 import { X, RefreshCw, FolderPlus, Radio, CheckCircle2, AlertTriangle } from 'lucide-react';
 import type { VariableResponse } from '@api-lab/api-types';
+import { effectiveValue } from '../../utils/variableResolution';
 
 interface GenerateGrpcModalProps {
   collectionId: string;
@@ -71,7 +72,7 @@ export const GenerateGrpcModal: React.FC<GenerateGrpcModalProps> = ({
       ]);
       if (envVars) {
         for (const v of envVars) {
-          activeVariables[v.key] = v.value;
+          activeVariables[v.key] = effectiveValue(v);
         }
       } else {
         try {
@@ -79,7 +80,7 @@ export const GenerateGrpcModal: React.FC<GenerateGrpcModalProps> = ({
             `/environments/${activeEnvironmentId}/variables`
           );
           for (const v of fetched) {
-            activeVariables[v.key] = v.value;
+            activeVariables[v.key] = effectiveValue(v);
           }
         } catch {
           // ignore

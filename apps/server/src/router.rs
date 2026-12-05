@@ -111,6 +111,10 @@ pub fn create_router(state: SharedState) -> Router {
             "/variables/{id}",
             patch(environments::update_variable).delete(environments::delete_variable),
         )
+        .route(
+            "/variables/{id}/local-value",
+            put(environments::set_local_value).delete(environments::clear_local_value),
+        )
         // Saved Responses
         .route(
             "/endpoints/{id}/saved-response",

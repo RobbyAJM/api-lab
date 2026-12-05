@@ -254,3 +254,11 @@ test('tokenizeVariables: tokenizes locked gRPC server addresses with host and po
 
 
 
+
+test('tokenizeVariables: resolves to the local value when set', () => {
+  const tokens = tokenizeVariables('{{TOKEN}}', [
+    { id: 'v1', environment_id: 'e1', key: 'TOKEN', value: 'shared', local_value: 'mine', is_sensitive: false, created_at: '', updated_at: '' },
+  ]);
+  const v = tokens.find((t) => t.isVariable);
+  assert.equal(v?.value, 'mine');
+});

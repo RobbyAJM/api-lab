@@ -198,6 +198,8 @@ export interface VariableResponse {
   key: string;
   value: string;
   is_sensitive: boolean;
+  /** The signed-in user's private override; `null` = falls back to `value`. */
+  local_value?: string | null;
   created_at: string;
   updated_at: string;
 }

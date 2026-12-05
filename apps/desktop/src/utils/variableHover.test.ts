@@ -247,3 +247,17 @@ test('resolveVariableMeta: resolves gRPC address variables across environment sw
   assert.equal(prodMeta.environmentName, 'Production');
 });
 
+
+test('resolveVariableMeta: local value overrides the shared value', () => {
+  const vars: VariableResponse[] = [
+    { id: 'v1', environment_id: 'e1', key: 'TOKEN', value: 'shared', local_value: 'mine', is_sensitive: false, created_at: '', updated_at: '' },
+    { id: 'v2', environment_id: 'e1', key: 'HOST', value: 'h', local_value: null, is_sensitive: false, created_at: '', updated_at: '' },
+  ];
+  const token = resolveVariableMeta('TOKEN', vars);
+  assert.equal(token.value, 'mine');
+  assert.equal(token.isLocal, true);
+  assert.equal(token.sharedValue, 'shared');
+  const host = resolveVariableMeta('HOST', vars);
+  assert.equal(host.value, 'h');
+  assert.equal(host.isLocal, undefined);
+});

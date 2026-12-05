@@ -193,6 +193,16 @@ pub struct EnvironmentVariable {
     pub updated_at: DateTime<Utc>,
 }
 
+/// A user's private override of an [`EnvironmentVariable`] value.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EnvironmentVariableLocalValue {
+    pub variable_id: Uuid,
+    pub user_id: Uuid,
+    pub value_encrypted: String,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SavedResponse {
     pub id: Uuid,

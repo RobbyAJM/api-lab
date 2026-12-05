@@ -170,6 +170,7 @@ import { WorkflowCollabCursors } from './WorkflowCollabCursors';
 import { EndpointConflictAlert } from '../request/EndpointConflictAlert';
 import { useWorkflowCollab } from '../../hooks/useWorkflowCollab';
 import { clientToFlowPoint } from '../../utils/workflowCollab';
+import { effectiveValue } from '../../utils/variableResolution';
 
 const NODE_TYPES = {
   workflowNode: WorkflowNodeCard,
@@ -559,7 +560,7 @@ const WorkflowEditorInner: React.FC<{ workflow: Workflow }> = ({ workflow }) => 
 
   const activeVariables = useMemo(() => {
     const map: Record<string, string> = {};
-    for (const v of envVars) map[v.key] = v.value;
+    for (const v of envVars) map[v.key] = effectiveValue(v);
     for (const v of definition.variables || []) {
       if (v.enabled !== false && v.key?.trim()) map[v.key.trim()] = v.value;
     }
@@ -1366,7 +1367,7 @@ const WorkflowEditorInner: React.FC<{ workflow: Workflow }> = ({ workflow }) => 
     setConsoleRequestedStepId(null);
 
     const envMap: Record<string, string> = {};
-    for (const v of envVars) envMap[v.key] = v.value;
+    for (const v of envVars) envMap[v.key] = effectiveValue(v);
 
     const runStartSnapshot = {
       workflowVersion: currentVersionRef.current,
@@ -1408,8 +1409,8 @@ const WorkflowEditorInner: React.FC<{ workflow: Workflow }> = ({ workflow }) => 
                 get: (path) => apiRequest(path),
                 post: (path, body) =>
                   apiRequest(path, { method: 'POST', body: JSON.stringify(body) }),
-                patch: (path, body) =>
-                  apiRequest(path, { method: 'PATCH', body: JSON.stringify(body) }),
+                put: (path, body) =>
+                  apiRequest(path, { method: 'PUT', body: JSON.stringify(body) }),
               })
                 .then((syncRes) => {
                   queryClient.invalidateQueries({

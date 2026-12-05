@@ -1,4 +1,5 @@
 import type { VariableResponse } from '@api-lab/api-types';
+import { effectiveValue } from './variableResolution.ts';
 
 export interface VariableToken {
   text: string;
@@ -22,7 +23,7 @@ function hasVariable(name: string, env?: VariableSource): { exists: boolean; val
   }
   if (Array.isArray(env)) {
     const found = env.find((v) => v.key === name);
-    return found ? { exists: true, value: found.value } : { exists: false };
+    return found ? { exists: true, value: effectiveValue(found) } : { exists: false };
   }
   if (env instanceof Set) {
     return { exists: env.has(name) };

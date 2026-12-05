@@ -51,7 +51,7 @@ export const VariableHoverCard: React.FC<VariableHoverCardProps> = ({
   const meta = resolveVariableMeta(varName, variables, activeEnv);
 
   const cardWidth = 290;
-  const cardHeight = meta.exists ? 130 : 110;
+  const cardHeight = meta.exists ? (meta.isLocal ? 150 : 130) : 110;
 
   const pos = calculateHoverCardPosition(
     rect,
@@ -73,7 +73,9 @@ export const VariableHoverCard: React.FC<VariableHoverCardProps> = ({
   function handleEdit() {
     openEditVariableModal({
       key: varName,
-      value: meta.value,
+      // The modal edits the shared value and the local value separately.
+      value: meta.isLocal ? meta.sharedValue : meta.value,
+      localValue: meta.localValue ?? null,
       isSensitive: meta.isSensitive,
       variableId: meta.id,
       environmentId: meta.environmentId,
@@ -142,7 +144,17 @@ export const VariableHoverCard: React.FC<VariableHoverCardProps> = ({
         {meta.exists ? (
           <div>
             <div className="flex items-center justify-between text-[10px] text-zinc-400 mb-1">
-              <span>Current value</span>
+              <span className="flex items-center gap-1.5">
+                Current value
+                {meta.isLocal && (
+                  <span
+                    className="font-mono text-[9px] uppercase tracking-wider text-primary"
+                    title="Your local value overrides the shared value"
+                  >
+                    local
+                  </span>
+                )}
+              </span>
               {meta.isSensitive && (
                 <button
                   type="button"
@@ -171,6 +183,16 @@ export const VariableHoverCard: React.FC<VariableHoverCardProps> = ({
                 {copied ? <Check size={11} className="text-emerald-400" /> : <Copy size={11} />}
               </button>
             </div>
+            {meta.isLocal && (
+              <div className="mt-1 flex items-center gap-1.5 font-mono text-[10px] text-zinc-500 min-w-0">
+                <span className="flex-shrink-0">shared</span>
+                <span className="truncate">
+                  {meta.isSensitive && !revealed
+                    ? maskSensitiveValue(meta.sharedValue ?? '')
+                    : meta.sharedValue || '<empty>'}
+                </span>
+              </div>
+            )}
           </div>
         ) : (
           <div className="flex items-center gap-1.5 text-rose-300 text-[11px] py-1">
