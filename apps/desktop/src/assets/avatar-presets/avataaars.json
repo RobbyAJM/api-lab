@@ -1,0 +1,452 @@
+{
+  "presets": [
+    {
+      "id": "happy",
+      "name": "Happy",
+      "summary": "Friendly faces, nobody sad or angry.",
+      "description": "The tag `mood:positive` filters the brows, eyes and mouths. Clothes in bright colors.",
+      "options": {
+        "tags": ["mood:positive"],
+        "clothesVariant": ["shirtCrewNeck", "shirtVNeck", "hoodie", "overall"],
+        "clothesColor": ["ffc93c", "ff8a5c", "ff6f91", "5ec9a4"]
+      }
+    },
+    {
+      "id": "masculine",
+      "name": "Masculine",
+      "summary": "Short hair, and a beard or a mustache on many.",
+      "description": "Tags pick short hair or none and allow beards. Headwear is out.",
+      "options": {
+        "tags": [
+          "hairLength",
+          "hairLength:short",
+          "hairLength:bald",
+          "facialHair",
+          "!headwear",
+          "!accessory",
+          "mood:positive"
+        ],
+        "facialHairProbability": 60
+      }
+    },
+    {
+      "id": "feminine",
+      "name": "Feminine",
+      "summary": "Medium and long hair.",
+      "description": "Tags pick medium and long hair and leave out beards. Headwear is out.",
+      "options": {
+        "tags": [
+          "hairLength",
+          "hairLength:long",
+          "hairLength:medium",
+          "!facialHair",
+          "!headwear",
+          "mood:positive"
+        ],
+        "clothesVariant": [
+          "shirtScoopNeck",
+          "shirtVNeck",
+          "overall",
+          "blazerAndSweater"
+        ]
+      }
+    },
+    {
+      "id": "hats",
+      "name": "Hats",
+      "summary": "Winter hats and a fedora.",
+      "description": "Headwear is part of the top component, so one option puts a hat on everyone.",
+      "options": {
+        "topVariant": [
+          "hat",
+          "winterHat1",
+          "winterHat02",
+          "winterHat03",
+          "winterHat04"
+        ]
+      }
+    },
+    {
+      "id": "head-coverings",
+      "name": "Head Coverings",
+      "summary": "Headscarves and turbans.",
+      "description": "The two head coverings of the style, in the colors of the hats.",
+      "options": {
+        "topVariant": ["hijab", "turban"]
+      }
+    },
+    {
+      "id": "sunglasses",
+      "name": "Sunglasses",
+      "summary": "Dark glasses on every face.",
+      "description": "One avatar in ten wears something on the face by default. Tags narrow that down to sunglasses, and the probability gives them to everyone. Black clothes go with them.",
+      "options": {
+        "tags": ["eyewear:sunglasses"],
+        "accessoriesProbability": 100,
+        "accessoriesColor": ["262e33"],
+        "clothesColor": ["262e33"],
+        "clothesVariant": ["shirtCrewNeck", "hoodie", "blazerAndShirt"],
+        "hairColor": ["2c1b18", "4a312c", "724133"]
+      }
+    },
+    {
+      "id": "blazers",
+      "name": "Blazers",
+      "summary": "Jackets in navy and gray.",
+      "description": "Two of the nine outfits have a blazer. The color option covers all of them.",
+      "options": {
+        "clothesVariant": ["blazerAndShirt", "blazerAndSweater"],
+        "clothesColor": ["25557c", "3c4f5c", "929598"]
+      }
+    },
+    {
+      "id": "muted",
+      "name": "Muted",
+      "summary": "Dusty clothes, everything else untouched.",
+      "description": "The style dresses everyone in fourteen colors, most of them fully saturated. These are the same garments in tones that hold still, which helps when a table shows thirty avatars. The printed expressions come out as well, the ones Sepia lists: a red tongue or a green mouth undoes a quiet palette on its own.",
+      "options": {
+        "eyesVariant": [
+          "closed",
+          "default",
+          "eyeRoll",
+          "happy",
+          "side",
+          "squint",
+          "surprised",
+          "wink",
+          "winkWacky",
+          "xDizzy"
+        ],
+        "mouthVariant": [
+          "default",
+          "disbelief",
+          "eating",
+          "grimace",
+          "sad",
+          "serious",
+          "twinkle"
+        ],
+        "topVariant": [
+          "bigHair",
+          "bob",
+          "bun",
+          "curly",
+          "curvy",
+          "dreads",
+          "dreads01",
+          "dreads02",
+          "frizzle",
+          "fro",
+          "hat",
+          "hijab",
+          "longButNotTooLong",
+          "miaWallace",
+          "shaggy",
+          "shaggyMullet",
+          "shavedSides",
+          "shortCurly",
+          "shortFlat",
+          "shortRound",
+          "shortWaved",
+          "sides",
+          "straight01",
+          "straight02",
+          "straightAndStrand",
+          "theCaesar",
+          "theCaesarAndSidePart",
+          "turban",
+          "winterHat02",
+          "winterHat03",
+          "winterHat04",
+          "winterHat1"
+        ],
+        "clothesColor": [
+          "6b705c",
+          "a5a58d",
+          "b98b73",
+          "7c9082",
+          "8e9aaf",
+          "9c6b58",
+          "8a7f6d"
+        ]
+      }
+    },
+    {
+      "id": "electric",
+      "name": "Electric",
+      "summary": "Neon instead of the shipped colors.",
+      "description": "Colors past anything the style ships. The background stays as it is.",
+      "options": {
+        "clothesColor": [
+          "ff2e88",
+          "00e5ff",
+          "7cff00",
+          "ffe600",
+          "ff6a00",
+          "b400ff"
+        ]
+      }
+    },
+    {
+      "id": "duotone",
+      "name": "Duotone",
+      "summary": "Three steps of one blue.",
+      "description": "Pale skin, mid shirt, dark hair, all the same hue. Every avatar in a set shares them, so only the haircut and the expression separate two of them.",
+      "options": {
+        "backgroundColor": ["e6ecef"],
+        "skinColor": ["9ec9e8"],
+        "hairColor": ["1d3d52"],
+        "facialHairColor": ["1d3d52"],
+        "clothesColor": ["37718e"],
+        "hatColor": ["1d3d52"],
+        "accessoriesColor": ["1d3d52"],
+        "eyesVariant": [
+          "closed",
+          "default",
+          "eyeRoll",
+          "happy",
+          "side",
+          "squint",
+          "surprised",
+          "wink",
+          "winkWacky",
+          "xDizzy"
+        ],
+        "mouthVariant": [
+          "default",
+          "disbelief",
+          "eating",
+          "grimace",
+          "sad",
+          "serious",
+          "twinkle"
+        ],
+        "topVariant": [
+          "bigHair",
+          "bob",
+          "bun",
+          "curly",
+          "curvy",
+          "dreads",
+          "dreads01",
+          "dreads02",
+          "frizzle",
+          "fro",
+          "hat",
+          "hijab",
+          "longButNotTooLong",
+          "miaWallace",
+          "shaggy",
+          "shaggyMullet",
+          "shavedSides",
+          "shortCurly",
+          "shortFlat",
+          "shortRound",
+          "shortWaved",
+          "sides",
+          "straight01",
+          "straight02",
+          "straightAndStrand",
+          "theCaesar",
+          "theCaesarAndSidePart",
+          "turban",
+          "winterHat02",
+          "winterHat03",
+          "winterHat04",
+          "winterHat1"
+        ]
+      }
+    },
+    {
+      "id": "sunrise",
+      "name": "Sunrise",
+      "summary": "A warm gradient behind the portrait.",
+      "description": "Shows the gradient background options: two colors, a linear fill and a fixed angle. Both stops stay light, so the hair keeps its edge against them.",
+      "options": {
+        "backgroundColor": ["ffd5a8", "ff9db4"],
+        "backgroundColorFill": "linear",
+        "backgroundColorAngle": 45
+      }
+    },
+    {
+      "id": "pastel-wall",
+      "name": "Pastel Wall",
+      "summary": "A soft ground behind the shoulders.",
+      "description": "The style ships no background at all. Six pale colors give each avatar a tile without competing with the clothes.",
+      "options": {
+        "backgroundColor": [
+          "b6e3f4",
+          "c0aede",
+          "d1d4f9",
+          "ffd5dc",
+          "ffdfbf",
+          "d9f2d9"
+        ]
+      }
+    },
+    {
+      "id": "bold-pop",
+      "name": "Bold Pop",
+      "summary": "Six saturated grounds behind the shoulders.",
+      "description": "The style requires clothes, hair and skin to differ from the background, so it picks its way around whatever you put behind it rather than clashing with it.",
+      "options": {
+        "backgroundColor": [
+          "ff2e63",
+          "00c2a8",
+          "ffb300",
+          "3d5afe",
+          "8e24aa",
+          "00e676"
+        ]
+      }
+    },
+    {
+      "id": "night-shift",
+      "name": "Dark",
+      "summary": "Near black ground for dark interfaces.",
+      "description": "The colors in front of it are the ones that stay clear of the ground.",
+      "options": {
+        "backgroundColor": ["16161a"],
+        "clothesColor": ["e6e6e6", "b1e2ff", "a7ffc4", "ffffb1", "ffafb9"]
+      }
+    },
+    {
+      "id": "sepia",
+      "name": "Sepia",
+      "summary": "One brown ramp across every layer.",
+      "description": "Six color groups moved onto one ramp. The tops with printed color come out, along with the crying eyes and the mouths that open onto a pink tongue, since no option reaches any of those.",
+      "options": {
+        "backgroundColor": ["ede2ce"],
+        "skinColor": ["d9bd94", "c4a377", "a8865a", "8a6a43", "e3cdb0"],
+        "hairColor": ["3a2916", "4a3018", "5c4223", "7d6038", "a08256"],
+        "facialHairColor": ["3a2916", "4a3018", "5c4223"],
+        "clothesColor": ["8a6a3c", "6d5031", "a88b60", "5a4227"],
+        "hatColor": ["6d5031", "8a6a3c"],
+        "accessoriesColor": ["4a3018", "7d6038"],
+        "eyesVariant": [
+          "closed",
+          "default",
+          "eyeRoll",
+          "happy",
+          "side",
+          "squint",
+          "surprised",
+          "wink",
+          "winkWacky",
+          "xDizzy"
+        ],
+        "mouthVariant": [
+          "default",
+          "disbelief",
+          "eating",
+          "grimace",
+          "sad",
+          "serious",
+          "twinkle"
+        ],
+        "topVariant": [
+          "bigHair",
+          "bob",
+          "bun",
+          "curly",
+          "curvy",
+          "dreads",
+          "dreads01",
+          "dreads02",
+          "frizzle",
+          "fro",
+          "hat",
+          "hijab",
+          "longButNotTooLong",
+          "miaWallace",
+          "shaggy",
+          "shaggyMullet",
+          "shavedSides",
+          "shortCurly",
+          "shortFlat",
+          "shortRound",
+          "shortWaved",
+          "sides",
+          "straight01",
+          "straight02",
+          "straightAndStrand",
+          "theCaesar",
+          "theCaesarAndSidePart",
+          "turban",
+          "winterHat02",
+          "winterHat03",
+          "winterHat04",
+          "winterHat1"
+        ]
+      }
+    },
+    {
+      "id": "greyscale",
+      "name": "Greyscale",
+      "summary": "Everything in grays.",
+      "description": "Left out, because no option reaches their colors: some eyes, some mouths and some tops.",
+      "options": {
+        "accessoriesColor": ["2d2d2d", "959595", "bdbdbd", "e6e6e6", "ffffff"],
+        "clothesColor": ["2d2d2d", "959595", "bdbdbd", "e6e6e6", "ffffff"],
+        "facialHairColor": ["202020", "505050", "8d8d8d", "b8b8b8", "e3e3e3"],
+        "hairColor": ["202020", "505050", "8d8d8d", "b8b8b8", "e3e3e3"],
+        "hatColor": ["2d2d2d", "959595", "bdbdbd", "e6e6e6", "ffffff"],
+        "skinColor": ["4b4b4b", "9d9d9d", "b4b4b4", "d5d5d5", "e2e2e2"],
+        "eyesVariant": [
+          "closed",
+          "default",
+          "eyeRoll",
+          "happy",
+          "side",
+          "squint",
+          "surprised",
+          "wink",
+          "winkWacky",
+          "xDizzy"
+        ],
+        "mouthVariant": [
+          "default",
+          "disbelief",
+          "grimace",
+          "sad",
+          "serious",
+          "twinkle"
+        ],
+        "topVariant": [
+          "bigHair",
+          "bob",
+          "bun",
+          "curly",
+          "curvy",
+          "dreads",
+          "dreads01",
+          "dreads02",
+          "frizzle",
+          "fro",
+          "hat",
+          "hijab",
+          "longButNotTooLong",
+          "miaWallace",
+          "shaggy",
+          "shaggyMullet",
+          "shavedSides",
+          "shortCurly",
+          "shortFlat",
+          "shortRound",
+          "shortWaved",
+          "sides",
+          "straight01",
+          "straight02",
+          "straightAndStrand",
+          "theCaesar",
+          "theCaesarAndSidePart",
+          "turban",
+          "winterHat02",
+          "winterHat03",
+          "winterHat04",
+          "winterHat1"
+        ]
+      }
+    }
+  ]
+}

@@ -1,0 +1,157 @@
+{
+  "presets": [
+    {
+      "id": "happy",
+      "name": "Happy",
+      "summary": "Friendly faces, nobody sad or angry.",
+      "description": "The tag `mood:positive` filters the brows, eyes and mouths.",
+      "options": {
+        "tags": ["mood:positive"]
+      }
+    },
+    {
+      "id": "duotone",
+      "name": "Duotone",
+      "summary": "One blue complexion, shared by everyone.",
+      "description": "A single color across a whole set, so nothing but the brows, eyes and mouth tells two avatars apart. It commits everyone to one complexion, which is the point here and would be a problem anywhere else.",
+      "options": {
+        "backgroundColor": ["9ec9e8"],
+        "eyesVariant": [
+          "closed",
+          "default",
+          "eyeRoll",
+          "happy",
+          "side",
+          "squint",
+          "surprised",
+          "wink",
+          "winkWacky",
+          "xDizzy"
+        ],
+        "mouthVariant": [
+          "default",
+          "disbelief",
+          "eating",
+          "grimace",
+          "sad",
+          "serious",
+          "twinkle"
+        ]
+      }
+    },
+    {
+      "id": "cool",
+      "name": "Cool",
+      "summary": "Blues, teals and violets only.",
+      "description": "Half the color wheel, and the counterpart to Warm. Two groups of accounts can be told apart by temperature without a second badge. The printed expressions come out with them, since a red tongue pulls warm against every color here.",
+      "options": {
+        "eyesVariant": [
+          "closed",
+          "default",
+          "eyeRoll",
+          "happy",
+          "side",
+          "squint",
+          "surprised",
+          "wink",
+          "winkWacky",
+          "xDizzy"
+        ],
+        "mouthVariant": [
+          "default",
+          "disbelief",
+          "eating",
+          "grimace",
+          "sad",
+          "serious",
+          "twinkle"
+        ],
+        "backgroundColor": ["7dd3fc", "5eead4", "a5b4fc", "c4b5fd", "67e8f9"]
+      }
+    },
+    {
+      "id": "warm",
+      "name": "Warm",
+      "summary": "Reds, oranges and golds only.",
+      "description": "The other half of the same wheel. The style's own palette already leans this way, so this is the smaller step of the two.",
+      "options": {
+        "backgroundColor": ["fdba74", "fcd34d", "fca5a5", "fb923c", "f9a8d4"]
+      }
+    },
+    {
+      "id": "electric",
+      "name": "Electric",
+      "summary": "Neon faces, features left dark.",
+      "description": "The same group past the end of its scale. The brows and mouth are dark and heavy enough to stay legible on top of any of these.",
+      "options": {
+        "backgroundColor": [
+          "ff2e88",
+          "00e5ff",
+          "7cff00",
+          "ffe600",
+          "ff6a00",
+          "b400ff"
+        ]
+      }
+    },
+    {
+      "id": "sepia",
+      "name": "Sepia",
+      "summary": "One warm ramp, face and features.",
+      "description": "Since the background is the complexion here, a monochrome set commits everyone to the same four tones. The cartoon extremes come out too, for the reason Plain gives.",
+      "options": {
+        "backgroundColor": ["e3c39c", "cba87e", "ad8659", "8a6a43"],
+        "eyesVariant": [
+          "closed",
+          "default",
+          "eyeRoll",
+          "happy",
+          "side",
+          "squint",
+          "surprised",
+          "wink",
+          "winkWacky",
+          "xDizzy"
+        ],
+        "mouthVariant": [
+          "default",
+          "disbelief",
+          "eating",
+          "grimace",
+          "sad",
+          "serious",
+          "twinkle"
+        ]
+      }
+    },
+    {
+      "id": "greyscale",
+      "name": "Greyscale",
+      "summary": "Everything in grays.",
+      "description": "Left out, because no option reaches their colors: some eyes and some mouths.",
+      "options": {
+        "backgroundColor": ["4b4b4b", "9d9d9d", "b4b4b4", "d5d5d5", "e2e2e2"],
+        "eyesVariant": [
+          "closed",
+          "default",
+          "eyeRoll",
+          "happy",
+          "side",
+          "squint",
+          "surprised",
+          "wink",
+          "winkWacky",
+          "xDizzy"
+        ],
+        "mouthVariant": [
+          "default",
+          "disbelief",
+          "grimace",
+          "sad",
+          "serious",
+          "twinkle"
+        ]
+      }
+    }
+  ]
+}

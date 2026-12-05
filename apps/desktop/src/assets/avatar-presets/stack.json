@@ -1,0 +1,105 @@
+{
+  "presets": [
+    {
+      "id": "pebbles",
+      "name": "Pebbles",
+      "summary": "Round stones only.",
+      "description": "Pebbles, lenses and pills, with a ball or an egg on top. In the grays of a river.",
+      "options": {
+        "stoneVariant": ["pebble", "lens", "pill"],
+        "capVariant": ["ball", "egg", "drop"],
+        "stoneLightColor": ["d5dde3", "dcd8cf"],
+        "stoneMidColor": ["8fa3b0", "a39a8c"],
+        "stoneDeepColor": ["4a5c69", "5c554a"]
+      }
+    },
+    {
+      "id": "bricks",
+      "name": "Bricks",
+      "summary": "Blocks and slabs.",
+      "description": "The stones with corners. In the reds of clay.",
+      "options": {
+        "stoneVariant": ["block", "trapezoid"],
+        "capVariant": ["cube", "slab"],
+        "stoneLightColor": ["f0c9a8", "e8b48f"],
+        "stoneMidColor": ["c8744a", "b5623d"],
+        "stoneDeepColor": ["7a3a22", "8a4628"]
+      }
+    },
+    {
+      "id": "tower",
+      "name": "Tower",
+      "summary": "Only the tall piles.",
+      "description": "Four of the eleven layouts stack four stones or more. Kept on their own, every avatar is a column, and the width of each stone becomes the thing that separates one from the next.",
+      "options": {
+        "pilesVariant": ["tower", "five", "four", "fourLean"]
+      }
+    },
+    {
+      "id": "electric",
+      "name": "Electric",
+      "summary": "Stones past anything the style ships.",
+      "description": "The same lever the other way. The ground goes near black so the pile reads as lit rather than printed, and the deep tone has to come up with it: the shipped one is dark enough to lose the bottom stone against the ground.",
+      "options": {
+        "backgroundColor": ["0f0f12"],
+        "stoneLightColor": ["7cff00", "00e5ff", "ffe600"],
+        "stoneMidColor": ["ff2e88", "b400ff", "ff6a00"],
+        "stoneDeepColor": ["c72a8c", "2a8cc7", "c77a2a"]
+      }
+    },
+    {
+      "id": "duotone",
+      "name": "Duotone",
+      "summary": "Three steps of one indigo.",
+      "description": "Background and all three stones take the same hue at four lightnesses, which is as close to a single color as a pile of stones can get and still read as stacked.",
+      "options": {
+        "backgroundColor": ["eaecf7"],
+        "stoneLightColor": ["c8cdea"],
+        "stoneMidColor": ["7d86c0"],
+        "stoneDeepColor": ["343c78"]
+      }
+    },
+    {
+      "id": "stencil",
+      "name": "Dark",
+      "summary": "Near black ground for dark interfaces.",
+      "description": "One ground for everyone, and the avatars stay as they are.",
+      "options": {
+        "backgroundColor": ["16161c"]
+      }
+    },
+    {
+      "id": "sepia",
+      "name": "Sepia",
+      "summary": "Three steps of warm brown.",
+      "description": "The style keeps a light, a mid and a deep tone and hands them out down the pile. A monochrome set moves all three at once and leaves the arrangement alone.",
+      "options": {
+        "backgroundColor": ["f0e7d9"],
+        "stoneLightColor": ["e3d2b4"],
+        "stoneMidColor": ["b08e66"],
+        "stoneDeepColor": ["6b4a2e"]
+      }
+    },
+    {
+      "id": "greyscale",
+      "name": "Greyscale",
+      "summary": "Three steps of grey.",
+      "description": "The same three step ladder without any hue. Useful for a print stylesheet or anywhere color would carry meaning it should not.",
+      "options": {
+        "backgroundColor": ["efeff1"],
+        "stoneLightColor": ["dcdce0"],
+        "stoneMidColor": ["a0a0a6"],
+        "stoneDeepColor": ["4a4a50"]
+      }
+    },
+    {
+      "id": "close-up",
+      "name": "Close Up",
+      "summary": "Scaled in, so the pile fills the frame.",
+      "description": "Uses scale rather than color. The bottom stone runs past the edge, which reads better at the size a comment thread gives an avatar.",
+      "options": {
+        "scale": 1.3
+      }
+    }
+  ]
+}

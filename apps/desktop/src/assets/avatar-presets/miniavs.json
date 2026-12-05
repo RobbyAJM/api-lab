@@ -1,0 +1,133 @@
+{
+  "presets": [
+    {
+      "id": "happy",
+      "name": "Happy",
+      "summary": "Friendly faces, nobody sad or angry.",
+      "description": "The tag `mood:positive` filters the eyes. Shirts in bright colors.",
+      "options": {
+        "tags": ["mood:positive"],
+        "blushProbability": 100,
+        "bodyColor": ["ffc93c", "ff6f91", "5ec9a4"]
+      }
+    },
+    {
+      "id": "masculine",
+      "name": "Masculine",
+      "summary": "Short hair, and a beard or a mustache on many.",
+      "description": "Tags pick short hair or none and allow beards. Nobody blushes, and the shirts are dark.",
+      "options": {
+        "tags": [
+          "hairLength",
+          "hairLength:short",
+          "hairLength:bald",
+          "facialHair",
+          "!headwear",
+          "mood:positive"
+        ],
+        "mustacheProbability": 65,
+        "blushProbability": 0,
+        "bodyColor": ["2f4b7c", "3f5f4a", "4a4a52"]
+      }
+    },
+    {
+      "id": "feminine",
+      "name": "Feminine",
+      "summary": "Medium and long hair.",
+      "description": "Tags pick medium and long hair and leave out beards. Everyone blushes.",
+      "options": {
+        "tags": [
+          "hairLength",
+          "hairLength:long",
+          "hairLength:medium",
+          "!facialHair",
+          "mood:positive"
+        ],
+        "blushProbability": 100,
+        "bodyColor": ["c2567f", "8f5cb0", "e58f6b"]
+      }
+    },
+    {
+      "id": "glasses",
+      "name": "Glasses",
+      "summary": "Glasses on every face.",
+      "description": "One in five wears glasses by default.",
+      "options": {
+        "glassesProbability": 100,
+        "bodyVariant": ["golf"],
+        "bodyColor": ["ffffff", "2f4b7c"]
+      }
+    },
+    {
+      "id": "terracotta",
+      "name": "Terracotta",
+      "summary": "A warm red-brown set built around the fixed mouth.",
+      "description": "Not quite a sepia. Miniavs paints the inside of both mouths a pink-red that no option reaches, so a brown or grey set keeps one loud spot. This leans the whole palette red instead, which takes that color in rather than fighting it. The blush and the pink hair tie still switch off.",
+      "options": {
+        "backgroundColor": ["e7cdbd"],
+        "skinColor": ["dcae95", "c08e77", "9c6b58"],
+        "hairColor": ["6b3529", "8a4433", "4a231c"],
+        "bodyColor": ["a85440", "8f4436", "c26850"],
+        "blushProbability": 0,
+        "hairVariant": [
+          "balndess",
+          "classic01",
+          "classic02",
+          "curly",
+          "elvis",
+          "long",
+          "slaughter",
+          "stylish"
+        ]
+      }
+    },
+    {
+      "id": "sunrise",
+      "name": "Sunrise",
+      "summary": "A warm gradient behind, everything else untouched.",
+      "description": "Shows the gradient background options: two colors, a linear fill and a fixed angle. The seed still decides which of the two ends up on top.",
+      "options": {
+        "backgroundColor": ["ffd9b0", "ffa8bf"],
+        "backgroundColorFill": "linear",
+        "backgroundColorAngle": 135
+      }
+    },
+    {
+      "id": "pastel-wall",
+      "name": "Pastel Wall",
+      "summary": "Five soft backgrounds, everything else untouched.",
+      "description": "Changes nothing about the people, only what they stand in front of. The lightest way to make a set of avatars feel like it belongs together.",
+      "options": {
+        "backgroundColor": ["ffe3ea", "e3edff", "e2f5e9", "fdf1d4", "efe6ff"]
+      }
+    },
+    {
+      "id": "bold-pop",
+      "name": "Bold Pop",
+      "summary": "Saturated backgrounds, loud on purpose.",
+      "description": "The loud counterpart to Pastel Wall.",
+      "options": {
+        "backgroundColor": ["ff5d8f", "ffb703", "43aa8b", "4d96ff", "b57bff"]
+      }
+    },
+    {
+      "id": "night-shift",
+      "name": "Dark",
+      "summary": "Near black ground for dark interfaces.",
+      "description": "The colors in front of it are the ones that stay clear of the ground.",
+      "options": {
+        "backgroundColor": ["16161c"],
+        "bodyColor": ["dfe3f5", "c9d6e8", "e8dcc4"]
+      }
+    },
+    {
+      "id": "close-up",
+      "name": "Close Up",
+      "summary": "Zoomed in on the face.",
+      "description": "A larger scale, so more of the tile is filled.",
+      "options": {
+        "scale": 1.2
+      }
+    }
+  ]
+}

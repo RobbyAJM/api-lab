@@ -1,0 +1,105 @@
+{
+  "presets": [
+    {
+      "id": "few-cuts",
+      "name": "Few Cuts",
+      "summary": "Three bands per shape.",
+      "description": "The calmest way to cut a shape.",
+      "options": {
+        "cutsVariant": ["tri", "triFan"],
+        "shapeVariant": ["disc", "egg", "pill", "squircle"]
+      }
+    },
+    {
+      "id": "shattered",
+      "name": "Shattered",
+      "summary": "Only the widest offsets.",
+      "description": "Four of the sixteen cut patterns push the bands as far sideways as the style goes. Kept on their own, the silhouette stops being readable as one shape, which is the far end of what the style is for.",
+      "options": {
+        "cutsVariant": ["triDeep", "quadDeep", "fiveDeep", "sixDeep"]
+      }
+    },
+    {
+      "id": "muted",
+      "name": "Muted",
+      "summary": "Dusty bodies instead of the shipped twelve.",
+      "description": "The shipped palette is a full hue circle at one saturation. These are the same shapes in tones that hold still, which suits a list where a dozen appear at once.",
+      "options": {
+        "backgroundColor": ["ebe7df"],
+        "bodyColor": [
+          "6b705c",
+          "9c6b58",
+          "5f6a72",
+          "7c6a72",
+          "63705f",
+          "8a7a5e"
+        ]
+      }
+    },
+    {
+      "id": "electric",
+      "name": "Electric",
+      "summary": "Bodies past anything the style ships.",
+      "description": "The same lever the other way. The ground goes near black so the top band, which is the palest one, reads as lit rather than printed.",
+      "options": {
+        "backgroundColor": ["0f0f12"],
+        "bodyColor": [
+          "ff2e88",
+          "00e5ff",
+          "7cff00",
+          "ffe600",
+          "ff6a00",
+          "b400ff"
+        ]
+      }
+    },
+    {
+      "id": "duotone",
+      "name": "Duotone",
+      "summary": "One indigo for everyone.",
+      "description": "A single body color across a whole set, so nothing but the silhouette, the cuts and the tilt separates two avatars. The bands still give each one its own ramp.",
+      "options": {
+        "backgroundColor": ["e8eaf4"],
+        "bodyColor": ["4a54a8"]
+      }
+    },
+    {
+      "id": "stencil",
+      "name": "Dark",
+      "summary": "Near black ground for dark interfaces.",
+      "description": "One ground for everyone, and the avatars stay as they are.",
+      "options": {
+        "backgroundColor": ["16161c"]
+      }
+    },
+    {
+      "id": "sepia",
+      "name": "Sepia",
+      "summary": "One warm brown, cut into bands.",
+      "description": "Each band carries a different amount of white over the body color, so a single hue already covers the whole tile. Swapping that hue for brown moves the entire ramp with it.",
+      "options": {
+        "backgroundColor": ["efe6d9"],
+        "bodyColor": ["6f4c33", "8a6244", "a2795a", "5a3c28"]
+      }
+    },
+    {
+      "id": "greyscale",
+      "name": "Greyscale",
+      "summary": "The ramp without hue.",
+      "description": "The style is a lightness ramp before it is a color, which is exactly the kind of drawing that survives losing hue. Useful for a print stylesheet.",
+      "options": {
+        "backgroundColor": ["eeeef0"],
+        "bodyColor": ["4a4a50", "63636a", "37373c", "757580"]
+      }
+    },
+    {
+      "id": "close-up",
+      "name": "Close Up",
+      "summary": "Scaled in, so the bands run past the edge.",
+      "description": "Uses scale rather than color. Cropping in turns the composition from a complete picture into a detail of a larger one, which reads better at small sizes.",
+      "options": {
+        "scale": 1.4
+      }
+    }
+  ]
+}

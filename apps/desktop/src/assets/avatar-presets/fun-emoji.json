@@ -1,0 +1,179 @@
+{
+  "presets": [
+    {
+      "id": "happy",
+      "name": "Happy",
+      "summary": "Friendly faces, nobody sad or angry.",
+      "description": "The tag `mood:positive` filters the eyes and mouths.",
+      "options": {
+        "tags": ["mood:positive"]
+      }
+    },
+    {
+      "id": "in-love",
+      "name": "In Love",
+      "summary": "Heart eyes and kisses on pink.",
+      "description": "Heart eyes for everyone, with a kiss or a smile.",
+      "options": {
+        "eyesVariant": ["love"],
+        "mouthVariant": ["kissHeart", "wideSmile", "smileTeeth", "cute"],
+        "backgroundColor": ["f6a5c0", "f17aa5"]
+      }
+    },
+    {
+      "id": "cool",
+      "name": "Cool",
+      "summary": "Sunglasses on every face.",
+      "description": "One of the fifteen pairs of eyes, on blue.",
+      "options": {
+        "eyesVariant": ["shades"],
+        "mouthVariant": ["lilSmile", "smileTeeth", "plain", "wideSmile"],
+        "backgroundColor": ["4aa8ff", "2f7fe0"]
+      }
+    },
+    {
+      "id": "sleepy",
+      "name": "Sleepy",
+      "summary": "Closed eyes on a night blue.",
+      "description": "Three pairs of closed eyes, with quiet mouths.",
+      "options": {
+        "eyesVariant": ["closed", "closed2", "sleepClose"],
+        "mouthVariant": ["plain", "lilSmile", "cute"],
+        "backgroundColor": ["39437a", "2d3566"]
+      }
+    },
+    {
+      "id": "electric",
+      "name": "Electric",
+      "summary": "Six fields past the shipped set.",
+      "description": "The other direction on the same lever. The features are solid black, so they hold up against anything behind them.",
+      "options": {
+        "backgroundColor": [
+          "ff2e88",
+          "00e5ff",
+          "7cff00",
+          "ffe600",
+          "ff6a00",
+          "b400ff"
+        ]
+      }
+    },
+    {
+      "id": "duotone",
+      "name": "Duotone",
+      "summary": "One teal field for every avatar.",
+      "description": "A single ground across a whole set. Only the pair of eyes and the mouth separates two avatars, which for this style is the whole identity anyway.",
+      "options": {
+        "backgroundColor": ["2f8a86"],
+        "eyesVariant": [
+          "closed",
+          "closed2",
+          "cute",
+          "glasses",
+          "plain",
+          "sad",
+          "shades",
+          "sleepClose",
+          "wink",
+          "wink2"
+        ],
+        "mouthVariant": [
+          "cute",
+          "lilSmile",
+          "plain",
+          "sad",
+          "shy",
+          "smileTeeth",
+          "wideSmile"
+        ]
+      }
+    },
+    {
+      "id": "sunrise",
+      "name": "Sunrise",
+      "summary": "A warm gradient across the tile.",
+      "description": "Shows the gradient background options: two colors, a linear fill and a fixed angle. The seed still decides which of the two ends up on top, so the light comes from either side across a set.",
+      "options": {
+        "backgroundColor": ["ffb37a", "ff7a9c"],
+        "backgroundColorFill": "linear",
+        "backgroundColorAngle": 45
+      }
+    },
+    {
+      "id": "night-shift",
+      "name": "Dark",
+      "summary": "Near black ground for dark interfaces.",
+      "description": "The colors in front of it are the ones that stay clear of the ground.",
+      "options": {
+        "backgroundColor": ["1e293b", "312e81", "3b0764", "134e4a"],
+        "eyesVariant": ["glasses", "shades", "closed", "closed2", "sleepClose"],
+        "mouthVariant": ["smileTeeth", "wideSmile"]
+      }
+    },
+    {
+      "id": "sepia",
+      "name": "Sepia",
+      "summary": "Everything in warm browns.",
+      "description": "Left out, because no option reaches their colors: some eyes and some mouths.",
+      "options": {
+        "backgroundColor": ["b08c64", "cfae8c", "e0c3a4", "eed5ba"],
+        "eyesVariant": [
+          "closed",
+          "closed2",
+          "cute",
+          "glasses",
+          "pissed",
+          "plain",
+          "sad",
+          "shades",
+          "sleepClose",
+          "wink",
+          "wink2"
+        ],
+        "mouthVariant": [
+          "cute",
+          "lilSmile",
+          "pissed",
+          "plain",
+          "sad",
+          "shout",
+          "shy",
+          "smileLol",
+          "smileTeeth",
+          "wideSmile"
+        ]
+      }
+    },
+    {
+      "id": "greyscale",
+      "name": "Greyscale",
+      "summary": "Everything in grays.",
+      "description": "Left out, because no option reaches their colors: some eyes and some mouths.",
+      "options": {
+        "backgroundColor": ["939393", "b5b5b5", "c8c8c8", "d9d9d9"],
+        "eyesVariant": [
+          "closed",
+          "closed2",
+          "cute",
+          "glasses",
+          "pissed",
+          "plain",
+          "sad",
+          "shades",
+          "sleepClose",
+          "wink",
+          "wink2"
+        ],
+        "mouthVariant": [
+          "cute",
+          "lilSmile",
+          "plain",
+          "sad",
+          "shy",
+          "smileTeeth",
+          "wideSmile"
+        ]
+      }
+    }
+  ]
+}

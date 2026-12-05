@@ -1,0 +1,151 @@
+{
+  "presets": [
+    {
+      "id": "animated",
+      "name": "Animated",
+      "summary": "Turns the style's built-in animation on.",
+      "description": "The animation is off by default and `animation: true` switches it on. `liftAnimation: true` plays just that one, and `animationSpeed` sets the pace. The motion respects prefers-reduced-motion.",
+      "options": {
+        "animation": true
+      }
+    },
+    {
+      "id": "happy",
+      "name": "Happy",
+      "summary": "Smiling robots.",
+      "description": "Happy eyes and a smile for every robot. In warm colors.",
+      "options": {
+        "eyesVariant": ["happy", "plus", "round"],
+        "mouthVariant": ["smile"],
+        "chestVariant": ["heart"],
+        "chestProbability": 100,
+        "bodyColor": ["ffc93c", "ff8a5c", "ff8fae"]
+      }
+    },
+    {
+      "id": "rescue",
+      "name": "Rescue",
+      "summary": "Sirens and light bars on orange robots.",
+      "description": "Two of the seven tops.",
+      "options": {
+        "topProbability": 100,
+        "topVariant": ["siren", "lightbar"],
+        "bodyColor": ["f97316", "dc2626"],
+        "accentColor": ["fde047", "ffffff"]
+      }
+    },
+    {
+      "id": "bare",
+      "name": "Bare",
+      "summary": "Nothing on the head or the chest.",
+      "description": "Antenna, dish and screen are off, in plain steel.",
+      "options": {
+        "topProbability": 0,
+        "chestProbability": 0,
+        "bodyColor": ["8f9aa6", "a9b4bf", "6f7a86"]
+      }
+    },
+    {
+      "id": "electric",
+      "name": "Electric",
+      "summary": "Neon instead of the shipped colors.",
+      "description": "Colors past anything the style ships.",
+      "options": {
+        "bodyColor": ["e9ecef", "ced4da"],
+        "accentColor": ["23262b"],
+        "screenColor": ["07070a"],
+        "glowColor": ["ff2e88", "00e5ff", "7cff00", "ffe600", "b400ff"]
+      }
+    },
+    {
+      "id": "duotone",
+      "name": "Duotone",
+      "summary": "One teal shell, one lime screen.",
+      "description": "Two colors and their shading. Only the eyes, mouth and head fitting change from avatar to avatar, which makes a set read as one production run.",
+      "options": {
+        "backgroundColor": ["0d3b3f"],
+        "bodyColor": ["3fa8a0"],
+        "accentColor": ["10403f"],
+        "screenColor": ["07211f"],
+        "glowColor": ["bef264"],
+        "chestVariant": ["vents", "screen", "dial", "slot"]
+      }
+    },
+    {
+      "id": "sunrise",
+      "name": "Sunrise",
+      "summary": "A warm gradient behind the bot.",
+      "description": "Shows the gradient background options: two colors, a linear fill and a fixed angle. The seed still decides which of the two ends up on top, so the light comes from either side across a set.",
+      "options": {
+        "backgroundColor": ["ffd5a8", "ff9db4"],
+        "backgroundColorFill": "linear",
+        "backgroundColorAngle": 45
+      }
+    },
+    {
+      "id": "bold-pop",
+      "name": "Bold Pop",
+      "summary": "Saturated ground behind a pastel bot.",
+      "description": "The chassis colors are soft, so a loud background pushes them forward instead of competing with them.",
+      "options": {
+        "backgroundColor": [
+          "ff2e63",
+          "00c2a8",
+          "ffb300",
+          "3d5afe",
+          "8e24aa",
+          "00e676"
+        ]
+      }
+    },
+    {
+      "id": "night-shift",
+      "name": "Dark",
+      "summary": "Near black ground for dark interfaces.",
+      "description": "The colors in front of it are the ones that stay clear of the ground.",
+      "options": {
+        "backgroundColor": ["141418"],
+        "bodyColor": ["e9ecef", "aeb8c2", "b6a6f5", "74c0fc"],
+        "screenColor": ["07070a"],
+        "glowColor": ["3bc9db", "69db7c", "ffd43b", "e599f7"]
+      }
+    },
+    {
+      "id": "sepia",
+      "name": "Sepia",
+      "summary": "One warm brown across every face of the cube.",
+      "description": "The chest panel skips its button variant here. Those buttons are painted red in the artwork rather than taking a color option, and one red dot undoes a monochrome set.",
+      "options": {
+        "backgroundColor": ["e7d5b8"],
+        "bodyColor": ["b39572", "9c7d5c", "c7ab8a"],
+        "accentColor": ["4a3826", "6b5138"],
+        "screenColor": ["2a1d12"],
+        "glowColor": ["d9b98c", "e8d3ae"],
+        "chestVariant": ["vents", "screen", "heart", "dial", "slot"]
+      }
+    },
+    {
+      "id": "greyscale",
+      "name": "Greyscale",
+      "summary": "Steel, with the screen still darker than the shell.",
+      "description": "The style shades every cube face separately, so a set of greys keeps all its depth. Same exclusion as Sepia for the red buttons.",
+      "options": {
+        "backgroundColor": ["e4e4e7"],
+        "bodyColor": ["d4d4d8", "a1a1aa", "e4e4e7"],
+        "accentColor": ["3f3f46", "52525b"],
+        "screenColor": ["18181b"],
+        "glowColor": ["fafafa", "d4d4d8"],
+        "chestVariant": ["vents", "screen", "heart", "dial", "slot"]
+      }
+    },
+    {
+      "id": "close-up",
+      "name": "Close Up",
+      "summary": "Zoomed in on the face.",
+      "description": "A larger scale, so the face fills more of the tile.",
+      "options": {
+        "scale": 1.2
+      }
+    }
+  ]
+}

@@ -1,0 +1,175 @@
+{
+  "presets": [
+    {
+      "id": "happy",
+      "name": "Happy",
+      "summary": "Friendly faces, nobody sad or angry.",
+      "description": "The tag `mood:positive` filters the eyes and mouths. Hair in warm colors.",
+      "options": {
+        "tags": ["mood:positive"],
+        "accessoriesProbability": 0,
+        "hairColor": ["e9b729", "d56c0c", "f08a5d"]
+      }
+    },
+    {
+      "id": "masculine",
+      "name": "Masculine",
+      "summary": "Short hair, and a beard or a mustache on many.",
+      "description": "Tags pick short hair and allow beards.",
+      "options": {
+        "tags": [
+          "hairLength",
+          "hairLength:short",
+          "facialHair",
+          "mood:positive"
+        ],
+        "accessoriesProbability": 60
+      }
+    },
+    {
+      "id": "feminine",
+      "name": "Feminine",
+      "summary": "Medium and long hair.",
+      "description": "Tags pick medium and long hair and leave out beards. Accessories are off.",
+      "options": {
+        "tags": [
+          "hairLength",
+          "hairLength:long",
+          "hairLength:medium",
+          "!facialHair",
+          "mood:positive"
+        ],
+        "accessoriesProbability": 0
+      }
+    },
+    {
+      "id": "glasses",
+      "name": "Glasses",
+      "summary": "Glasses or sunglasses on everyone.",
+      "description": "Tags pick the two accessories that count as eyewear. Dark hair goes with them.",
+      "options": {
+        "tags": ["eyewear"],
+        "accessoriesProbability": 100,
+        "hairColor": ["220f00", "3a1a00", "71472d"]
+      }
+    },
+    {
+      "id": "dress-up",
+      "name": "Dress-Up",
+      "summary": "Cat ears, clown noses and tiaras.",
+      "description": "The three accessories for a costume, one on every head. Hair in party colors.",
+      "options": {
+        "accessoriesProbability": 100,
+        "accessoriesVariant": ["catEars", "clownNose", "sailormoonCrown"],
+        "hairColor": ["e2548f", "8f5cd9", "39a7d9"]
+      }
+    },
+    {
+      "id": "terracotta",
+      "name": "Terracotta",
+      "summary": "A warm red-brown set built around the fixed features.",
+      "description": "Not quite a sepia. Big Smile paints its eyes a fixed brown and the inside of most mouths a fixed red, neither reachable by any option. Leaning the whole palette warm and red takes both in rather than leaving them as the two loud spots on an otherwise brown face. Accessories switch off, since most of them carry their own colors.",
+      "options": {
+        "backgroundColor": ["e7cdbd"],
+        "skinColor": ["dcae95", "c08e77", "9c6b58", "7d5344"],
+        "hairColor": ["6b3529", "8a4433", "4a231c", "a35b42"],
+        "accessoriesProbability": 0
+      }
+    },
+    {
+      "id": "muted",
+      "name": "Muted",
+      "summary": "Dusty hair, skin left to the seed.",
+      "description": "The style ships four naturals and four brights for hair. This replaces all eight with dusty tones that sit closer together, so a page of these reads as one set.",
+      "options": {
+        "backgroundColor": ["ece7de"],
+        "hairColor": [
+          "6b705c",
+          "a5a58d",
+          "b98b73",
+          "7c9082",
+          "8e9aaf",
+          "9c6b58"
+        ]
+      }
+    },
+    {
+      "id": "electric",
+      "name": "Electric",
+      "summary": "Hair at full saturation on near black.",
+      "description": "The other direction on the same lever: six hair colors past anything the style ships, on a dark background so they read as lit. Skin still comes from the seed.",
+      "options": {
+        "backgroundColor": ["101216"],
+        "hairColor": [
+          "ff2e88",
+          "00e5ff",
+          "ffe600",
+          "7cff00",
+          "ff6a00",
+          "b400ff"
+        ]
+      }
+    },
+    {
+      "id": "sunrise",
+      "name": "Sunrise",
+      "summary": "A warm gradient behind, everything else untouched.",
+      "description": "Shows the gradient background options: two colors, a linear fill and a fixed angle. The seed still decides which of the two ends up on top.",
+      "options": {
+        "backgroundColor": ["ffd9b0", "ffa8bf"],
+        "backgroundColorFill": "linear",
+        "backgroundColorAngle": 135
+      }
+    },
+    {
+      "id": "pastel-wall",
+      "name": "Pastel Wall",
+      "summary": "Five soft backgrounds, everything else untouched.",
+      "description": "Changes nothing about the people, only what they stand in front of. The lightest way to make a set of avatars feel like it belongs together.",
+      "options": {
+        "backgroundColor": ["ffe3ea", "e3edff", "e2f5e9", "fdf1d4", "efe6ff"]
+      }
+    },
+    {
+      "id": "bold-pop",
+      "name": "Bold Pop",
+      "summary": "Saturated backgrounds, loud on purpose.",
+      "description": "The loud counterpart to Pastel Wall.",
+      "options": {
+        "backgroundColor": ["ff5d8f", "ffb703", "43aa8b", "4d96ff", "b57bff"]
+      }
+    },
+    {
+      "id": "night-shift",
+      "name": "Dark",
+      "summary": "Near black ground for dark interfaces.",
+      "description": "The colors in front of it are the ones that stay clear of the ground.",
+      "options": {
+        "backgroundColor": ["16161c"],
+        "hairColor": ["e2ba87", "e9b729", "d56c0c", "238d80"]
+      }
+    },
+    {
+      "id": "sepia",
+      "name": "Sepia",
+      "summary": "Everything in warm browns.",
+      "description": "Left out, because no option reaches their colors: some accessories and some mouths.",
+      "options": {
+        "hairColor": ["201304", "6b4b28", "98734a", "aa855d", "dabc9c"],
+        "skinColor": ["5e4120", "9d774e", "dabc9c", "e8cdb1", "fae4ce"],
+        "backgroundColor": ["e9d8bd"],
+        "accessoriesVariant": ["catEars", "faceMask", "mustache", "sunglasses"],
+        "mouthVariant": ["awkwardSmile", "teethSmile"]
+      }
+    },
+    {
+      "id": "close-up",
+      "name": "Close Up",
+      "summary": "Zoomed in on the face.",
+      "description": "A larger scale, so more of the tile is filled.",
+      "options": {
+        "scale": 1.2
+      }
+    }
+  ]
+}

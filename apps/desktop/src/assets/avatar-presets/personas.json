@@ -1,0 +1,158 @@
+{
+  "presets": [
+    {
+      "id": "happy",
+      "name": "Happy",
+      "summary": "Friendly faces, nobody sad or angry.",
+      "description": "The tag `mood:positive` filters the mouths. Clothes in bright colors.",
+      "options": {
+        "tags": ["mood:positive"],
+        "eyesVariant": ["happy", "open", "wink"],
+        "clothingColor": ["ffc93c", "ff8a5c", "ff6f91", "5ec9a4"]
+      }
+    },
+    {
+      "id": "masculine",
+      "name": "Masculine",
+      "summary": "Short hair, and a beard or a mustache on many.",
+      "description": "Tags pick short hair or none and allow beards. Headwear is out, and the clothes are dark.",
+      "options": {
+        "tags": [
+          "hairLength",
+          "hairLength:short",
+          "hairLength:bald",
+          "facialHair",
+          "!headwear",
+          "!accessory",
+          "mood:positive"
+        ],
+        "facialHairProbability": 70,
+        "clothingColor": ["3f5f8f", "4f7a5f", "4a4f5c"]
+      }
+    },
+    {
+      "id": "feminine",
+      "name": "Feminine",
+      "summary": "Medium and long hair.",
+      "description": "Tags pick medium and long hair and leave out beards. Headwear is out.",
+      "options": {
+        "tags": [
+          "hairLength",
+          "hairLength:long",
+          "hairLength:medium",
+          "!facialHair",
+          "!headwear",
+          "!accessory",
+          "mood:positive"
+        ],
+        "mouthVariant": ["lips", "smile", "bigSmile", "smirk"],
+        "clothingColor": ["d9678f", "a56fd0", "ee9a6b"]
+      }
+    },
+    {
+      "id": "glasses",
+      "name": "Glasses",
+      "summary": "Glasses on every face.",
+      "description": "Glasses are part of the eyes, so tags pick them. Pale clothes and dark hair.",
+      "options": {
+        "tags": ["eyewear:glasses", "eyewear"],
+        "clothingColor": ["f0ece2", "dfe5ea"],
+        "hairColor": ["362c47", "6c4545"]
+      }
+    },
+    {
+      "id": "hats",
+      "name": "Hats",
+      "summary": "A cap or a beanie on every head.",
+      "description": "Tags pick the headwear.",
+      "options": {
+        "tags": ["headwear", "headwear:cap", "headwear:beanie"],
+        "clothingColor": ["e8a23a", "d9634f"]
+      }
+    },
+    {
+      "id": "muted",
+      "name": "Muted",
+      "summary": "Dusty clothing and hair, nothing shouts.",
+      "description": "The style ships seven saturated clothing colors and a hair palette that runs to pink. This replaces both with dusty tones, for interfaces where the avatar should be present without being the loudest thing on screen.",
+      "options": {
+        "backgroundColor": ["ece7de"],
+        "clothingColor": [
+          "6b705c",
+          "a5a58d",
+          "b98b73",
+          "7c9082",
+          "8e9aaf",
+          "9c6b58"
+        ],
+        "hairColor": ["362c47", "6c4545", "8e7f6b", "5a5f52", "7c6a5c"],
+        "facialHairColor": ["362c47", "6c4545", "8e7f6b"]
+      }
+    },
+    {
+      "id": "electric",
+      "name": "Electric",
+      "summary": "Neon instead of the shipped colors.",
+      "description": "Colors past anything the style ships.",
+      "options": {
+        "clothingColor": [
+          "ff2e88",
+          "00e5ff",
+          "ffe600",
+          "7cff00",
+          "ff6a00",
+          "b400ff"
+        ],
+        "hairColor": ["362c47", "6c4545", "dee1f5"]
+      }
+    },
+    {
+      "id": "sunrise",
+      "name": "Sunrise",
+      "summary": "A warm gradient behind, everything else untouched.",
+      "description": "Shows the gradient background options: two colors, a linear fill and a fixed angle. The seed still decides which of the two ends up on top.",
+      "options": {
+        "backgroundColor": ["ffd9b0", "ffa8bf"],
+        "backgroundColorFill": "linear",
+        "backgroundColorAngle": 135
+      }
+    },
+    {
+      "id": "pastel-wall",
+      "name": "Pastel Wall",
+      "summary": "Five soft backgrounds, everything else untouched.",
+      "description": "Changes nothing about the people, only what they stand in front of. The lightest way to make a set of avatars feel like it belongs together.",
+      "options": {
+        "backgroundColor": ["ffe3ea", "e3edff", "e2f5e9", "fdf1d4", "efe6ff"]
+      }
+    },
+    {
+      "id": "bold-pop",
+      "name": "Bold Pop",
+      "summary": "Saturated backgrounds, loud on purpose.",
+      "description": "The loud counterpart to Pastel Wall.",
+      "options": {
+        "backgroundColor": ["ff5d8f", "ffb703", "43aa8b", "4d96ff", "b57bff"]
+      }
+    },
+    {
+      "id": "night-shift",
+      "name": "Dark",
+      "summary": "Near black ground for dark interfaces.",
+      "description": "The colors in front of it are the ones that stay clear of the ground.",
+      "options": {
+        "backgroundColor": ["16161c"],
+        "clothingColor": ["dee1f5", "54d7c7", "f3b63a", "6dbb58"]
+      }
+    },
+    {
+      "id": "close-up",
+      "name": "Close Up",
+      "summary": "Zoomed in on the face.",
+      "description": "A larger scale, so more of the tile is filled.",
+      "options": {
+        "scale": 1.2
+      }
+    }
+  ]
+}

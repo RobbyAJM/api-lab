@@ -601,6 +601,24 @@ pub async fn update_theme(
     }))
 }
 
+/// Upper bound for a stored avatar: a DiceBear 11 config as JSON (style +
+/// render options). Mirrors `MAX_AVATAR_CONFIG_BYTES` in the desktop client.
+pub const MAX_AVATAR_BYTES: usize = 8 * 1024;
+
+/// Rejects avatar payloads that are too large or contain control characters.
+/// The content is opaque to the server; clients parse and render it.
+pub fn validate_avatar(avatar: &str) -> Result<(), ApiError> {
+    if avatar.len() > MAX_AVATAR_BYTES {
+        return Err(ApiError::PayloadTooLarge(format!(
+            "avatar must be at most {MAX_AVATAR_BYTES} bytes"
+        )));
+    }
+    if avatar.chars().any(char::is_control) {
+        return Err(ApiError::BadRequest("avatar contains control characters".into()));
+    }
+    Ok(())
+}
+
 pub async fn update_profile(
     auth: AuthUser,
     State(state): State<SharedState>,
@@ -618,6 +636,7 @@ pub async fn update_profile(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or(&auth.user.avatar);
+    validate_avatar(new_avatar)?;
 
     let updated = sqlx::query!(
         r#"
@@ -642,4 +661,27 @@ pub async fn update_profile(
         theme: updated.theme,
         avatar: updated.avatar,
     }))
+}
+
+#[cfg(test)]
+mod avatar_tests {
+    use super::*;
+
+    #[test]
+    fn accepts_legacy_and_json_avatars() {
+        assert!(validate_avatar("bottts:api-lab").is_ok());
+        assert!(validate_avatar(r#"{"v":1,"style":"lorelei","options":{"seed":"Felix"}}"#).is_ok());
+    }
+
+    #[test]
+    fn rejects_oversized_avatars() {
+        let big = "x".repeat(MAX_AVATAR_BYTES + 1);
+        assert!(matches!(validate_avatar(&big), Err(ApiError::PayloadTooLarge(_))));
+        assert!(validate_avatar(&"x".repeat(MAX_AVATAR_BYTES)).is_ok());
+    }
+
+    #[test]
+    fn rejects_control_characters() {
+        assert!(matches!(validate_avatar("a\u{0}b"), Err(ApiError::BadRequest(_))));
+    }
 }

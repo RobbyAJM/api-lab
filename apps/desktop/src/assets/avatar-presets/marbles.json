@@ -1,0 +1,177 @@
+{
+  "presets": [
+    {
+      "id": "happy",
+      "name": "Happy",
+      "summary": "Friendly faces, nobody sad or angry.",
+      "description": "The tag `mood:positive` filters the mouths. In warm colors.",
+      "options": {
+        "tags": ["mood:positive"],
+        "eyesVariant": ["happy", "dots", "wide", "wink"],
+        "sphereColor": ["ffc93c", "ff9a6b", "ff8fae"],
+        "tintColor": ["fff3d6"]
+      }
+    },
+    {
+      "id": "hats",
+      "name": "Hats",
+      "summary": "A hat or a beanie on every marble.",
+      "description": "Tags pick the headwear. Headphones, bows and antennas count as well.",
+      "options": {
+        "tags": ["headwear"]
+      }
+    },
+    {
+      "id": "curls",
+      "name": "Curls",
+      "summary": "Curly tops in warm tones.",
+      "description": "Five of the twenty tops.",
+      "options": {
+        "topVariant": ["afro", "curl", "curls", "ringlets", "crimp"],
+        "sphereColor": ["f6c9a0", "e0a37a", "b97a56"],
+        "tintColor": ["ffe3c2"]
+      }
+    },
+    {
+      "id": "bare",
+      "name": "Bare",
+      "summary": "No nose, and a tuft at most.",
+      "description": "The quietest version of the style.",
+      "options": {
+        "noseProbability": 0,
+        "topVariant": ["tuft", "cowlick"]
+      }
+    },
+    {
+      "id": "muted",
+      "name": "Muted",
+      "summary": "Dusty tones instead of the shipped ones.",
+      "description": "The same avatars in colors that hold still, which suits a list where a dozen appear at once.",
+      "options": {
+        "sphereColor": [
+          "a5a58d",
+          "b98b73",
+          "8e9aaf",
+          "9c8a94",
+          "8fa38f",
+          "b0a58c"
+        ],
+        "blendColor": [
+          "8a8a72",
+          "9c7460",
+          "737f94",
+          "82707c",
+          "7d8f7d",
+          "978c76"
+        ],
+        "tintColor": ["ddd8cc", "e4d5c8", "d3d8e2", "ded3d8"]
+      }
+    },
+    {
+      "id": "electric",
+      "name": "Electric",
+      "summary": "Marbles past anything the style ships.",
+      "description": "The same lever the other way. The ground goes near black and the ink with it goes pale, because the hair and the antennae are drawn outside the sphere where a dark line would disappear.",
+      "options": {
+        "backgroundColor": ["0f0f12"],
+        "sphereColor": [
+          "ff2e88",
+          "00e5ff",
+          "7cff00",
+          "ffe600",
+          "ff6a00",
+          "b400ff"
+        ],
+        "blendColor": [
+          "b400ff",
+          "ff2e88",
+          "00e5ff",
+          "7cff00",
+          "ffe600",
+          "ff6a00"
+        ],
+        "tintColor": ["ffd6f0", "d6fbff", "eaffd6"],
+        "inkColor": ["f4f4f6"]
+      }
+    },
+    {
+      "id": "duotone",
+      "name": "Duotone",
+      "summary": "One indigo at three lightnesses.",
+      "description": "Sphere, blend and tint take the same hue at three steps, which is as close to a single color as the shading allows. The style requires the blend to differ from the sphere, so the two cannot collapse into one.",
+      "options": {
+        "backgroundColor": ["e6e8f5"],
+        "sphereColor": ["8e97d6"],
+        "blendColor": ["5a63a8"],
+        "tintColor": ["cfd4ee"],
+        "inkColor": ["1d2040"]
+      }
+    },
+    {
+      "id": "sunrise",
+      "name": "Sunrise",
+      "summary": "A warm gradient behind the marble.",
+      "description": "Shows the gradient background options: two colors, a linear fill and a fixed angle. The seed still decides which of the two ends up on top.",
+      "options": {
+        "backgroundColor": ["ffd9b0", "ffa8bf"],
+        "backgroundColorFill": "linear",
+        "backgroundColorAngle": 135
+      }
+    },
+    {
+      "id": "bold-pop",
+      "name": "Bold Pop",
+      "summary": "Saturated ground, pale ink over it.",
+      "description": "Loud enough that the avatar holds its own against a busy page. The ink goes near white, since the hair reaches past the sphere and onto the ground.",
+      "options": {
+        "backgroundColor": ["ff5d8f", "ffb703", "43aa8b", "4d96ff", "b57bff"],
+        "inkColor": ["f8f8fa"]
+      }
+    },
+    {
+      "id": "night-shift",
+      "name": "Dark",
+      "summary": "Near black ground for dark interfaces.",
+      "description": "The colors in front of it are the ones that stay clear of the ground.",
+      "options": {
+        "backgroundColor": ["16161a"],
+        "inkColor": ["f4f4f6"]
+      }
+    },
+    {
+      "id": "sepia",
+      "name": "Sepia",
+      "summary": "One warm brown marble.",
+      "description": "The sphere is shaded by three blurred ellipses rather than a gradient definition, so a monochrome set has to move all of them together: the second color, the pale tint and the ground.",
+      "options": {
+        "backgroundColor": ["f1e7d8"],
+        "sphereColor": ["b98f6c"],
+        "blendColor": ["8a6244"],
+        "tintColor": ["e6d3ba"],
+        "inkColor": ["2f2016"]
+      }
+    },
+    {
+      "id": "greyscale",
+      "name": "Greyscale",
+      "summary": "The same marble without hue.",
+      "description": "The face is one ink weight on a shaded ball, and both survive losing color. Useful for a print stylesheet or anywhere color would carry meaning it should not.",
+      "options": {
+        "backgroundColor": ["ececee"],
+        "sphereColor": ["b6b6b9"],
+        "blendColor": ["7c7c80"],
+        "tintColor": ["dcdce0"],
+        "inkColor": ["1a1a1e"]
+      }
+    },
+    {
+      "id": "close-up",
+      "name": "Close Up",
+      "summary": "Zoomed in on the face.",
+      "description": "A larger scale, so the face fills more of the tile.",
+      "options": {
+        "scale": 1.1
+      }
+    }
+  ]
+}

@@ -26,3 +26,22 @@ The complete upstream notices are included at:
 - `apps/desktop/src/data/fix/THIRD-PARTY-NOTICES-fix42.txt`
 - `apps/desktop/src/data/fix/THIRD-PARTY-NOTICES-fix44.txt`
 - `apps/desktop/src/data/fix/LICENSE-APACHE-2.0.txt`
+
+## DiceBear avatars
+
+Profile avatars are rendered locally with DiceBear 11:
+
+- `@dicebear/core@11.2.0`, MIT License, copyright Florian Körner.
+- `@dicebear/styles@11.2.0`, the style definition files. Each avatar style
+  carries its own license (CC0 1.0, CC BY 4.0, MIT, or the artist's own
+  "free for personal and commercial use" terms), recorded per style in
+  `apps/desktop/src/utils/avatarStyleCatalog.ts` together with the creator.
+  The avatar editor shows the creator and license of the selected style,
+  which provides the attribution CC BY 4.0 requires.
+- The avatar presets in `apps/desktop/src/assets/avatar-presets/` are copied
+  from the DiceBear documentation site (`dicebear/dicebear`,
+  `apps/docs/.vitepress/theme/presets/`), MIT License, copyright Florian Körner.
+  The avatar editor's behaviour is modelled on the DiceBear playground in the
+  same repository.
+
+API Lab is independent and is not affiliated with or endorsed by DiceBear.

@@ -1,0 +1,263 @@
+{
+  "presets": [
+    {
+      "id": "happy",
+      "name": "Happy",
+      "summary": "Friendly faces, nobody sad or angry.",
+      "description": "The tag `mood:positive` filters the expressions. Clothes in bright colors.",
+      "options": {
+        "tags": ["mood:positive"],
+        "maskProbability": 0,
+        "clothingColor": ["ffc93c", "ff8a5c", "ff6f91", "5ec9a4"]
+      }
+    },
+    {
+      "id": "masculine",
+      "name": "Masculine",
+      "summary": "Short hair, and a beard or a mustache on many.",
+      "description": "Tags pick short hair or none and allow beards. Headwear and masks are out.",
+      "options": {
+        "tags": [
+          "hairLength",
+          "hairLength:short",
+          "hairLength:bald",
+          "facialHair",
+          "!headwear",
+          "mood:positive"
+        ],
+        "facialHairProbability": 60,
+        "maskProbability": 0
+      }
+    },
+    {
+      "id": "feminine",
+      "name": "Feminine",
+      "summary": "Medium and long hair.",
+      "description": "Tags pick medium and long hair and leave out beards. Headwear and masks are out.",
+      "options": {
+        "tags": [
+          "hairLength",
+          "hairLength:long",
+          "hairLength:medium",
+          "!facialHair",
+          "!headwear",
+          "mood:positive"
+        ],
+        "maskProbability": 0
+      }
+    },
+    {
+      "id": "hats",
+      "name": "Hats",
+      "summary": "A beanie or a hat on every head.",
+      "description": "Tags pick the two heads with a hat.",
+      "options": {
+        "tags": ["headwear:beanie", "headwear:hat", "headwear"],
+        "maskProbability": 0
+      }
+    },
+    {
+      "id": "head-coverings",
+      "name": "Head Coverings",
+      "summary": "Headscarves and turbans.",
+      "description": "Tags pick the two head coverings of the style.",
+      "options": {
+        "tags": ["headwear:headscarf", "headwear:turban", "headwear"],
+        "maskProbability": 0,
+        "headContrastColor": ["1f5f8b", "8d5524", "b04a5a", "3f7a5a"]
+      }
+    },
+    {
+      "id": "silver",
+      "name": "Silver",
+      "summary": "Gray hair on everyone.",
+      "description": "Three heads are drawn for gray hair, and the hair color is set to three grays.",
+      "options": {
+        "headVariant": ["grayBun", "grayMedium", "grayShort"],
+        "maskProbability": 0,
+        "clothingColor": ["b9a9d9", "a9c3d9", "d9c3a9"],
+        "headContrastColor": ["b8bcc4", "9aa0aa", "d5d8de"],
+        "tags": ["mood:positive"]
+      }
+    },
+    {
+      "id": "glasses",
+      "name": "Glasses",
+      "summary": "Glasses on every face.",
+      "description": "Tags leave out the sunglasses and the eye patch. Clothes in navy, brown and green.",
+      "options": {
+        "tags": ["eyewear:glasses"],
+        "accessoriesProbability": 100,
+        "maskProbability": 0,
+        "clothingColor": ["3f4f6f", "6f5a43", "4f6f5a"]
+      }
+    },
+    {
+      "id": "electric",
+      "name": "Electric",
+      "summary": "Shirts turned up to full saturation.",
+      "description": "Colors past anything the style ships.",
+      "options": {
+        "backgroundColor": ["17181d"],
+        "clothingColor": [
+          "ff2e88",
+          "00e5ff",
+          "ffe600",
+          "7cff00",
+          "ff6a00",
+          "b400ff"
+        ],
+        "headContrastColor": ["2c1b18", "724133", "4a312c", "e8e1e1"]
+      }
+    },
+    {
+      "id": "duotone",
+      "name": "Duotone",
+      "summary": "Three steps of one indigo and nothing else.",
+      "description": "One hue in a few lightnesses for the whole avatar, so only the shapes tell two avatars apart.",
+      "options": {
+        "backgroundColor": ["dfe3f5"],
+        "skinColor": ["9aa2d2"],
+        "clothingColor": ["7d86bd"],
+        "headContrastColor": ["3d4272"],
+        "inkColor": ["23264a"],
+        "maskProbability": 0
+      }
+    },
+    {
+      "id": "sunrise",
+      "name": "Sunrise",
+      "summary": "A warm gradient behind, everything else untouched.",
+      "description": "Shows the gradient background options: two colors, a linear fill and a fixed angle. The seed still decides which of the two ends up on top.",
+      "options": {
+        "backgroundColor": ["ffd9b0", "ffa8bf"],
+        "backgroundColorFill": "linear",
+        "backgroundColorAngle": 135
+      }
+    },
+    {
+      "id": "pastel-wall",
+      "name": "Pastel Wall",
+      "summary": "Five soft backgrounds, everything else untouched.",
+      "description": "Changes nothing about the people, only what they stand in front of. The lightest way to make a set of avatars feel like it belongs together.",
+      "options": {
+        "backgroundColor": ["ffe3ea", "e3edff", "e2f5e9", "fdf1d4", "efe6ff"]
+      }
+    },
+    {
+      "id": "bold-pop",
+      "name": "Bold Pop",
+      "summary": "Saturated backgrounds, loud on purpose.",
+      "description": "The loud counterpart to Pastel Wall.",
+      "options": {
+        "backgroundColor": ["ff8fab", "ffb703", "4cc9a7", "4d96ff", "b57bff"]
+      }
+    },
+    {
+      "id": "night-shift",
+      "name": "Dark",
+      "summary": "Near black ground for dark interfaces.",
+      "description": "The colors in front of it are the ones that stay clear of the ground.",
+      "options": {
+        "backgroundColor": ["262b36"],
+        "clothingColor": ["e8e1e1", "d6b370", "9ddadb", "fdea6b"]
+      }
+    },
+    {
+      "id": "sepia",
+      "name": "Sepia",
+      "summary": "Everything in warm browns.",
+      "description": "Left out, because no option reaches their colors: some expressions and some masks.",
+      "options": {
+        "clothingColor": ["bf9b76", "ddc0a1", "ecd2b7", "f9e3cd"],
+        "headContrastColor": ["2d1c08", "684926", "aa855d", "d2b290", "f6dfc7"],
+        "inkColor": ["201304"],
+        "skinColor": ["6d4d29", "936e45", "ba9670", "ddbfa0", "f5dec6"],
+        "backgroundColor": ["e9d8bd"],
+        "expressionVariant": [
+          "angryWithFang",
+          "awe",
+          "blank",
+          "calm",
+          "cheeky",
+          "concerned",
+          "concernedFear",
+          "contempt",
+          "cute",
+          "cyclops",
+          "driven",
+          "eatingHappy",
+          "eyesClosed",
+          "fear",
+          "hectic",
+          "lovingGrin2",
+          "monster",
+          "old",
+          "rage",
+          "serious",
+          "smile",
+          "smileBig",
+          "smileLOL",
+          "smileTeethGap",
+          "solemn",
+          "suspicious",
+          "tired",
+          "veryAngry"
+        ],
+        "maskVariant": ["medicalMask"]
+      }
+    },
+    {
+      "id": "greyscale",
+      "name": "Greyscale",
+      "summary": "Everything in grays.",
+      "description": "Left out, because no option reaches their colors: some expressions and some masks.",
+      "options": {
+        "clothingColor": ["a3a3a3", "c5c5c5", "d7d7d7", "e7e7e7"],
+        "headContrastColor": ["202020", "505050", "8d8d8d", "b8b8b8", "e3e3e3"],
+        "inkColor": ["000000"],
+        "skinColor": ["545454", "767676", "9d9d9d", "c4c4c4", "e2e2e2"],
+        "expressionVariant": [
+          "angryWithFang",
+          "awe",
+          "blank",
+          "calm",
+          "cheeky",
+          "concerned",
+          "concernedFear",
+          "contempt",
+          "cute",
+          "cyclops",
+          "driven",
+          "eatingHappy",
+          "eyesClosed",
+          "fear",
+          "hectic",
+          "lovingGrin2",
+          "monster",
+          "old",
+          "rage",
+          "serious",
+          "smile",
+          "smileBig",
+          "smileLOL",
+          "smileTeethGap",
+          "solemn",
+          "suspicious",
+          "tired",
+          "veryAngry"
+        ],
+        "maskVariant": ["medicalMask"]
+      }
+    },
+    {
+      "id": "close-up",
+      "name": "Close Up",
+      "summary": "Zoomed in on the face.",
+      "description": "A larger scale, so more of the tile is filled.",
+      "options": {
+        "scale": 1.2
+      }
+    }
+  ]
+}

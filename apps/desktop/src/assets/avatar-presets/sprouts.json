@@ -1,0 +1,218 @@
+{
+  "presets": [
+    {
+      "id": "animated",
+      "name": "Animated",
+      "summary": "Turns the style's built-in animation on.",
+      "description": "The animation is off by default and `animation: true` switches it on. `blinkAnimation: true` plays just that one, and `animationSpeed` sets the pace. The motion respects prefers-reduced-motion.",
+      "options": {
+        "animation": true
+      }
+    },
+    {
+      "id": "happy",
+      "name": "Happy",
+      "summary": "Friendly faces, nobody sad or angry.",
+      "description": "The tag `mood:positive` filters the eyes and mouths. In warm pots.",
+      "options": {
+        "tags": ["mood:positive"],
+        "cheeksProbability": 100,
+        "cheeksVariant": ["blush", "blushBig"],
+        "potColor": ["ffc93c", "ff8a5c", "ff8fae"]
+      }
+    },
+    {
+      "id": "desert",
+      "name": "Desert",
+      "summary": "Cacti and succulents in clay pots, on sand.",
+      "description": "Two of the twelve plants, in pots of clay.",
+      "options": {
+        "plantVariant": ["cactus", "succulent"],
+        "potColor": ["c8744a", "b5623d", "d98e63"],
+        "backgroundColor": ["f2d9a8", "f5c98f"]
+      }
+    },
+    {
+      "id": "in-bloom",
+      "name": "In Bloom",
+      "summary": "Flowers and tulips.",
+      "description": "Three of the plants have a bloom. The pots are white, so the flowers stand out.",
+      "options": {
+        "plantVariant": ["flower", "tulip", "buds"],
+        "bloomColor": ["ff5d8f", "ffd23f", "b57bff", "ff8c42"],
+        "plantColor": ["3f9a5a", "2f7f4f"],
+        "potColor": ["e8edf2", "f4f1ea", "dfe5ea"]
+      }
+    },
+    {
+      "id": "patterned",
+      "name": "Patterned",
+      "summary": "A pattern on every glazed pot.",
+      "description": "Bands, dots and stripes, on pots in blue, teal and violet.",
+      "options": {
+        "patternProbability": 100,
+        "potColor": ["3f6fb5", "2f8f8a", "8f4fa8"],
+        "patternVariant": ["band", "dots", "stripes", "chevron"]
+      }
+    },
+    {
+      "id": "muted",
+      "name": "Muted",
+      "summary": "Dusty tones instead of the shipped ones.",
+      "description": "The same avatars in colors that hold still, which suits a list where a dozen appear at once.",
+      "options": {
+        "mouthVariant": [
+          "smile",
+          "tinySmile",
+          "ooh",
+          "line",
+          "catMouth",
+          "frown",
+          "wavy",
+          "tooth"
+        ],
+        "potColor": [
+          "a5a58d",
+          "b98b73",
+          "8e9aaf",
+          "9c8a94",
+          "b0a58c",
+          "94a3ad"
+        ],
+        "plantColor": ["7c9082", "6b7a5e", "8a9c7a", "5f7263"],
+        "bloomColor": ["c4a898", "b0938c", "a89b7c"]
+      }
+    },
+    {
+      "id": "electric",
+      "name": "Electric",
+      "summary": "Neon pots, plants left green.",
+      "description": "Only one layer goes loud. Neon pots under neon foliage would cancel each other out, so the plant keeps the palette it was born with.",
+      "options": {
+        "backgroundColor": ["0f0f12"],
+        "potColor": ["ff2e88", "00e5ff", "7cff00", "ffe600", "ff6a00", "b400ff"]
+      }
+    },
+    {
+      "id": "duotone",
+      "name": "Duotone",
+      "summary": "One sage green, one cream pot.",
+      "description": "Two colors and a shadow. Only the species of plant and the expression change from avatar to avatar.",
+      "options": {
+        "backgroundColor": ["16302a"],
+        "potColor": ["e8e4d3"],
+        "plantColor": ["6f9c7a"],
+        "bloomColor": ["e8e4d3"],
+        "inkColor": ["0d1c18"],
+        "mouthVariant": [
+          "smile",
+          "tinySmile",
+          "ooh",
+          "line",
+          "catMouth",
+          "frown",
+          "wavy",
+          "tooth"
+        ]
+      }
+    },
+    {
+      "id": "sunrise",
+      "name": "Sunrise",
+      "summary": "A warm gradient behind the pot.",
+      "description": "Shows the gradient background options: two colors, a linear fill and a fixed angle. The seed still decides which of the two ends up on top, so the light comes from either side across a set.",
+      "options": {
+        "backgroundColor": ["ff9db4", "ffd5a8"],
+        "backgroundColorFill": "linear",
+        "backgroundColorAngle": 45
+      }
+    },
+    {
+      "id": "pastel-wall",
+      "name": "Pastel Wall",
+      "summary": "Pale ground under the pot.",
+      "description": "Every background the style ships is dark and saturated. Pale ones turn the same plant from a spotlit specimen into something sitting on a windowsill.",
+      "options": {
+        "backgroundColor": [
+          "b6e3f4",
+          "c0aede",
+          "d1d4f9",
+          "ffd5dc",
+          "ffdfbf",
+          "d9f2d9"
+        ]
+      }
+    },
+    {
+      "id": "bold-pop",
+      "name": "Bold Pop",
+      "summary": "Six grounds, no restraint.",
+      "description": "Louder than the shipped set and pushed toward the primaries. The pot and plant are both pale enough to hold their edge against it.",
+      "options": {
+        "backgroundColor": [
+          "ff2e63",
+          "00c2a8",
+          "ffb300",
+          "3d5afe",
+          "8e24aa",
+          "00e676"
+        ]
+      }
+    },
+    {
+      "id": "night-shift",
+      "name": "Dark",
+      "summary": "Near black ground for dark interfaces.",
+      "description": "One ground for everyone, and the avatars stay as they are.",
+      "options": {
+        "backgroundColor": ["16161a"]
+      }
+    },
+    {
+      "id": "sepia",
+      "name": "Sepia",
+      "summary": "A dried-out plant in a terracotta pot.",
+      "description": "Three mouth variants are excluded. They show a pink tongue painted into the artwork rather than taking a color option, and one pink tongue undoes the whole set.",
+      "options": {
+        "backgroundColor": ["4a3520"],
+        "potColor": ["c9a678", "b08d5f", "d9bd94"],
+        "plantColor": ["8f6d43", "a0805a", "7a5c37"],
+        "bloomColor": ["c4a377"],
+        "inkColor": ["2b1d10"],
+        "mouthVariant": [
+          "smile",
+          "tinySmile",
+          "ooh",
+          "line",
+          "catMouth",
+          "frown",
+          "wavy",
+          "tooth"
+        ]
+      }
+    },
+    {
+      "id": "greyscale",
+      "name": "Greyscale",
+      "summary": "No hue on plant, pot or bloom.",
+      "description": "The style leans on flat shapes and a hard drop shadow, both of which survive losing color. Same mouth exclusion as Sepia.",
+      "options": {
+        "backgroundColor": ["3f3f46"],
+        "potColor": ["e4e4e7", "d4d4d8", "c1c1c7"],
+        "plantColor": ["8a8a92", "a1a1aa", "71717a"],
+        "bloomColor": ["b4b4bb"],
+        "inkColor": ["18181b"],
+        "mouthVariant": [
+          "smile",
+          "tinySmile",
+          "ooh",
+          "line",
+          "catMouth",
+          "frown",
+          "wavy",
+          "tooth"
+        ]
+      }
+    }
+  ]
+}

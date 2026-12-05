@@ -995,6 +995,37 @@ async fn test_user_avatar_and_profile_update() {
     let me: Value = parse_body(res.into_body()).await;
     assert_eq!(me["user"]["name"].as_str().unwrap(), "Avatar Pro");
     assert_eq!(me["user"]["avatar"].as_str().unwrap(), "lorelei:cool-seed");
+
+    // 4. DiceBear 11 JSON configs exceed the old VARCHAR(255) and must persist whole
+    let colors: Vec<String> = (0..40).map(|i| format!("{:06x}", i * 4099)).collect();
+    let big_avatar = json!({
+        "v": 1,
+        "style": "lorelei",
+        "options": { "seed": "Felix", "hairColor": colors, "tags": ["mood:positive"] }
+    })
+    .to_string();
+    assert!(big_avatar.len() > 255);
+    let put = |avatar: String| {
+        Request::builder()
+            .method("PUT")
+            .uri("/api/v1/auth/profile")
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(json!({ "avatar": avatar }).to_string()))
+            .unwrap()
+    };
+    let res = app.clone().oneshot(put(big_avatar.clone())).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let updated: UserSummary = parse_body(res.into_body()).await;
+    assert_eq!(updated.avatar, big_avatar);
+
+    // 5. Oversized avatars are rejected and leave the stored one untouched
+    let res = app
+        .clone()
+        .oneshot(put("x".repeat(api_lab_server::handlers::auth::MAX_AVATAR_BYTES + 1)))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::PAYLOAD_TOO_LARGE);
 }
 
 #[tokio::test]

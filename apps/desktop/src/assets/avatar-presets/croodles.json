@@ -1,0 +1,160 @@
+{
+  "presets": [
+    {
+      "id": "happy",
+      "name": "Happy",
+      "summary": "Friendly faces, nobody sad or angry.",
+      "description": "The tag `mood:positive` filters the eyes and mouths. Hair in warm colors.",
+      "options": {
+        "tags": ["mood:positive"],
+        "topColor": ["e8a23a", "d9634f", "c9679b"]
+      }
+    },
+    {
+      "id": "masculine",
+      "name": "Masculine",
+      "summary": "Short hair, and a beard or a mustache on many.",
+      "description": "Tags pick short hair or none and allow beards. Hats are out.",
+      "options": {
+        "tags": [
+          "hairLength",
+          "hairLength:short",
+          "hairLength:bald",
+          "facialHair",
+          "!headwear",
+          "mood:positive"
+        ],
+        "beardProbability": 45,
+        "mustacheProbability": 45
+      }
+    },
+    {
+      "id": "feminine",
+      "name": "Feminine",
+      "summary": "Medium and long hair.",
+      "description": "Tags pick medium and long hair and leave out beards. Hats are out. The eyes have lashes or look straight ahead.",
+      "options": {
+        "tags": [
+          "hairLength",
+          "hairLength:long",
+          "hairLength:medium",
+          "!facialHair",
+          "!headwear",
+          "mood:positive"
+        ],
+        "eyesVariant": ["variant01", "variant03", "variant11"],
+        "mouthVariant": [
+          "variant04",
+          "variant05",
+          "variant07",
+          "variant09",
+          "variant16"
+        ]
+      }
+    },
+    {
+      "id": "glasses",
+      "name": "Glasses",
+      "summary": "Glasses on every face.",
+      "description": "Glasses are part of the eyes, so tags pick them. Brown hair goes with them.",
+      "options": {
+        "tags": ["eyewear:glasses", "eyewear"],
+        "topColor": ["3a2a1e", "5a4332"]
+      }
+    },
+    {
+      "id": "electric",
+      "name": "Electric",
+      "summary": "Hair at full saturation on near black.",
+      "description": "The other direction: six hair colors past anything the style ships, on a dark background. The linework stays black, so the hair is the only thing that glows.",
+      "options": {
+        "backgroundColor": ["101216"],
+        "baseColor": ["f2f2f4"],
+        "topColor": ["ff2e88", "00e5ff", "ffe600", "7cff00", "ff6a00", "b400ff"]
+      }
+    },
+    {
+      "id": "sunrise",
+      "name": "Sunrise",
+      "summary": "A warm gradient behind, the drawing untouched.",
+      "description": "Shows the gradient background options: two colors, a linear fill and a fixed angle. The seed still decides which of the two ends up on top.",
+      "options": {
+        "backgroundColor": ["ffd9b0", "ffa8bf"],
+        "backgroundColorFill": "linear",
+        "backgroundColorAngle": 135
+      }
+    },
+    {
+      "id": "pastel-wall",
+      "name": "Pastel Wall",
+      "summary": "Five soft backgrounds, the drawing untouched.",
+      "description": "Changes nothing about the people, only what they stand in front of. The lightest way to make a set of avatars feel like it belongs together.",
+      "options": {
+        "backgroundColor": ["ffe3ea", "e3edff", "e2f5e9", "fdf1d4", "efe6ff"]
+      }
+    },
+    {
+      "id": "bold-pop",
+      "name": "Bold Pop",
+      "summary": "Saturated backgrounds and the style's own bright hair.",
+      "description": "Croodles ships five bright hair colors next to black. This keeps only those and puts a strong background behind them.",
+      "options": {
+        "backgroundColor": ["ff5d8f", "ffb703", "43aa8b", "4d96ff", "b57bff"],
+        "topColor": ["699bf7", "0fa958", "9747ff", "f24e1e", "ffc700"]
+      }
+    },
+    {
+      "id": "inverted",
+      "name": "Dark",
+      "summary": "Near black ground for dark interfaces.",
+      "description": "Light lines on a dark ground, so the drawing turns around.",
+      "options": {
+        "backgroundColor": ["111113"],
+        "baseColor": ["1c1c20"],
+        "inkColor": ["f2f2f4"],
+        "topColor": ["f2f2f4"],
+        "facialHairColor": ["f2f2f4"],
+        "glassesColor": ["f2f2f4"],
+        "eyepatchColor": ["f2f2f4"]
+      }
+    },
+    {
+      "id": "sepia",
+      "name": "Sepia",
+      "summary": "Brown ink on tanned paper.",
+      "description": "Warm all the way through, face included. Croodles draws with a single pen, so recoloring the ink recolors the whole portrait at once.",
+      "options": {
+        "backgroundColor": ["dfc9a3"],
+        "baseColor": ["f2e4cc"],
+        "inkColor": ["5a3d28"],
+        "topColor": ["5a3d28"],
+        "facialHairColor": ["5a3d28"],
+        "glassesColor": ["5a3d28"],
+        "eyepatchColor": ["5a3d28"]
+      }
+    },
+    {
+      "id": "greyscale",
+      "name": "Greyscale",
+      "summary": "One grey for the whole drawing.",
+      "description": "Useful for a print stylesheet, a disabled state, or anywhere color would carry meaning it should not.",
+      "options": {
+        "baseColor": ["fafafa"],
+        "inkColor": ["4a4d52"],
+        "topColor": ["4a4d52"],
+        "facialHairColor": ["4a4d52"],
+        "glassesColor": ["4a4d52"],
+        "eyepatchColor": ["4a4d52"]
+      }
+    },
+    {
+      "id": "close-up",
+      "name": "Close Up",
+      "summary": "Zoomed in on the face.",
+      "description": "A larger scale, so more of the tile is filled.",
+      "options": {
+        "scale": 1.2
+      }
+    }
+  ]
+}
