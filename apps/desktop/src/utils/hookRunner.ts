@@ -257,6 +257,222 @@ function formatLogArg(arg: any): string {
   return String(arg);
 }
 
+/** Deep equality in the spirit of Chai's `eql`: same type, same keys, recursively equal values. */
+export function deepEqual(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) {
+    return false;
+  }
+  if (Array.isArray(a) !== Array.isArray(b)) return false;
+  if (Object.getPrototypeOf(a) !== Object.getPrototypeOf(b)) return false;
+  if (a instanceof Date && b instanceof Date) return a.getTime() === b.getTime();
+  const aKeys = Object.keys(a);
+  const bKeys = Object.keys(b);
+  if (aKeys.length !== bKeys.length) return false;
+  return aKeys.every(
+    (key) =>
+      Object.prototype.hasOwnProperty.call(b, key) &&
+      deepEqual((a as Record<string, unknown>)[key], (b as Record<string, unknown>)[key])
+  );
+}
+
+function describeType(val: unknown): string {
+  if (val === null) return 'null';
+  if (Array.isArray(val)) return 'array';
+  return typeof val;
+}
+
+/** Language chains that Chai treats as no-ops (`to`, `be`, `have`, ...). */
+const CHAI_LANGUAGE_CHAINS = [
+  'to', 'be', 'been', 'is', 'that', 'which', 'and', 'has', 'have', 'with', 'at', 'of', 'same', 'does', 'still',
+];
+
+/**
+ * Builds a Chai-compatible expectation for `pm.expect(val)`.
+ *
+ * `onAssert` is called once per evaluated assertion, so an expectation that is
+ * never evaluated (e.g. an unsupported property) does not count towards a test
+ * passing. Property-style assertions (`.to.be.true`) assert on access and return
+ * a no-op function so the call form (`.to.be.true()`) keeps working.
+ */
+export function createExpectation(val: unknown, onAssert: () => void = () => {}): any {
+  const flags = { negate: false, deep: false };
+  const chain: any = {};
+
+  const check = (pass: boolean, message: string, negatedMessage: string) => {
+    onAssert();
+    if (flags.negate ? pass : !pass) {
+      throw new Error(flags.negate ? negatedMessage : message);
+    }
+  };
+  const show = (v: unknown) => formatLogArg(v);
+  const isEqual = (a: unknown, b: unknown) => (flags.deep ? deepEqual(a, b) : a === b);
+  const defineGetter = (name: string, get: () => unknown) =>
+    Object.defineProperty(chain, name, { get, enumerable: false, configurable: true });
+  const noop = () => {};
+
+  for (const word of CHAI_LANGUAGE_CHAINS) defineGetter(word, () => chain);
+  defineGetter('not', () => {
+    flags.negate = !flags.negate;
+    return chain;
+  });
+  defineGetter('deep', () => {
+    flags.deep = true;
+    return chain;
+  });
+
+  defineGetter('true', () => {
+    check(val === true, `Expected ${show(val)} to be true`, `Expected ${show(val)} not to be true`);
+    return noop;
+  });
+  defineGetter('false', () => {
+    check(val === false, `Expected ${show(val)} to be false`, `Expected ${show(val)} not to be false`);
+    return noop;
+  });
+
+  const equal = (expected: unknown) => {
+    check(
+      isEqual(val, expected),
+      `Expected ${show(val)} to ${flags.deep ? 'deeply ' : ''}equal ${show(expected)}`,
+      `Expected ${show(val)} not to ${flags.deep ? 'deeply ' : ''}equal ${show(expected)}`
+    );
+    return chain;
+  };
+  chain.equal = equal;
+  chain.equals = equal;
+  chain.eq = equal;
+
+  const eql = (expected: unknown) => {
+    check(
+      deepEqual(val, expected),
+      `Expected ${show(val)} to deeply equal ${show(expected)}`,
+      `Expected ${show(val)} not to deeply equal ${show(expected)}`
+    );
+    return chain;
+  };
+  chain.eql = eql;
+  chain.eqls = eql;
+
+  chain.above = (n: number) => {
+    check(
+      typeof val === 'number' && val > n,
+      `Expected ${show(val)} to be above ${n}`,
+      `Expected ${show(val)} not to be above ${n}`
+    );
+    return chain;
+  };
+  chain.below = (n: number) => {
+    check(
+      typeof val === 'number' && val < n,
+      `Expected ${show(val)} to be below ${n}`,
+      `Expected ${show(val)} not to be below ${n}`
+    );
+    return chain;
+  };
+
+  const typeCheck = (expectedType: string) => {
+    const actualType = describeType(val);
+    const wanted = String(expectedType).toLowerCase();
+    check(
+      actualType === wanted,
+      `Expected type ${wanted} but got ${actualType}`,
+      `Expected ${show(val)} not to be of type ${wanted}`
+    );
+    return chain;
+  };
+  chain.a = typeCheck;
+  chain.an = typeCheck;
+
+  const include = (needle: unknown) => {
+    let pass: boolean;
+    if (typeof val === 'string') {
+      pass = val.includes(String(needle));
+    } else if (Array.isArray(val)) {
+      pass = flags.deep ? val.some((item) => deepEqual(item, needle)) : val.includes(needle);
+    } else if (val !== null && typeof val === 'object' && needle !== null && typeof needle === 'object') {
+      const subset = needle as Record<string, unknown>;
+      pass = Object.keys(subset).every(
+        (key) => key in (val as object) && isEqual((val as Record<string, unknown>)[key], subset[key])
+      );
+    } else {
+      pass = false;
+    }
+    check(
+      pass,
+      `Expected ${show(val)} to include ${show(needle)}`,
+      `Expected ${show(val)} not to include ${show(needle)}`
+    );
+    return chain;
+  };
+  chain.include = include;
+  chain.includes = include;
+  chain.contain = include;
+  chain.contains = include;
+
+  chain.property = function property(name: string, ...rest: unknown[]) {
+    const hasProp = val !== null && val !== undefined && name in Object(val);
+    if (rest.length === 0) {
+      check(
+        hasProp,
+        `Expected ${show(val)} to have property '${name}'`,
+        `Expected ${show(val)} not to have property '${name}'`
+      );
+    } else {
+      const actual = hasProp ? (val as Record<string, unknown>)[name] : undefined;
+      check(
+        hasProp && isEqual(actual, rest[0]),
+        `Expected ${show(val)} to have property '${name}' of ${show(rest[0])}, but got ${show(actual)}`,
+        `Expected ${show(val)} not to have property '${name}' of ${show(rest[0])}`
+      );
+    }
+    return chain;
+  };
+
+  chain.oneOf = (list: unknown[]) => {
+    const items = Array.isArray(list) ? list : [];
+    check(
+      items.some((item) => isEqual(val, item)),
+      `Expected ${show(val)} to be one of ${show(items)}`,
+      `Expected ${show(val)} not to be one of ${show(items)}`
+    );
+    return chain;
+  };
+
+  return chain;
+}
+
+/**
+ * Builds `pm.response.to` with `have.status(code | reason)` and its `not` form.
+ */
+export function createResponseAssertions(
+  code: number,
+  statusText: string,
+  onAssert: () => void = () => {}
+): any {
+  const build = (negate: boolean): any => {
+    const status = (expected: number | string) => {
+      onAssert();
+      const pass = typeof expected === 'string' ? statusText === expected : code === expected;
+      if (negate ? pass : !pass) {
+        const actual = typeof expected === 'string' ? `'${statusText}'` : String(code);
+        const shown = typeof expected === 'string' ? `'${expected}'` : String(expected);
+        throw new Error(
+          negate
+            ? `Expected response not to have status ${shown}`
+            : `Expected response to have status ${shown} but got ${actual}`
+        );
+      }
+    };
+    const node: any = { status };
+    for (const word of ['to', 'be', 'have', 'and']) {
+      Object.defineProperty(node, word, { get: () => node, enumerable: false });
+    }
+    Object.defineProperty(node, 'not', { get: () => build(!negate), enumerable: false });
+    return node;
+  };
+  return build(false);
+}
+
 function buildPmContext(
   req: HookRequestContext,
   res: HookResponseContext | undefined,
@@ -267,6 +483,9 @@ function buildPmContext(
   localUpdates?: Record<string, string>
 ) {
   let currentAssertionCount = 0;
+  const countAssertion = () => {
+    currentAssertionCount++;
+  };
 
   const pmVariables = {
     get: (key: string) => varMap[key],
@@ -367,6 +586,7 @@ function buildPmContext(
         return res.body;
       },
     };
+    pmResponse.to = createResponseAssertions(pmResponse.code, pmResponse.status, countAssertion);
   }
 
   const pm = {
@@ -424,57 +644,7 @@ function buildPmContext(
         });
       }
     },
-    expect: (val: any) => {
-      currentAssertionCount++;
-      return {
-        to: {
-          equal: (expected: any) => {
-            if (val !== expected) throw new Error(`Expected ${expected} but got ${val}`);
-          },
-          be: {
-            equal: (expected: any) => {
-              if (val !== expected) throw new Error(`Expected ${expected} but got ${val}`);
-            },
-            true: () => {
-              if (val !== true) throw new Error(`Expected true but got ${val}`);
-            },
-            false: () => {
-              if (val !== false) throw new Error(`Expected false but got ${val}`);
-            },
-            below: (expected: number) => {
-              if (typeof val !== 'number' || val >= expected) {
-                throw new Error(`Expected ${val} to be below ${expected}`);
-              }
-            },
-            above: (expected: number) => {
-              if (typeof val !== 'number' || val <= expected) {
-                throw new Error(`Expected ${val} to be above ${expected}`);
-              }
-            },
-            an: (expectedType: string) => {
-              const actualType = Array.isArray(val) ? 'array' : typeof val;
-              if (actualType !== expectedType) {
-                throw new Error(`Expected type ${expectedType} but got ${actualType}`);
-              }
-            },
-            a: (expectedType: string) => {
-              const actualType = Array.isArray(val) ? 'array' : typeof val;
-              if (actualType !== expectedType) {
-                throw new Error(`Expected type ${expectedType} but got ${actualType}`);
-              }
-            },
-          },
-          include: (needle: any) => {
-            if (typeof val === 'string' && !val.includes(needle)) {
-              throw new Error(`Expected string to include ${needle}`);
-            }
-            if (Array.isArray(val) && !val.includes(needle)) {
-              throw new Error(`Expected array to include ${needle}`);
-            }
-          },
-        },
-      };
-    },
+    expect: (val: any) => createExpectation(val, countAssertion),
   };
 
   return pm;
