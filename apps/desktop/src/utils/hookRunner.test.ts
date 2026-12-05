@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import {
   runBeforeHook,
   runAfterHook,
+  createExpectation,
+  deepEqual,
   type HttpRequestContext,
   type HttpResponseContext,
   type GrpcRequestContext,
@@ -306,4 +308,142 @@ test('Before & After Hooks separate pm.environment.set (environmentUpdates) from
   assert.equal(postRes.error, undefined);
   assert.deepEqual(postRes.environmentUpdates, { PERSIST_TOKEN: 'tok-env' });
   assert.deepEqual(postRes.localUpdates, { TEMP_TOKEN: 'tok-local' });
+});
+
+// ---------------------------------------------------------------------------
+// Chai-compatible pm.expect / pm.response.to assertions
+// ---------------------------------------------------------------------------
+
+async function runTests(script: string, res?: Partial<HttpResponseContext>) {
+  const req: HttpRequestContext = { url: 'https://api.example.com/x', method: 'GET', headers: {} };
+  const response: HttpResponseContext = {
+    status_code: 200,
+    status_text: 'OK',
+    headers: {},
+    body: '{}',
+    ...res,
+  };
+  const result = await runAfterHook(script, req, response, {});
+  assert.equal(result.error, undefined);
+  return result.tests;
+}
+
+test('pm.expect: property-form to.be.true fails on false (no silent pass)', async () => {
+  const tests = await runTests(`pm.test("t", () => { pm.expect(false).to.be.true; });`);
+  assert.equal(tests.length, 1);
+  assert.equal(tests[0].status, 'fail');
+  assert.equal(tests[0].passed, false);
+  assert.match(tests[0].error ?? '', /to be true/);
+});
+
+test('pm.expect: property-form to.be.false fails on true', async () => {
+  const tests = await runTests(`pm.test("t", () => { pm.expect(true).to.be.false; });`);
+  assert.equal(tests[0].status, 'fail');
+});
+
+test('pm.expect: property-form to.be.true / to.be.false pass on matching values', async () => {
+  const tests = await runTests(`
+    pm.test("true", () => { pm.expect(true).to.be.true; });
+    pm.test("false", () => { pm.expect(false).to.be.false; });
+  `);
+  assert.deepEqual(tests.map((t) => t.status), ['pass', 'pass']);
+});
+
+test('pm.expect: call-form to.be.true() / to.be.false() still works', async () => {
+  const tests = await runTests(`
+    pm.test("true ok", () => { pm.expect(true).to.be.true(); });
+    pm.test("false ok", () => { pm.expect(false).to.be.false(); });
+    pm.test("true bad", () => { pm.expect(1).to.be.true(); });
+    pm.test("false bad", () => { pm.expect(0).to.be.false(); });
+  `);
+  assert.deepEqual(tests.map((t) => t.status), ['pass', 'pass', 'fail', 'fail']);
+});
+
+test('pm.expect: unsupported assertion counts as zero assertions, not a pass', async () => {
+  const tests = await runTests(`pm.test("t", () => { pm.expect(false).to.be.somethingUnknown; });`);
+  assert.equal(tests[0].status, 'warn');
+  assert.equal(tests[0].warning, 'zero assertions');
+});
+
+test('pm.expect: .not negates assertions', async () => {
+  const tests = await runTests(`
+    pm.test("not equal ok", () => { pm.expect(1).to.not.equal(2); });
+    pm.test("not equal bad", () => { pm.expect(1).to.not.equal(1); });
+    pm.test("not true ok", () => { pm.expect(false).to.not.be.true; });
+    pm.test("not true bad", () => { pm.expect(true).to.not.be.true; });
+    pm.test("not include ok", () => { pm.expect("abc").to.not.include("z"); });
+    pm.test("not property ok", () => { pm.expect({ a: 1 }).to.not.have.property("b"); });
+  `);
+  assert.deepEqual(tests.map((t) => t.status), ['pass', 'fail', 'pass', 'fail', 'pass', 'pass']);
+});
+
+test('pm.expect: to.eql and to.deep.equal compare deeply', async () => {
+  const tests = await runTests(`
+    pm.test("eql ok", () => { pm.expect({ a: [1, { b: 2 }] }).to.eql({ a: [1, { b: 2 }] }); });
+    pm.test("eql bad", () => { pm.expect({ a: [1, 2] }).to.eql({ a: [1, 3] }); });
+    pm.test("eql extra key", () => { pm.expect({ a: 1, b: 2 }).to.eql({ a: 1 }); });
+    pm.test("deep.equal ok", () => { pm.expect([1, 2]).to.deep.equal([1, 2]); });
+    pm.test("strict equal on objects fails", () => { pm.expect([1, 2]).to.equal([1, 2]); });
+    pm.test("not eql ok", () => { pm.expect({ a: 1 }).to.not.eql({ a: 2 }); });
+  `);
+  assert.deepEqual(tests.map((t) => t.status), ['pass', 'fail', 'fail', 'pass', 'fail', 'pass']);
+});
+
+test('pm.expect: to.have.property with and without value', async () => {
+  const tests = await runTests(`
+    const body = { id: 7, user: { name: "ana" } };
+    pm.test("has", () => { pm.expect(body).to.have.property("id"); });
+    pm.test("missing", () => { pm.expect(body).to.have.property("nope"); });
+    pm.test("value ok", () => { pm.expect(body).to.have.property("id", 7); });
+    pm.test("value bad", () => { pm.expect(body).to.have.property("id", 8); });
+    pm.test("deep value ok", () => { pm.expect(body).to.have.deep.property("user", { name: "ana" }); });
+    pm.test("on null", () => { pm.expect(null).to.have.property("id"); });
+  `);
+  assert.deepEqual(tests.map((t) => t.status), ['pass', 'fail', 'pass', 'fail', 'pass', 'fail']);
+});
+
+test('pm.expect: oneOf and object include', async () => {
+  const tests = await runTests(`
+    pm.test("oneOf ok", () => { pm.expect(201).to.be.oneOf([200, 201]); });
+    pm.test("oneOf bad", () => { pm.expect(500).to.be.oneOf([200, 201]); });
+    pm.test("include subset", () => { pm.expect({ a: 1, b: 2 }).to.include({ a: 1 }); });
+    pm.test("include number fails", () => { pm.expect(5).to.include(5); });
+  `);
+  assert.deepEqual(tests.map((t) => t.status), ['pass', 'fail', 'pass', 'fail']);
+});
+
+test('pm.response.to.have.status checks code and reason', async () => {
+  const tests = await runTests(
+    `
+    pm.test("code ok", () => { pm.response.to.have.status(201); });
+    pm.test("code bad", () => { pm.response.to.have.status(200); });
+    pm.test("reason ok", () => { pm.response.to.have.status("Created"); });
+    pm.test("not ok", () => { pm.response.to.not.have.status(404); });
+    pm.test("not bad", () => { pm.response.to.not.have.status(201); });
+  `,
+    { status_code: 201, status_text: 'Created' }
+  );
+  assert.deepEqual(tests.map((t) => t.status), ['pass', 'fail', 'pass', 'pass', 'fail']);
+  assert.match(tests[1].error ?? '', /status 200 but got 201/);
+});
+
+test('deepEqual: handles primitives, NaN, arrays vs objects, and dates', () => {
+  assert.equal(deepEqual(NaN, NaN), true);
+  assert.equal(deepEqual(1, '1'), false);
+  assert.equal(deepEqual([], {}), false);
+  assert.equal(deepEqual(new Date(5), new Date(5)), true);
+  assert.equal(deepEqual({ a: undefined }, {}), false);
+  assert.equal(deepEqual({ a: [1, { b: null }] }, { a: [1, { b: null }] }), true);
+});
+
+test('createExpectation: counts only evaluated assertions', () => {
+  let count = 0;
+  const onAssert = () => {
+    count++;
+  };
+  createExpectation(1, onAssert).to.equal(1);
+  createExpectation(true, onAssert).to.be.true;
+  void createExpectation(true, onAssert).to.be;
+  assert.equal(count, 2);
+  assert.throws(() => createExpectation(1, onAssert).to.not.equal(1), /not to equal 1/);
 });
