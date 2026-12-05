@@ -134,6 +134,13 @@ export const SHORTCUTS: ShortcutDefinition[] = [
     category: 'General',
   },
   {
+    id: 'open_devtools',
+    keyLabel: 'Ctrl + Shift + I / F12',
+    macKeyLabel: '⌥ + ⌘ + I / F12',
+    description: 'Open developer tools (WebView inspector)',
+    category: 'General',
+  },
+  {
     id: 'zoom_in',
     keyLabel: 'Ctrl + +',
     macKeyLabel: '⌘ + +',
@@ -253,6 +260,12 @@ export function matchesShortcut(event: KeyboardEventLike, shortcutId: string): b
       return isMod && !event.shiftKey && !event.altKey && key === ']';
     case 'escape':
       return key === 'Escape';
+    case 'open_devtools':
+      return (
+        key === 'F12' ||
+        (!!event.ctrlKey && !!event.shiftKey && !event.altKey && (key === 'i' || key === 'I')) ||
+        (!!event.metaKey && !!event.altKey && (key === 'i' || key === 'I' || key === 'ˆ'))
+      );
     case 'zoom_in':
       return isMod && !event.altKey && (key === '=' || key === '+');
     case 'zoom_out':

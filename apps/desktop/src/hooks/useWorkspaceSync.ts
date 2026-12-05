@@ -5,6 +5,7 @@ import { getWsBaseUrl } from '../api/client';
 import { computeCurrentLocation } from '../utils/presence';
 import { mergeNotificationEvent } from '../utils/notifications';
 import type { WsSyncEvent, PresenceUser, NotificationItem } from '@api-lab/api-types';
+import { logger } from '../utils/logger.ts';
 
 export function useWorkspaceSync() {
   const queryClient = useQueryClient();
@@ -123,6 +124,7 @@ export function useWorkspaceSync() {
       wsRef.current = ws;
 
       ws.onopen = () => {
+        logger.debug('sync', 'workspace sync socket connected', { workspaceId });
         try {
           ws.send(
             JSON.stringify({
@@ -210,8 +212,14 @@ export function useWorkspaceSync() {
         }
       };
 
-      ws.onclose = () => {
+      ws.onclose = (event) => {
         if (isMounted) {
+          logger.warn('sync', 'workspace sync socket closed, reconnecting in 3s', {
+            code: event.code,
+            reason: event.reason || undefined,
+            wasClean: event.wasClean,
+            workspaceId,
+          });
           reconnectTimeout = setTimeout(connect, 3000);
         }
       };

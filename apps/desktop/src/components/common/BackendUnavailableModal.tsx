@@ -15,6 +15,9 @@ import {
   testServerConnection,
   type ServerConnectionTestResult,
 } from '../../utils/serverConfig';
+import { getLastServerFailure } from '../../api/client';
+import { serverTrigger } from '../../utils/diagnostics.ts';
+import { DiagnosticsActions } from './DiagnosticsActions';
 
 export const BackendUnavailableModal: React.FC = () => {
   const queryClient = useQueryClient();
@@ -172,6 +175,17 @@ export const BackendUnavailableModal: React.FC = () => {
             <span className="truncate">Connected! Restoring workspace...</span>
           </div>
         )}
+
+        {/* Diagnostics: copy a report or open the log folder */}
+        <DiagnosticsActions
+          getTrigger={() =>
+            serverTrigger(
+              currentUrl,
+              retryResult && !retryResult.ok ? retryResult.message : null,
+              getLastServerFailure()
+            )
+          }
+        />
 
         {/* Primary Action Button */}
         <div className="pt-2 flex justify-end">

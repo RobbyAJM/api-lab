@@ -85,7 +85,13 @@ export interface StreamMessageItem {
 export type SidebarTab = 'collections' | 'workflows';
 export type WorkbenchTabKind = 'endpoint' | 'workflow' | 'system';
 export type { SystemTabId } from '../utils/systemTabs';
-export type AppSettingsTab = 'profile' | 'appearance' | 'general' | 'shortcuts' | 'update';
+export type AppSettingsTab =
+  | 'profile'
+  | 'appearance'
+  | 'general'
+  | 'shortcuts'
+  | 'update'
+  | 'diagnostics';
 
 interface AppState {
   token: string | null;
@@ -378,7 +384,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     })),
   appSettingsTab:
     typeof window !== 'undefined' &&
-    ['profile', 'appearance', 'general', 'shortcuts', 'update'].includes(
+    ['profile', 'appearance', 'general', 'shortcuts', 'update', 'diagnostics'].includes(
       localStorage.getItem('api_lab_settings_section') || ''
     )
       ? (localStorage.getItem('api_lab_settings_section') as AppSettingsTab)

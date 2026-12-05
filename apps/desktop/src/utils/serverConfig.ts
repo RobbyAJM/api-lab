@@ -1,3 +1,5 @@
+import { logger } from './logger.ts';
+
 export const DEFAULT_SERVER_URL = 'http://localhost:8080';
 export const SERVER_URL_STORAGE_KEY = 'api_lab_server_url';
 
@@ -201,6 +203,10 @@ export async function testServerConnection(url: string): Promise<ServerConnectio
     };
   } catch (err: any) {
     clearTimeout(timeoutId);
+    logger.warn('server', `server connection test failed: ${normalized}`, {
+      timedOut: err?.name === 'AbortError',
+      error: err,
+    });
     if (err.name === 'AbortError') {
       return {
         ok: false,

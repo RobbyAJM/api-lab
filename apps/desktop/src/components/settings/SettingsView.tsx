@@ -6,6 +6,7 @@ import {
   Server,
   Keyboard,
   Download,
+  Bug,
   Check,
   RefreshCw,
   type LucideIcon,
@@ -15,6 +16,7 @@ import { useUpdateStore } from '../../store/useUpdateStore';
 import { apiRequest } from '../../api/client';
 import { AvatarPlayground } from './avatar/AvatarPlayground';
 import { UpdateSettingsTab } from './UpdateSettingsTab';
+import { DiagnosticsSettingsTab } from './DiagnosticsSettingsTab';
 import { THEMES } from '../../utils/theme';
 import { getServerUrl, setServerUrl, testServerConnection } from '../../utils/serverConfig';
 import { ShortcutsList } from '../common/ShortcutsList';
@@ -64,6 +66,13 @@ const SECTIONS: Array<{
     title: 'Software Update',
     description: 'Check for and install new desktop releases.',
     icon: Download,
+  },
+  {
+    id: 'diagnostics',
+    label: 'Diagnostics',
+    title: 'Diagnostics',
+    description: 'Logs and developer tools for troubleshooting.',
+    icon: Bug,
   },
 ];
 
@@ -186,7 +195,7 @@ export const SettingsView: React.FC = () => {
   const contentWidth =
     appSettingsTab === 'general'
       ? 'max-w-xl'
-      : appSettingsTab === 'shortcuts' || appSettingsTab === 'update'
+      : appSettingsTab === 'shortcuts' || appSettingsTab === 'update' || appSettingsTab === 'diagnostics'
       ? 'max-w-3xl'
       : 'max-w-6xl';
 
@@ -438,6 +447,8 @@ export const SettingsView: React.FC = () => {
             {appSettingsTab === 'shortcuts' && <ShortcutsList filterable />}
 
             {appSettingsTab === 'update' && <UpdateSettingsTab />}
+
+            {appSettingsTab === 'diagnostics' && <DiagnosticsSettingsTab />}
           </div>
         </div>
         )}

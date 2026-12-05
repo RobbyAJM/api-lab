@@ -1,0 +1,208 @@
+/**
+ * Structured errors and logging for requests to the API Lab server.
+ *
+ * `executeApiRequest` is the dependency-injected core of `apiRequest` in
+ * `src/api/client.ts`, so it can be tested without a browser or a server.
+ */
+
+import type { Logger } from './logger.ts';
+import { redactUrl } from './redact.ts';
+
+export type ApiErrorKind = 'http' | 'network';
+
+export interface ApiErrorInit {
+  kind: ApiErrorKind;
+  method: string;
+  /** Request path, query redacted. */
+  path: string;
+  /** HTTP status; 0 when the server could not be reached. */
+  status: number;
+  statusText: string;
+  /** The server's `error` message, when it sent one. */
+  serverMessage?: string;
+  /** `x-request-id` response header, when present. */
+  requestId?: string;
+  durationMs: number;
+  /** ISO timestamp of when the request finished. */
+  timestamp: string;
+  message: string;
+  cause?: unknown;
+}
+
+export class ApiError extends Error {
+  readonly kind: ApiErrorKind;
+  readonly method: string;
+  readonly path: string;
+  readonly status: number;
+  readonly statusText: string;
+  readonly serverMessage?: string;
+  readonly requestId?: string;
+  readonly durationMs: number;
+  readonly timestamp: string;
+
+  constructor(init: ApiErrorInit) {
+    super(init.message);
+    if (init.cause !== undefined) {
+      // `ErrorOptions.cause` needs lib ES2022; define it the same way the runtime would.
+      Object.defineProperty(this, 'cause', {
+        value: init.cause,
+        writable: true,
+        configurable: true,
+        enumerable: false,
+      });
+    }
+    this.name = 'ApiError';
+    this.kind = init.kind;
+    this.method = init.method;
+    this.path = init.path;
+    this.status = init.status;
+    this.statusText = init.statusText;
+    this.serverMessage = init.serverMessage;
+    this.requestId = init.requestId;
+    this.durationMs = init.durationMs;
+    this.timestamp = init.timestamp;
+  }
+}
+
+export function isApiError(value: unknown): value is ApiError {
+  return value instanceof ApiError;
+}
+
+/** Fields describing a failed request, for logs and diagnostics. */
+export function apiErrorFields(error: ApiError): Record<string, unknown> {
+  return {
+    method: error.method,
+    path: error.path,
+    status: error.status,
+    statusText: error.statusText || undefined,
+    serverMessage: error.serverMessage,
+    requestId: error.requestId,
+    durationMs: error.durationMs,
+    kind: error.kind,
+  };
+}
+
+/** Level used to log a failed response: 5xx are errors, 4xx are warnings. */
+export function levelForStatus(status: number): 'error' | 'warn' {
+  return status === 0 || status >= 500 ? 'error' : 'warn';
+}
+
+export interface ApiRequestOptions extends RequestInit {
+  /**
+   * Expected failures (probes, optional lookups): logged at debug level and never
+   * reported through `onHttpError` (so no error toast).
+   */
+  silent?: boolean;
+}
+
+export interface ApiRequestDeps {
+  fetch: (input: string, init?: RequestInit) => Promise<Response>;
+  baseUrl: string;
+  token: string | null;
+  logger: Pick<Logger, 'log' | 'debug'>;
+  now?: () => number;
+  onBackendStatus?: (unavailable: boolean) => void;
+  /** Called for non-2xx responses of non-silent requests (Phase 4 shows a toast). */
+  onHttpError?: (error: ApiError) => void;
+}
+
+async function readServerMessage(response: Response): Promise<string | undefined> {
+  try {
+    const body = await response.json();
+    if (body && typeof body === 'object') {
+      const message = (body as { error?: unknown; message?: unknown }).error ??
+        (body as { message?: unknown }).message;
+      if (typeof message === 'string' && message.trim()) return message.slice(0, 500);
+    }
+  } catch {
+    // Not JSON — fall back to the status line.
+  }
+  return undefined;
+}
+
+export async function executeApiRequest<T>(
+  path: string,
+  options: ApiRequestOptions,
+  deps: ApiRequestDeps
+): Promise<T> {
+  const now = deps.now ?? (() => Date.now());
+  const { silent = false, ...init } = options;
+  const method = (init.method ?? 'GET').toUpperCase();
+  const safePath = redactUrl(path);
+
+  const headers = new Headers(init.headers || {});
+  headers.set('Content-Type', 'application/json');
+  if (deps.token) headers.set('Authorization', `Bearer ${deps.token}`);
+
+  const started = now();
+  let response: Response;
+  try {
+    response = await deps.fetch(`${deps.baseUrl}${path}`, { ...init, headers });
+  } catch (cause) {
+    const durationMs = Math.round(now() - started);
+    deps.onBackendStatus?.(true);
+    const error = new ApiError({
+      kind: 'network',
+      method,
+      path: safePath,
+      status: 0,
+      statusText: '',
+      durationMs,
+      timestamp: new Date(now()).toISOString(),
+      // Keep the original message ("Failed to fetch") so existing UI text is unchanged.
+      message: cause instanceof Error ? cause.message : String(cause),
+      cause,
+    });
+    deps.logger.log(silent ? 'debug' : 'error', 'api', `server unreachable: ${method} ${safePath}`, {
+      ...apiErrorFields(error),
+      error: cause,
+    });
+    throw error;
+  }
+
+  deps.onBackendStatus?.(false);
+  const durationMs = Math.round(now() - started);
+  const requestId = response.headers.get('x-request-id') ?? undefined;
+
+  if (!response.ok) {
+    const serverMessage = await readServerMessage(response);
+    const error = new ApiError({
+      kind: 'http',
+      method,
+      path: safePath,
+      status: response.status,
+      statusText: response.statusText,
+      serverMessage,
+      requestId,
+      durationMs,
+      timestamp: new Date(now()).toISOString(),
+      message: serverMessage ?? `Request failed: ${response.status} ${response.statusText}`,
+    });
+    deps.logger.log(
+      silent ? 'debug' : levelForStatus(response.status),
+      'api',
+      `request failed: ${method} ${safePath} → ${response.status}`,
+      apiErrorFields(error)
+    );
+    if (!silent) deps.onHttpError?.(error);
+    throw error;
+  }
+
+  deps.logger.debug('api', `${method} ${safePath} → ${response.status}`, {
+    status: response.status,
+    durationMs,
+    requestId,
+  });
+
+  try {
+    return (await response.json()) as T;
+  } catch (cause) {
+    deps.logger.log('error', 'api', `invalid JSON response: ${method} ${safePath}`, {
+      status: response.status,
+      durationMs,
+      requestId,
+      error: cause,
+    });
+    throw cause;
+  }
+}
