@@ -40,6 +40,20 @@ import {
   toggleComponentHidden,
   toggleVariant,
   DEFAULT_PRESET,
+  colorMode,
+  componentMode,
+  componentSummary,
+  gridMove,
+  hasColorSeedSetup,
+  hasComponentSeedSetup,
+  letSeedPickComponent,
+  listMove,
+  pickColor,
+  pickNoColor,
+  pickNoVariant,
+  pickVariant,
+  pickedVariant,
+  resolvePicks,
   type StylePreset,
 } from './avatarEngine.ts';
 import { createHistory, pushHistory, redoHistory, undoHistory, canUndo, canRedo } from './avatarHistory.ts';
@@ -309,4 +323,92 @@ test('history: undo/redo and coalescing', () => {
   assert.equal(h.present.options.seed, 'a');
   assert.ok(!canUndo(h));
   assert.equal(pushHistory(h, c('a')), h, 'no-op edits are not steps');
+});
+
+// --- single pick -------------------------------------------------------------
+
+test('single pick: a component locks to one variant, none, or back to the seed', () => {
+  const comps = deriveComponents(lorelei);
+  const hair = comps.find((c) => c.name === 'hair')!;
+  const beard = comps.find((c) => c.name === 'beard')!;
+  assert.ok(beard.defaultProbability < 100, 'beard is optional in lorelei');
+  assert.equal(componentMode(hair, {}), 'seed');
+
+  const hairPicked = pickVariant(hair, {}, 'variant12');
+  assert.deepEqual(hairPicked, { hairVariant: ['variant12'] }, 'no probability needed for an always-on part');
+  assert.equal(componentMode(hair, hairPicked), 'single');
+  assert.equal(pickedVariant(hair, hairPicked), 'variant12');
+  assert.equal(componentSummary(hair, hairPicked), 'Variant 12');
+
+  const beardPicked = pickVariant(beard, { beardProbability: 0 }, 'variant02');
+  assert.deepEqual(beardPicked, { beardVariant: ['variant02'], beardProbability: 100 });
+  assert.equal(componentMode(beard, beardPicked), 'single');
+  assert.ok(renderAvatarSvg(lorelei, { seed: 'a', ...beardPicked }) === renderAvatarSvg(lorelei, { seed: 'a', ...beardPicked }));
+
+  const none = pickNoVariant(beard, beardPicked);
+  assert.deepEqual(none, { beardProbability: 0 });
+  assert.equal(componentMode(beard, none), 'none');
+  assert.equal(componentSummary(beard, none), 'None');
+  assert.deepEqual(letSeedPickComponent(beard, none), {});
+});
+
+test('single pick: a locked component draws the same variant on every seed', () => {
+  const beard = deriveComponents(lorelei).find((c) => c.name === 'beard')!;
+  const options = pickVariant(beard, {}, 'variant01');
+  for (const seed of ['Felix', 'Aneka', 'Milo', 'Luna', 'x1', 'x2']) {
+    assert.equal(resolvePicks(lorelei, { ...options, seed }).variants.beard, 'variant01', seed);
+  }
+  assert.equal(resolvePicks(lorelei, { ...pickNoVariant(beard, {}), seed: 'Felix' }).variants.beard, null);
+});
+
+test('single pick: seed-mode setups are recognised so the editor does not rewrite them', () => {
+  const comps = deriveComponents(lorelei);
+  const hair = comps.find((c) => c.name === 'hair')!;
+  const beard = comps.find((c) => c.name === 'beard')!;
+  assert.ok(hasComponentSeedSetup(hair, { hairVariant: ['variant01', 'variant02'] }));
+  assert.ok(hasComponentSeedSetup(beard, { beardProbability: 40 }));
+  assert.ok(!hasComponentSeedSetup(hair, {}));
+  assert.ok(!hasComponentSeedSetup(hair, pickVariant(hair, {}, 'variant03')));
+});
+
+test('single pick: colors lock to one solid value or none', () => {
+  const colors = deriveColors(lorelei);
+  const hair = colors.find((c) => c.name === 'hair')!;
+  const background = colors.find((c) => c.name === 'background')!;
+  assert.equal(colorMode(hair, {}), 'single', 'one default color counts as a pick');
+  assert.equal(colorMode(background, {}), 'none');
+
+  const gradient = { hairColor: ['111111', '222222'], hairColorFill: ['linear'], hairColorOrder: 'fixed' };
+  assert.equal(colorMode(hair, gradient), 'seed');
+  assert.ok(hasColorSeedSetup(hair, gradient));
+  assert.deepEqual(pickColor(hair, gradient, '#B5552B'), { hairColor: ['b5552b'] });
+  assert.deepEqual(pickColor(hair, gradient, '000000'), {}, 'picking the default clears the key');
+  assert.deepEqual(pickNoColor(background, { backgroundColor: ['ffffff'] }), { backgroundColor: [] });
+  const untouched = { hairColor: ['123456'] };
+  assert.equal(pickColor(hair, untouched, 'nope'), untouched, 'invalid hex is a no-op');
+  assert.equal(resolvePicks(lorelei, { seed: 'x', ...pickColor(hair, {}, 'b5552b') }).colors.hair, 'b5552b');
+});
+
+test('gridMove: arrows, rows and edges', () => {
+  // 10 tiles, 4 columns:  0 1 2 3 / 4 5 6 7 / 8 9
+  assert.equal(gridMove(0, 'ArrowRight', 10, 4), 1);
+  assert.equal(gridMove(0, 'ArrowLeft', 10, 4), 0);
+  assert.equal(gridMove(1, 'ArrowDown', 10, 4), 5);
+  assert.equal(gridMove(7, 'ArrowDown', 10, 4), 7, 'no tile below: stay');
+  assert.equal(gridMove(9, 'ArrowUp', 10, 4), 5);
+  assert.equal(gridMove(2, 'ArrowUp', 10, 4), 2);
+  assert.equal(gridMove(9, 'ArrowRight', 10, 4), 9);
+  assert.equal(gridMove(5, 'Home', 10, 4), 0);
+  assert.equal(gridMove(5, 'End', 10, 4), 9);
+  assert.equal(gridMove(-1, 'ArrowRight', 10, 4), 1, 'nothing selected starts from the first tile');
+  assert.equal(gridMove(0, 'Enter', 10, 4), null);
+  assert.equal(gridMove(0, 'ArrowRight', 0, 4), null);
+});
+
+test('listMove: up/down only', () => {
+  assert.equal(listMove(2, 'ArrowDown', 5), 3);
+  assert.equal(listMove(0, 'ArrowUp', 5), 0);
+  assert.equal(listMove(4, 'ArrowDown', 5), 4);
+  assert.equal(listMove(2, 'End', 5), 4);
+  assert.equal(listMove(2, 'ArrowRight', 5), null);
 });

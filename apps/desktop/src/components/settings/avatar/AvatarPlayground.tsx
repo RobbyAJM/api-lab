@@ -14,7 +14,9 @@ import {
 } from '../../../utils/avatarConfig';
 import { AVATAR_STYLE_CATALOG } from '../../../utils/avatarStyleCatalog';
 import {
-  activeCount,
+  componentSummary,
+  listMove,
+  resolvePicks,
   alternateSeeds,
   applyPreset,
   colorCount,
@@ -157,6 +159,8 @@ export const AvatarPlayground: React.FC<AvatarPlaygroundProps> = ({
   }, [descriptor, presetsReady, general, components, colors, selected]);
 
   const mainSvg = useMemo(() => (style ? renderAvatarSvg(style, options) : null), [style, options]);
+  // What the seed drew, so "Pick one" can mark it before anything is locked.
+  const drawn = useMemo(() => (style ? resolvePicks(style, options) : null), [style, options]);
   const combos = useMemo(() => (style ? combinationCount(style, options) : 0), [style, options]);
   const altSeeds = useMemo(() => alternateSeeds(seed, 6), [seed]);
 
@@ -234,11 +238,20 @@ export const AvatarPlayground: React.FC<AvatarPlaygroundProps> = ({
         comp={selectedComponent}
         options={options}
         hasColor={colors.some((c) => c.name === selectedComponent.name)}
+        drawn={drawn?.variants[selectedComponent.name] ?? null}
         onCommit={commitOptions}
       />
     );
   } else if (selectedColor) {
-    inspector = <ColorSection key={`${config.style}-${selectedColor.key}`} color={selectedColor} options={options} onCommit={commitOptions} />;
+    inspector = (
+      <ColorSection
+        key={`${config.style}-${selectedColor.key}`}
+        color={selectedColor}
+        options={options}
+        drawn={drawn?.colors[selectedColor.name] ?? null}
+        onCommit={commitOptions}
+      />
+    );
   } else if (selected.kind === 'general' && selected.id === 'presets') {
     inspector = (
       <PresetSection
@@ -257,10 +270,41 @@ export const AvatarPlayground: React.FC<AvatarPlaygroundProps> = ({
   // --- render ----------------------------------------------------------------
 
   const rowCls = (active: boolean) =>
-    `flex-1 min-w-0 h-7 flex items-center gap-2 pl-3 pr-1 text-xs text-left transition ${
+    `flex-1 min-w-0 h-7 flex items-center gap-2 pl-3 pr-1 text-xs text-left transition focus:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-primary ${
       active ? 'bg-zinc-800 text-zinc-100 font-medium' : 'text-zinc-300 hover:bg-zinc-900 hover:text-zinc-100'
     }`;
   const isSel = (e: PlaygroundEntry) => entryKey(e) === entryKey(selected);
+
+  // Option list keyboard: one tab stop on the selected row, ↑/↓/Home/End move the selection.
+  const flatEntries = useMemo<PlaygroundEntry[]>(
+    () => [
+      ...general.map((g) => ({ kind: 'general' as const, id: g.id })),
+      ...components.map((c) => ({ kind: 'component' as const, name: c.name })),
+      ...colors.map((c) => ({ kind: 'color' as const, name: c.name })),
+    ],
+    [general, components, colors]
+  );
+  const rowRefs = useRef(new Map<string, HTMLButtonElement>());
+  const onListKeyDown = (e: React.KeyboardEvent) => {
+    if (!(e.target instanceof HTMLElement) || !e.target.dataset.entry) return;
+    const index = flatEntries.findIndex((x) => entryKey(x) === entryKey(selected));
+    const next = listMove(index, e.key, flatEntries.length);
+    if (next === null) return;
+    e.preventDefault();
+    const entry = flatEntries[next];
+    setSelected(entry);
+    const el = rowRefs.current.get(entryKey(entry));
+    el?.focus();
+    el?.scrollIntoView({ block: 'nearest' });
+  };
+  const rowProps = (entry: PlaygroundEntry) => ({
+    'data-entry': entryKey(entry),
+    ref: (el: HTMLButtonElement | null) => {
+      if (el) rowRefs.current.set(entryKey(entry), el);
+      else rowRefs.current.delete(entryKey(entry));
+    },
+    tabIndex: isSel(entry) ? 0 : -1,
+  });
   const heading = (t: string) => (
     <div className="h-7 mt-1 px-3 flex items-end pb-1 text-[10px] font-semibold uppercase tracking-wider text-zinc-500">{t}</div>
   );
@@ -314,13 +358,13 @@ export const AvatarPlayground: React.FC<AvatarPlaygroundProps> = ({
 
       <div className="flex-1 flex min-h-0">
         {/* Option list */}
-        <nav aria-label="Avatar options" className="w-56 flex-shrink-0 border-r border-zinc-800/80 overflow-y-auto pb-2">
+        <nav aria-label="Avatar options" onKeyDown={onListKeyDown} className="w-56 flex-shrink-0 border-r border-zinc-800/80 overflow-y-auto pb-2">
           {heading('General')}
           {general.map((g) => {
             const entry: PlaygroundEntry = { kind: 'general', id: g.id };
             return (
               <div key={g.id} className="flex">
-                <button type="button" className={rowCls(isSel(entry))} aria-pressed={isSel(entry)} onClick={() => setSelected(entry)}>
+                <button type="button" className={rowCls(isSel(entry))} aria-pressed={isSel(entry)} onClick={() => setSelected(entry)} {...rowProps(entry)}>
                   <span className="flex-1 truncate">{g.label}</span>
                   {g.id === 'presets' ? (
                     <span className="font-mono text-[10px] text-zinc-500 pr-2">{activePreset?.name ?? 'Custom'}</span>
@@ -338,11 +382,11 @@ export const AvatarPlayground: React.FC<AvatarPlaygroundProps> = ({
             const hidden = isComponentHidden(c, options);
             return (
               <div key={c.name} className={`flex ${hidden ? 'opacity-50' : ''}`}>
-                <button type="button" className={rowCls(isSel(entry))} aria-pressed={isSel(entry)} onClick={() => setSelected(entry)}>
+                <button type="button" className={rowCls(isSel(entry))} aria-pressed={isSel(entry)} onClick={() => setSelected(entry)} {...rowProps(entry)}>
                   <span className={`flex-1 truncate ${hidden ? 'line-through' : ''}`}>{entryTitle(entry)}</span>
                   {isEntryChanged(entry, options) && dot}
                   <span className="font-mono tabular-nums text-[10px] text-zinc-500">
-                    {activeCount(c, options)}/{c.variants.length}
+                    {componentSummary(c, options)}
                   </span>
                 </button>
                 {c.hasProbability && (
@@ -369,7 +413,7 @@ export const AvatarPlayground: React.FC<AvatarPlaygroundProps> = ({
             const swatches = (Array.isArray(options[c.key]) ? (options[c.key] as string[]) : c.defaultValues).slice(0, 4);
             return (
               <div key={c.key} className="flex">
-                <button type="button" className={rowCls(isSel(entry))} aria-pressed={isSel(entry)} onClick={() => setSelected(entry)}>
+                <button type="button" className={rowCls(isSel(entry))} aria-pressed={isSel(entry)} onClick={() => setSelected(entry)} {...rowProps(entry)}>
                   <span className="flex -space-x-1">
                     {swatches.length === 0 ? (
                       <span className="w-2.5 h-2.5 rounded-full border border-zinc-600" />

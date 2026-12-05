@@ -119,3 +119,32 @@ Out of scope (not useful for a profile picture): Simple & Editor modes, Animatio
 - v11 option shapes differ from 10.x → legacy avatars must keep rendering (covered by migration tests).
 - `dangerouslySetInnerHTML` on SVG: only ever library output from bundled style JSON; never user-uploaded styles (upload is out of scope).
 - Large variant grids (hair 48): render thumbs lazily with `IntersectionObserver` + memo cache keyed by `style|component|variant`.
+
+---
+
+## 7. Phase 2: single pick and keyboard selection
+
+Status: built on `feat/avatar-single-pick`. Phase 1 (above) is in `main` via PR #58.
+
+### 7.1 Single pick for components and colors
+DiceBear 11 can pin a part exactly, with no new storage format:
+
+| Choice | Options written |
+|---|---|
+| Component → one variant | `xVariant: ["v"]`, `xProbability: 100` |
+| Component → none | `xProbability: 0` (variant list cleared) |
+| Component → seed decides | both keys removed (style defaults) |
+| Color → one value | `xColor: ["hex"]`, fill/angle/stops/order removed |
+| Background → none | `backgroundColor: []` |
+
+- **Pick one is the default view** of every component and color entry. A two-way switch per entry, `Pick one | Seed picks`, brings back the Phase 1 controls (multi-select variants, probability slider, color list, gradient fill).
+- In Pick one, while the seed still decides, the tile the seed drew is outlined (read from `Avatar.toJSON()`), with the hint "Chosen by the seed. Pick one to lock it."
+- A component with a probability gets a **None** tile first in the grid.
+- The view opens on `Seed picks` when the entry already holds a seed-mode customisation (several variants, a probability between 1 and 99, or several colors), so presets aren't silently rewritten.
+- The option list shows the pick: `Variant 12` / `None` for pinned components, the count `a/b` otherwise.
+
+### 7.2 Keyboard selection
+- **Option list:** ↑/↓ move between entries (General, Components, Colors), Home/End jump to the ends. The list is one tab stop; the selected row holds focus.
+- **Pick one grids** (variants, color swatches): a radio group with one tab stop. ←/→/↑/↓ move by one tile or one row (4 columns), Home/End jump to the ends, and moving selects, as radio groups do. In the color row ↑/↓ move like ←/→.
+- **Seed picks grid:** arrows move focus only; Space/Enter toggles the focused variant.
+- Pure helpers, `gridMove(index, key, count, columns)` and `listMove(index, key, count)`, are unit-tested.
