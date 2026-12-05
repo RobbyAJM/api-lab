@@ -1,5 +1,6 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { RotateCcw } from 'lucide-react';
+import { gridMove } from '../../../utils/avatarEngine';
 
 /** Small "reset" affordance shown next to a changed field. */
 export const FieldReset: React.FC<{ onClick: () => void; label?: string }> = ({ onClick, label = 'Reset' }) => (
@@ -140,3 +141,51 @@ export const CHECKERBOARD_STYLE: React.CSSProperties = {
     'conic-gradient(rgb(var(--color-zinc-800)) 25%, transparent 0 50%, rgb(var(--color-zinc-800)) 0 75%, transparent 0)',
   backgroundSize: '24px 24px',
 };
+
+/**
+ * Roving focus for a grid of tiles: one tab stop, arrow keys / Home / End move
+ * between tiles. `onMove` runs after focus moves (radio groups select there).
+ */
+export function useRovingGrid({
+  count,
+  columns,
+  activeIndex,
+  onMove,
+}: {
+  count: number;
+  columns: number;
+  /** The tile that should own the tab stop (selected, or drawn by the seed). */
+  activeIndex: number;
+  onMove?: (index: number) => void;
+}) {
+  const refs = useRef<(HTMLButtonElement | null)[]>([]);
+  const [focusIndex, setFocusIndex] = useState(Math.max(0, activeIndex));
+
+  useEffect(() => {
+    if (activeIndex >= 0) setFocusIndex(activeIndex);
+  }, [activeIndex]);
+
+  const onKeyDown = useCallback(
+    (e: React.KeyboardEvent) => {
+      const next = gridMove(focusIndex, e.key, count, columns);
+      if (next === null) return;
+      e.preventDefault();
+      setFocusIndex(next);
+      const el = refs.current[next];
+      el?.focus();
+      el?.scrollIntoView({ block: 'nearest' });
+      if (next !== focusIndex || e.key === 'Home' || e.key === 'End') onMove?.(next);
+    },
+    [focusIndex, count, columns, onMove]
+  );
+
+  const tileProps = (index: number) => ({
+    ref: (el: HTMLButtonElement | null) => {
+      refs.current[index] = el;
+    },
+    tabIndex: index === Math.min(focusIndex, count - 1) ? 0 : -1,
+    onFocus: () => setFocusIndex(index),
+  });
+
+  return { onKeyDown, tileProps };
+}

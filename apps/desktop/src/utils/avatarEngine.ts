@@ -541,3 +541,150 @@ export function combinationCount(style: Style, options: AvatarOptions): number {
   }
   return total;
 }
+
+// ---------------------------------------------------------------------------
+// Single pick (one exact variant or color per entry)
+// ---------------------------------------------------------------------------
+
+/** `single`: one value locked, `none`: hidden / transparent, `seed`: the seed decides. */
+export type PickMode = 'single' | 'none' | 'seed';
+
+export function componentMode(comp: ComponentInfo, options: AvatarOptions): PickMode {
+  if (options[`${comp.name}Probability`] === 0) return 'none';
+  if (`${comp.name}Variant` in options && selectedVariants(comp, options).length === 1 && probabilityOf(comp, options) >= 100) {
+    return 'single';
+  }
+  return 'seed';
+}
+
+export function pickedVariant(comp: ComponentInfo, options: AvatarOptions): string | null {
+  return componentMode(comp, options) === 'single' ? selectedVariants(comp, options)[0] : null;
+}
+
+/** Locks the component to one variant, shown on every seed. */
+export function pickVariant(comp: ComponentInfo, options: AvatarOptions, variant: string): AvatarOptions {
+  const next = setOption(options, `${comp.name}Variant`, [variant]);
+  // 100 only needs writing when the style would otherwise leave the part out sometimes.
+  return setOption(next, `${comp.name}Probability`, comp.defaultProbability >= 100 ? undefined : 100);
+}
+
+/** Leaves the component out on every seed. */
+export function pickNoVariant(comp: ComponentInfo, options: AvatarOptions): AvatarOptions {
+  return setOption(setOption(options, `${comp.name}Variant`, undefined), `${comp.name}Probability`, 0);
+}
+
+/** Back to the style defaults: the seed picks among all variants. */
+export function letSeedPickComponent(comp: ComponentInfo, options: AvatarOptions): AvatarOptions {
+  return setOption(setOption(options, `${comp.name}Variant`, undefined), `${comp.name}Probability`, undefined);
+}
+
+/** A seed-mode setup the Pick one view can't show (several variants, a partial probability). */
+export function hasComponentSeedSetup(comp: ComponentInfo, options: AvatarOptions): boolean {
+  return componentMode(comp, options) === 'seed' && isEntryChanged({ kind: 'component', name: comp.name }, options);
+}
+
+export function componentSummary(comp: ComponentInfo, options: AvatarOptions): string {
+  const mode = componentMode(comp, options);
+  if (mode === 'none') return 'None';
+  if (mode === 'single') return capitalCase(selectedVariants(comp, options)[0]);
+  return `${activeCount(comp, options)}/${comp.variants.length}`;
+}
+
+export function colorMode(color: ColorInfo, options: AvatarOptions): PickMode {
+  const n = selectedColors(color, options).length;
+  return n === 0 ? 'none' : n === 1 ? 'single' : 'seed';
+}
+
+const COLOR_FILL_SUFFIXES = ['Fill', 'Angle', 'FillStops', 'Order'];
+
+/** Locks the slot to one solid color. */
+export function pickColor(color: ColorInfo, options: AvatarOptions, input: string): AvatarOptions {
+  const hex = normalizeHex(input);
+  if (!hex) return options;
+  let next = setColors(color, options, [hex]);
+  for (const suffix of COLOR_FILL_SUFFIXES) next = setOption(next, `${color.key}${suffix}`, undefined);
+  return next;
+}
+
+/** No color: transparent background, or the part left unfilled. */
+export function pickNoColor(color: ColorInfo, options: AvatarOptions): AvatarOptions {
+  let next = setOption(options, color.key, []);
+  for (const suffix of COLOR_FILL_SUFFIXES) next = setOption(next, `${color.key}${suffix}`, undefined);
+  return next;
+}
+
+export function hasColorSeedSetup(color: ColorInfo, options: AvatarOptions): boolean {
+  return colorMode(color, options) === 'seed' && isEntryChanged({ kind: 'color', name: color.name }, options);
+}
+
+export interface ResolvedPicks {
+  /** Component name -> drawn variant, or null when the part is absent. */
+  variants: Record<string, string | null>;
+  /** Color name -> first drawn color without `#`, or null. */
+  colors: Record<string, string | null>;
+}
+
+/** What the seed actually drew under the current options. */
+export function resolvePicks(style: Style, options: AvatarOptions): ResolvedPicks {
+  const descriptor = describeStyle(style);
+  let resolved: Record<string, unknown> = {};
+  try {
+    resolved = new Avatar(style, sanitizeOptions(descriptor, options)).toJSON().options as Record<string, unknown>;
+  } catch {
+    // invalid options: nothing resolved
+  }
+  const variants: Record<string, string | null> = {};
+  for (const comp of deriveComponents(style, descriptor)) {
+    const v = resolved[`${comp.name}Variant`];
+    variants[comp.name] = typeof v === 'string' ? v : Array.isArray(v) && typeof v[0] === 'string' ? v[0] : null;
+  }
+  const colors: Record<string, string | null> = {};
+  for (const color of deriveColors(style, descriptor)) {
+    const c = resolved[color.key];
+    const first = typeof c === 'string' ? c : Array.isArray(c) && typeof c[0] === 'string' ? c[0] : null;
+    colors[color.name] = first ? first.replace(/^#/, '').toLowerCase() : null;
+  }
+  return { variants, colors };
+}
+
+// ---------------------------------------------------------------------------
+// Keyboard navigation
+// ---------------------------------------------------------------------------
+
+/**
+ * Next index in a grid of `count` tiles laid out `columns` wide, for an arrow
+ * / Home / End key. Stops at the edges. `null` when the key isn't handled.
+ */
+export function gridMove(index: number, key: string, count: number, columns: number): number | null {
+  if (count <= 0) return null;
+  const last = count - 1;
+  const from = Math.min(Math.max(index, 0), last);
+  let next: number;
+  switch (key) {
+    case 'ArrowLeft':
+      next = from - 1;
+      break;
+    case 'ArrowRight':
+      next = from + 1;
+      break;
+    case 'ArrowUp':
+      next = from - columns;
+      break;
+    case 'ArrowDown':
+      next = from + columns;
+      break;
+    case 'Home':
+      return 0;
+    case 'End':
+      return last;
+    default:
+      return null;
+  }
+  return next < 0 || next > last ? from : next;
+}
+
+/** Up/Down/Home/End in a single-column list. */
+export function listMove(index: number, key: string, count: number): number | null {
+  if (key === 'ArrowLeft' || key === 'ArrowRight') return null;
+  return gridMove(index, key, count, 1);
+}

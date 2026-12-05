@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Check, Plus } from 'lucide-react';
+import { Ban, Check, Plus } from 'lucide-react';
 import type { Style } from '@dicebear/core';
 import type { AvatarConfig, AvatarOptions } from '../../../utils/avatarConfig';
 import {
@@ -7,7 +7,18 @@ import {
   DEFAULT_PRESET,
   NEXT_TAG_STATE,
   addColor,
+  capitalCase,
+  colorMode,
   colorPalette,
+  componentMode,
+  hasColorSeedSetup,
+  hasComponentSeedSetup,
+  letSeedPickComponent,
+  pickColor,
+  pickNoColor,
+  pickNoVariant,
+  pickVariant,
+  pickedVariant,
   groupTagsByCategory,
   normalizeHex,
   probabilityOf,
@@ -27,7 +38,7 @@ import {
   type TagState,
 } from '../../../utils/avatarEngine';
 import { AvatarImage } from '../../common/Avatar';
-import { CHECKERBOARD_STYLE, FieldLabel, RangeField, Segmented, WhenVisible } from './AvatarControls';
+import { CHECKERBOARD_STYLE, FieldLabel, RangeField, Segmented, WhenVisible, useRovingGrid } from './AvatarControls';
 
 type Commit = (options: AvatarOptions, coalesceKey?: string) => void;
 
@@ -138,24 +149,159 @@ export const CanvasSection: React.FC<{ options: AvatarOptions; onCommit: Commit 
 
 // ---------------------------------------------------------------------------
 
+type PickView = 'pick' | 'seed';
+
+const VIEW_OPTIONS: { value: PickView; label: string }[] = [
+  { value: 'pick', label: 'Pick one' },
+  { value: 'seed', label: 'Seed picks' },
+];
+
+const VARIANT_COLUMNS = 4;
+const NONE = '__none';
+
+const SelectedBadge = () => (
+  <span className="absolute top-1 right-1 w-3 h-3 rounded-full bg-primary text-white flex items-center justify-center">
+    <Check size={8} strokeWidth={3} />
+  </span>
+);
+
 export const ComponentSection: React.FC<{
   style: Style;
   comp: ComponentInfo;
   options: AvatarOptions;
   hasColor: boolean;
+  /** The variant the seed drew, or null when the part is absent. */
+  drawn: string | null;
   onCommit: Commit;
-}> = ({ style, comp, options, hasColor, onCommit }) => {
+}> = ({ style, comp, options, hasColor, drawn, onCommit }) => {
+  const [view, setView] = useState<PickView>(() => (hasComponentSeedSetup(comp, options) ? 'seed' : 'pick'));
   const preview = useMemo(() => new ComponentPreview(style), [style]);
   const colorOptions = useMemo(
     () => Object.fromEntries(Object.entries(options).filter(([k]) => k.endsWith('Color'))),
     [options]
   );
-  const selected = selectedVariants(comp, options);
-  const probabilityKey = `${comp.name}Probability`;
-  const variantKey = `${comp.name}Variant`;
+  const thumb = (variant: string) => (
+    <WhenVisible className="w-full h-full flex items-center justify-center">
+      <img
+        src={preview.toDataUri(comp.name, variant, colorOptions)}
+        alt=""
+        draggable={false}
+        className="w-4/5 h-4/5 object-contain"
+      />
+    </WhenVisible>
+  );
 
   return (
     <div className="space-y-4">
+      <Segmented ariaLabel="How this part is chosen" value={view} options={VIEW_OPTIONS} onChange={setView} />
+      {view === 'pick' ? (
+        <ComponentPickView comp={comp} options={options} drawn={drawn} thumb={thumb} onCommit={onCommit} />
+      ) : (
+        <ComponentSeedView comp={comp} options={options} thumb={thumb} onCommit={onCommit} />
+      )}
+      {hasColor && <p className={help}>Its color is an entry of its own, under Colors.</p>}
+    </div>
+  );
+};
+
+const ComponentPickView: React.FC<{
+  comp: ComponentInfo;
+  options: AvatarOptions;
+  drawn: string | null;
+  thumb: (variant: string) => React.ReactNode;
+  onCommit: Commit;
+}> = ({ comp, options, drawn, thumb, onCommit }) => {
+  const tiles = useMemo(() => [...(comp.hasProbability ? [NONE] : []), ...comp.variants], [comp]);
+  const mode = componentMode(comp, options);
+  const picked = mode === 'none' ? NONE : pickedVariant(comp, options);
+  const pickedIndex = picked ? tiles.indexOf(picked) : -1;
+  const drawnIndex = mode === 'seed' ? tiles.indexOf(drawn ?? NONE) : -1;
+
+  const pick = (tile: string, coalesceKey?: string) =>
+    onCommit(tile === NONE ? pickNoVariant(comp, options) : pickVariant(comp, options, tile), coalesceKey);
+
+  const { onKeyDown, tileProps } = useRovingGrid({
+    count: tiles.length,
+    columns: VARIANT_COLUMNS,
+    activeIndex: pickedIndex >= 0 ? pickedIndex : drawnIndex,
+    onMove: (i) => pick(tiles[i], `pick:${comp.name}`),
+  });
+
+  return (
+    <div className="space-y-1.5">
+      <div className="flex items-center justify-between min-h-5 gap-2 text-[11px]">
+        <span className="text-zinc-400">
+          {mode === 'seed' ? 'The seed chooses. Pick one to lock it.' : mode === 'none' ? 'Hidden on every seed.' : 'Shown on every seed.'}
+        </span>
+        {mode !== 'seed' && (
+          <button
+            type="button"
+            onClick={() => onCommit(letSeedPickComponent(comp, options))}
+            className="h-5 px-1.5 flex-shrink-0 rounded-[3px] border border-zinc-800 text-[10px] text-zinc-300 hover:bg-zinc-800"
+          >
+            Let the seed pick
+          </button>
+        )}
+      </div>
+      <div
+        role="radiogroup"
+        aria-label={`${capitalCase(comp.name)} variant`}
+        onKeyDown={onKeyDown}
+        className="grid grid-cols-4 gap-px bg-zinc-800 border border-zinc-800 rounded-[3px] overflow-hidden"
+      >
+        {tiles.map((tile, i) => {
+          const on = i === pickedIndex;
+          const isDrawn = i === drawnIndex;
+          const label = tile === NONE ? 'None' : capitalCase(tile);
+          return (
+            <button
+              key={tile}
+              type="button"
+              role="radio"
+              aria-checked={on}
+              aria-label={isDrawn ? `${label} (drawn by the seed)` : label}
+              title={isDrawn ? `${label} · drawn by the seed` : label}
+              onClick={() => pick(tile)}
+              {...tileProps(i)}
+              className={`relative aspect-square flex items-center justify-center transition focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary ${
+                on ? 'bg-zinc-800' : 'bg-zinc-950 hover:bg-zinc-900'
+              } ${isDrawn ? 'ring-1 ring-inset ring-zinc-400' : ''}`}
+            >
+              {tile === NONE ? (
+                <span className="flex flex-col items-center gap-1 text-zinc-500">
+                  <Ban size={16} />
+                  <span className="text-[10px]">None</span>
+                </span>
+              ) : (
+                thumb(tile)
+              )}
+              {on && <SelectedBadge />}
+            </button>
+          );
+        })}
+      </div>
+      <p className={help}>Arrow keys move the pick, Home and End jump to the ends.</p>
+    </div>
+  );
+};
+
+const ComponentSeedView: React.FC<{
+  comp: ComponentInfo;
+  options: AvatarOptions;
+  thumb: (variant: string) => React.ReactNode;
+  onCommit: Commit;
+}> = ({ comp, options, thumb, onCommit }) => {
+  const selected = selectedVariants(comp, options);
+  const probabilityKey = `${comp.name}Probability`;
+  const variantKey = `${comp.name}Variant`;
+  const { onKeyDown, tileProps } = useRovingGrid({
+    count: comp.variants.length,
+    columns: VARIANT_COLUMNS,
+    activeIndex: comp.variants.indexOf(selected[0]),
+  });
+
+  return (
+    <>
       {comp.hasProbability && (
         <RangeField
           label="Probability"
@@ -193,44 +339,37 @@ export const ComponentSection: React.FC<{
             </button>
           </span>
         </div>
-        <div className="grid grid-cols-4 gap-px bg-zinc-800 border border-zinc-800 rounded-[3px] overflow-hidden">
-          {comp.variants.map((variant) => {
+        <div
+          role="group"
+          aria-label={`${capitalCase(comp.name)} variants the seed may use`}
+          onKeyDown={onKeyDown}
+          className="grid grid-cols-4 gap-px bg-zinc-800 border border-zinc-800 rounded-[3px] overflow-hidden"
+        >
+          {comp.variants.map((variant, i) => {
             const on = selected.includes(variant);
             return (
               <button
                 key={variant}
                 type="button"
                 aria-pressed={on}
-                title={`${variant} · click to toggle, double-click to use only this`}
+                aria-label={capitalCase(variant)}
+                title={`${capitalCase(variant)} · click to toggle, double-click to use only this`}
                 onClick={() => onCommit(toggleVariant(comp, options, variant))}
                 onDoubleClick={() => onCommit(soloVariant(comp, options, variant))}
-                className={`relative aspect-square flex items-center justify-center transition ${
+                {...tileProps(i)}
+                className={`relative aspect-square flex items-center justify-center transition focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary ${
                   on ? 'bg-zinc-900' : 'bg-zinc-950 opacity-35 hover:opacity-70'
                 }`}
               >
-                <WhenVisible className="w-full h-full flex items-center justify-center">
-                  <img
-                    src={preview.toDataUri(comp.name, variant, colorOptions)}
-                    alt={variant}
-                    draggable={false}
-                    className="w-4/5 h-4/5 object-contain"
-                  />
-                </WhenVisible>
-                {on && (
-                  <span className="absolute top-1 right-1 w-3 h-3 rounded-full bg-primary text-white flex items-center justify-center">
-                    <Check size={8} strokeWidth={3} />
-                  </span>
-                )}
+                {thumb(variant)}
+                {on && <SelectedBadge />}
               </button>
             );
           })}
         </div>
-        <p className={help}>
-          The seed picks among the selected variants.
-          {hasColor && ' Its color is an entry of its own, under Colors.'}
-        </p>
+        <p className={help}>The seed picks among the selected variants. Arrow keys move, Space toggles.</p>
       </div>
-    </div>
+    </>
   );
 };
 
@@ -246,12 +385,165 @@ const ORDER_OPTIONS = [
   { value: 'fixed', label: 'Fixed' },
 ];
 
-export const ColorSection: React.FC<{ color: ColorInfo; options: AvatarOptions; onCommit: Commit }> = ({
+/** Hex input with a native picker; submits a normalized hex. */
+const CustomColorForm: React.FC<{ onSubmit: (hex: string) => void; label: string }> = ({ onSubmit, label }) => {
+  const [draft, setDraft] = useState('');
+  const draftHex = normalizeHex(draft);
+  return (
+    <form
+      className="flex items-center gap-1.5 pt-1"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (!draftHex) return;
+        onSubmit(draftHex);
+        setDraft('');
+      }}
+    >
+      <label
+        className="relative w-6 h-6 flex-shrink-0 rounded-[3px] border border-zinc-700 overflow-hidden cursor-pointer"
+        style={{ backgroundColor: draftHex ? `#${draftHex}` : undefined }}
+        title="Pick a color"
+      >
+        <input
+          type="color"
+          value={draftHex ? `#${draftHex.slice(0, 6)}` : '#2563eb'}
+          onChange={(e) => setDraft(e.target.value.slice(1))}
+          className="absolute inset-0 opacity-0 cursor-pointer"
+          aria-label="Pick a color"
+        />
+      </label>
+      <input
+        value={draft}
+        onChange={(e) => setDraft(e.target.value)}
+        placeholder="Hex, e.g. b6e3f4"
+        spellCheck={false}
+        aria-label="Hex color"
+        className="flex-1 min-w-0 h-6 bg-zinc-950 border border-zinc-800 rounded-[3px] px-2 text-xs font-mono text-zinc-100 placeholder-zinc-600 focus:outline-none focus:border-zinc-600"
+      />
+      <button
+        type="submit"
+        disabled={!draftHex}
+        className="h-6 px-2 inline-flex items-center gap-1 rounded-[3px] border border-zinc-800 text-[11px] text-zinc-300 hover:bg-zinc-800 disabled:opacity-40"
+      >
+        <Plus size={11} /> {label}
+      </button>
+    </form>
+  );
+};
+
+const swatchCls = (on: boolean) =>
+  `relative w-7 h-7 rounded-[3px] border transition focus:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
+    on ? 'border-zinc-100' : 'border-zinc-700 hover:border-zinc-400'
+  }`;
+
+const SwatchBadge = () => (
+  <span className="absolute -top-1 -right-1 w-3 h-3 rounded-full bg-primary text-white flex items-center justify-center">
+    <Check size={8} strokeWidth={3} />
+  </span>
+);
+
+export const ColorSection: React.FC<{
+  color: ColorInfo;
+  options: AvatarOptions;
+  /** The color the seed drew (no `#`), or null. */
+  drawn: string | null;
+  onCommit: Commit;
+}> = ({ color, options, drawn, onCommit }) => {
+  const [view, setView] = useState<PickView>(() => (hasColorSeedSetup(color, options) ? 'seed' : 'pick'));
+  return (
+    <div className="space-y-4">
+      <Segmented ariaLabel="How this color is chosen" value={view} options={VIEW_OPTIONS} onChange={setView} />
+      {view === 'pick' ? (
+        <ColorPickView color={color} options={options} drawn={drawn} onCommit={onCommit} />
+      ) : (
+        <ColorSeedView color={color} options={options} onCommit={onCommit} />
+      )}
+    </div>
+  );
+};
+
+const ColorPickView: React.FC<{
+  color: ColorInfo;
+  options: AvatarOptions;
+  drawn: string | null;
+  onCommit: Commit;
+}> = ({ color, options, drawn, onCommit }) => {
+  // "None" only where an empty list means something: a transparent background.
+  const offerNone = color.name === 'background';
+  const palette = colorPalette(color, options);
+  const tiles = useMemo(() => [...(offerNone ? [NONE] : []), ...palette], [offerNone, palette]);
+  const mode = colorMode(color, options);
+  const picked = mode === 'none' ? (offerNone ? NONE : null) : mode === 'single' ? selectedColors(color, options)[0] : null;
+  const pickedIndex = picked ? tiles.indexOf(picked) : -1;
+  const drawnIndex = mode === 'seed' && drawn ? tiles.indexOf(drawn) : -1;
+
+  const pick = (tile: string, coalesceKey?: string) =>
+    onCommit(tile === NONE ? pickNoColor(color, options) : pickColor(color, options, tile), coalesceKey);
+
+  const { onKeyDown, tileProps } = useRovingGrid({
+    count: tiles.length,
+    columns: 1,
+    activeIndex: pickedIndex >= 0 ? pickedIndex : drawnIndex,
+    onMove: (i) => pick(tiles[i], `pick:${color.key}`),
+  });
+
+  return (
+    <div className="space-y-1.5">
+      <p className="text-[11px] text-zinc-400">
+        {mode === 'seed' ? 'The seed chooses among several colors. Pick one to lock it.' : 'One color on every seed.'}
+      </p>
+      <div role="radiogroup" aria-label={`${capitalCase(color.name)} color`} onKeyDown={onKeyDown} className="flex flex-wrap gap-1.5">
+        {tiles.map((tile, i) => {
+          const on = i === pickedIndex;
+          const isDrawn = i === drawnIndex;
+          if (tile === NONE) {
+            return (
+              <button
+                key={tile}
+                type="button"
+                role="radio"
+                aria-checked={on}
+                aria-label="None (transparent)"
+                title="None (transparent)"
+                onClick={() => pick(tile)}
+                {...tileProps(i)}
+                className={`${swatchCls(on)} flex items-center justify-center text-zinc-500`}
+                style={CHECKERBOARD_STYLE}
+              >
+                <Ban size={13} />
+                {on && <SwatchBadge />}
+              </button>
+            );
+          }
+          return (
+            <button
+              key={tile}
+              type="button"
+              role="radio"
+              aria-checked={on}
+              aria-label={`#${tile}${isDrawn ? ' (drawn by the seed)' : ''}`}
+              title={`#${tile}${isDrawn ? ' · drawn by the seed' : ''}`}
+              onClick={() => pick(tile)}
+              {...tileProps(i)}
+              className={`${swatchCls(on)} ${isDrawn ? 'ring-1 ring-offset-1 ring-offset-zinc-950 ring-zinc-400' : ''}`}
+              style={{ backgroundColor: `#${tile}` }}
+            >
+              {on && <SwatchBadge />}
+            </button>
+          );
+        })}
+      </div>
+      <CustomColorForm label="Use" onSubmit={(hex) => onCommit(pickColor(color, options, hex))} />
+      <p className={help}>Arrow keys move the pick.</p>
+    </div>
+  );
+};
+
+const ColorSeedView: React.FC<{ color: ColorInfo; options: AvatarOptions; onCommit: Commit }> = ({
   color,
   options,
   onCommit,
 }) => {
-  const [draft, setDraft] = useState('');
   const selected = selectedColors(color, options);
   const palette = colorPalette(color, options);
   const fillKey = `${color.key}Fill`;
@@ -259,14 +551,18 @@ export const ColorSection: React.FC<{ color: ColorInfo; options: AvatarOptions; 
   const fillRaw = options[fillKey];
   const fill = (Array.isArray(fillRaw) ? fillRaw[0] : typeof fillRaw === 'string' ? fillRaw : 'solid') as string;
   const order = (typeof options[orderKey] === 'string' ? options[orderKey] : 'random') as string;
-  const draftHex = normalizeHex(draft);
+  const { onKeyDown, tileProps } = useRovingGrid({
+    count: palette.length,
+    columns: 1,
+    activeIndex: palette.indexOf(selected[0]),
+  });
 
   return (
-    <div className="space-y-4">
+    <>
       <div className="space-y-1.5">
         <div className="flex items-center justify-between h-5 text-[11px] text-zinc-400">
           <span>
-            Colors <span className="font-mono tabular-nums text-zinc-500">{selected.length}</span>
+            Colors the seed may use <span className="font-mono tabular-nums text-zinc-500">{selected.length}</span>
           </span>
           {selected.length > 0 && (
             <button
@@ -283,68 +579,28 @@ export const ColorSection: React.FC<{ color: ColorInfo; options: AvatarOptions; 
             {color.name === 'background' ? 'Transparent. Add a color to fill the background.' : 'No colors yet.'}
           </p>
         ) : (
-          <div className="flex flex-wrap gap-1.5">
-            {palette.map((hex) => {
+          <div role="group" aria-label={`${capitalCase(color.name)} colors`} onKeyDown={onKeyDown} className="flex flex-wrap gap-1.5">
+            {palette.map((hex, i) => {
               const on = selected.includes(hex);
               return (
                 <button
                   key={hex}
                   type="button"
                   aria-pressed={on}
+                  aria-label={`#${hex}`}
                   title={`#${hex}`}
                   onClick={() => onCommit(toggleColor(color, options, hex))}
-                  className={`relative w-7 h-7 rounded-[3px] border transition ${
-                    on ? 'border-zinc-100' : 'border-zinc-700 opacity-40 hover:opacity-80'
-                  }`}
+                  {...tileProps(i)}
+                  className={`${swatchCls(on)} ${on ? '' : 'opacity-40 hover:opacity-80'}`}
                   style={{ backgroundColor: `#${hex}` }}
                 >
-                  {on && (
-                    <span className="absolute -top-1 -right-1 w-3 h-3 rounded-full bg-primary text-white flex items-center justify-center">
-                      <Check size={8} strokeWidth={3} />
-                    </span>
-                  )}
+                  {on && <SwatchBadge />}
                 </button>
               );
             })}
           </div>
         )}
-        <form
-          className="flex items-center gap-1.5 pt-1"
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (!draftHex) return;
-            onCommit(addColor(color, options, draftHex));
-            setDraft('');
-          }}
-        >
-          <label
-            className="relative w-6 h-6 flex-shrink-0 rounded-[3px] border border-zinc-700 overflow-hidden cursor-pointer"
-            style={{ backgroundColor: draftHex ? `#${draftHex}` : undefined }}
-            title="Pick a color"
-          >
-            <input
-              type="color"
-              value={draftHex ? `#${draftHex.slice(0, 6)}` : '#2563eb'}
-              onChange={(e) => setDraft(e.target.value.slice(1))}
-              className="absolute inset-0 opacity-0 cursor-pointer"
-              aria-label="Pick a color"
-            />
-          </label>
-          <input
-            value={draft}
-            onChange={(e) => setDraft(e.target.value)}
-            placeholder="Hex, e.g. b6e3f4"
-            spellCheck={false}
-            className="flex-1 min-w-0 h-6 bg-zinc-950 border border-zinc-800 rounded-[3px] px-2 text-xs font-mono text-zinc-100 placeholder-zinc-600 focus:outline-none focus:border-zinc-600"
-          />
-          <button
-            type="submit"
-            disabled={!draftHex}
-            className="h-6 px-2 inline-flex items-center gap-1 rounded-[3px] border border-zinc-800 text-[11px] text-zinc-300 hover:bg-zinc-800 disabled:opacity-40"
-          >
-            <Plus size={11} /> Add
-          </button>
-        </form>
+        <CustomColorForm label="Add" onSubmit={(hex) => onCommit(addColor(color, options, hex))} />
       </div>
 
       {color.hasFill && (
@@ -375,7 +631,7 @@ export const ColorSection: React.FC<{ color: ColorInfo; options: AvatarOptions; 
           />
         </div>
       )}
-    </div>
+    </>
   );
 };
 
