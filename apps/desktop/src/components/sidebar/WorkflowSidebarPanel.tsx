@@ -13,7 +13,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { apiRequest } from '../../api/client';
+import { apiRequest, notifyApiError } from '../../api/client';
 import { useAppStore } from '../../store/useAppStore';
 import { useWorkflowRunStore } from '../../store/useWorkflowRunStore';
 import { ConfirmDeleteModal } from '../common/ConfirmDeleteModal';
@@ -91,6 +91,7 @@ export const WorkflowSidebarPanel: React.FC<{
       openWorkflow(full);
     } catch (err) {
       console.error('Failed to open workflow:', err);
+      notifyApiError(err);
     }
   };
 

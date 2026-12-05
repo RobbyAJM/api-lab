@@ -153,7 +153,8 @@ export const ResponseViewer: React.FC<{ endpoint: Endpoint }> = ({ endpoint }) =
     queryKey: ['saved_response', endpoint.id],
     queryFn: async () => {
       try {
-        return await apiRequest<SavedResponse>(`/endpoints/${endpoint.id}/saved-response`);
+        // 200 with `null` when nothing is saved; catch covers older servers that answered 404.
+        return await apiRequest<SavedResponse | null>(`/endpoints/${endpoint.id}/saved-response`);
       } catch {
         return null;
       }

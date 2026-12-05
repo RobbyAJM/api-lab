@@ -11,8 +11,8 @@ without reproducing it on a dev machine.
 2. Every error also appears in the **DevTools console**, including errors raised in Rust.
 3. **DevTools** can be opened from a button and from Ctrl+Shift+I / F12. Nothing is hidden.
 4. **Settings → Diagnostics** tab: log location, Open folder, Open DevTools, Copy diagnostics.
-5. When an **API Lab server request returns a non-2xx status**, an error toast with
-   **Copy diagnostics** appears. It stays until the user clicks *Copy diagnostics* or
+5. When an **API Lab server request returns a non-2xx status that the calling code does
+   not handle**, an error toast with **Copy diagnostics** appears (see 2.4). It stays until the user clicks *Copy diagnostics* or
    the **X**. It never auto-dismisses.
 6. The **ErrorBoundary crash screen** offers Copy diagnostics, Open logs and Reload.
 7. The **Backend Server Unavailable** card offers Copy diagnostics and Open logs.
@@ -64,11 +64,13 @@ the updater replaces it, wiping exactly the logs from before an update.
 ### 2.4 Which errors show a toast
 | Error | Log + console | Toast with Copy diagnostics |
 |---|---|---|
-| API Lab server request returns non-2xx (`apiRequest`) | yes | **yes** |
+| API Lab server request returns non-2xx and **nothing handles it**: a failed query, a mutation without its own `onError`, an unhandled rejection, or a caller with nowhere to show it that calls `notifyApiError` | yes | **yes** |
+| Non-2xx the caller handles (its own `onError`, a `try/catch` that recovers or shows the error inline, or `meta: { errorToast: false }`) | yes | no |
+| `401 Unauthorized` (missing or expired session; the login flow handles it) | yes | no |
 | API Lab server unreachable (fetch throws) | yes | no, the existing *Backend Server Unavailable* card shows it, and gets the button instead |
 | Requests marked `silent` (health-check fallbacks, expected probes) | yes, at `DEBUG` | no |
 | React render crash | yes | no, the crash screen shows it, with the button |
-| Uncaught error / unhandled rejection / `console.error` | yes | no (too noisy; it's in the log and console) |
+| Uncaught error / unhandled rejection / `console.error` (other than an unhandled server `ApiError`) | yes | no (too noisy; it's in the log and console) |
 | Rust command error or panic | yes | no |
 | **The user's own request** in the HTTP/gRPC/FIX runner returns 4xx/5xx | no | **no**. That is the API the user is testing; the response pane already shows it. |
 | Runner transport failure (DNS, TLS, refused) | yes | no, shown in the response pane |
@@ -160,7 +162,12 @@ API Lab holds users' credentials. One tested module per side (`redact.rs`, `reda
   throws an `ApiError` with `status: 0` and the original error as `cause`.
 - Every failure → `logger.error('api', …)`. Successes → `logger.debug` (verbose only).
 - New option `apiRequest(path, { silent: true })`: still logged (at `DEBUG`), no toast.
-- On non-2xx and not `silent`: `pushErrorToast(apiErrorToToast(err))` (Phase 4).
+- `apiRequest` itself never toasts; `ApiError.silent` records the option. The toast is
+  raised by `notifyApiError` (gated by `shouldToastApiError`: HTTP, not silent, not 401;
+  deduplicated per error) from `QueryCache.onError`, `MutationCache.onError` when the
+  mutation has no `onError`, and `unhandledrejection`. Handled failures are only logged.
+  Expected empty states return 2xx (e.g. `GET /endpoints/{id}/saved-response` returns
+  `200 null` when nothing is saved).
 
 ### Phase 4 — Persistent error toasts
 - Store `src/store/useErrorToastStore.ts` (Zustand) with pure reducer helpers in

@@ -4,8 +4,11 @@ import {
   ApiError,
   apiErrorFields,
   executeApiRequest,
+  createApiErrorNotifier,
+  errorToastAllowed,
   isApiError,
   levelForStatus,
+  shouldToastApiError,
   type ApiRequestDeps,
 } from './apiError.ts';
 import type { LogLevel } from './logger.ts';
@@ -13,7 +16,6 @@ import type { LogLevel } from './logger.ts';
 function harness(fetchImpl: ApiRequestDeps['fetch'], extra: Partial<ApiRequestDeps> = {}) {
   const logs: Array<{ level: LogLevel; scope: string; message: string; fields?: Record<string, unknown> }> = [];
   const backend: boolean[] = [];
-  const httpErrors: ApiError[] = [];
   const requests: Array<{ url: string; init?: RequestInit }> = [];
   let t = 1_000;
   const deps: ApiRequestDeps = {
@@ -30,10 +32,9 @@ function harness(fetchImpl: ApiRequestDeps['fetch'], extra: Partial<ApiRequestDe
       debug: (scope, message, fields) => logs.push({ level: 'debug', scope, message, fields }),
     },
     onBackendStatus: (unavailable) => backend.push(unavailable),
-    onHttpError: (error) => httpErrors.push(error),
     ...extra,
   };
-  return { deps, logs, backend, httpErrors, requests };
+  return { deps, logs, backend, requests };
 }
 
 const json = (body: unknown, init: ResponseInit = {}) =>
@@ -75,12 +76,12 @@ test('500 throws ApiError with server message, logs an error and reports it', as
     assert.equal(err.durationMs, 120);
     assert.ok(!err.path.includes('xyz'), err.path);
     assert.ok(err instanceof Error);
+    assert.equal(shouldToastApiError(err), true);
     return true;
   });
   assert.equal(h.logs[0].level, 'error');
   assert.equal(h.logs[0].scope, 'api');
   assert.match(h.logs[0].message, /^request failed: POST \/collections\?token=.* → 500$/);
-  assert.equal(h.httpErrors.length, 1);
   assert.deepEqual(h.backend, [false]);
 });
 
@@ -90,17 +91,21 @@ test('404 without a JSON body falls back to the status line and logs a warning',
     assert.ok(isApiError(err));
     assert.equal(err.message, 'Request failed: 404 Not Found');
     assert.equal(err.serverMessage, undefined);
+    assert.equal(err.silent, false);
     return true;
   });
   assert.equal(h.logs[0].level, 'warn');
-  assert.equal(h.httpErrors.length, 1);
 });
 
-test('silent requests log at debug and do not report', async () => {
+test('silent requests log at debug and are never toasted', async () => {
   const h = harness(async () => json({ error: 'gone' }, { status: 410 }));
-  await assert.rejects(executeApiRequest('/probe', { silent: true }, h.deps));
+  await assert.rejects(executeApiRequest('/probe', { silent: true }, h.deps), (err) => {
+    assert.ok(isApiError(err));
+    assert.equal(err.silent, true);
+    assert.equal(shouldToastApiError(err), false);
+    return true;
+  });
   assert.equal(h.logs[0].level, 'debug');
-  assert.equal(h.httpErrors.length, 0);
   // `silent` must not leak into fetch init.
   assert.equal('silent' in (h.requests[0].init ?? {}), false);
 });
@@ -116,13 +121,13 @@ test('network failure throws ApiError status 0 with the original message and cau
     assert.equal(err.status, 0);
     assert.equal(err.message, 'Failed to fetch');
     assert.equal((err as Error & { cause?: unknown }).cause, cause);
+    assert.equal(shouldToastApiError(err), false, 'unreachable server is shown by the server card');
     return true;
   });
   assert.deepEqual(h.backend, [true]);
   assert.equal(h.logs[0].level, 'error');
   assert.match(h.logs[0].message, /^server unreachable: GET \/me$/);
   assert.equal(h.logs[0].fields?.error, cause);
-  assert.equal(h.httpErrors.length, 0, 'unreachable server is shown by the server card, not a toast');
 });
 
 test('invalid JSON on success is logged and rethrown', async () => {
@@ -157,4 +162,49 @@ test('levelForStatus and apiErrorFields', () => {
     durationMs: 5,
     kind: 'http',
   });
+});
+
+function httpError(status: number, extra: Partial<ConstructorParameters<typeof ApiError>[0]> = {}) {
+  return new ApiError({
+    kind: 'http',
+    method: 'GET',
+    path: '/x',
+    status,
+    statusText: '',
+    durationMs: 1,
+    timestamp: '2026-12-05T00:00:00.000Z',
+    message: `failed ${status}`,
+    ...extra,
+  });
+}
+
+test('shouldToastApiError: http failures only, never 401 or silent', () => {
+  assert.equal(shouldToastApiError(httpError(404)), true);
+  assert.equal(shouldToastApiError(httpError(500)), true);
+  assert.equal(shouldToastApiError(httpError(403)), true);
+  assert.equal(shouldToastApiError(httpError(401)), false);
+  assert.equal(shouldToastApiError(httpError(404, { silent: true })), false);
+  assert.equal(shouldToastApiError(httpError(0, { kind: 'network' })), false);
+  assert.equal(shouldToastApiError(new Error('boom')), false);
+  assert.equal(shouldToastApiError(undefined), false);
+});
+
+test('createApiErrorNotifier reports each error once and skips non-toastable ones', () => {
+  const sent: ApiError[] = [];
+  const notify = createApiErrorNotifier((error) => sent.push(error));
+  const a = httpError(500);
+  const b = httpError(500);
+  assert.equal(notify(a), true);
+  assert.equal(notify(a), false, 'same error from a second handler is ignored');
+  assert.equal(notify(b), true, 'a different failure of the same request is reported');
+  assert.equal(notify(httpError(401)), false);
+  assert.equal(notify('not an error'), false);
+  assert.deepEqual(sent, [a, b]);
+});
+
+test('errorToastAllowed honours meta.errorToast === false only', () => {
+  assert.equal(errorToastAllowed(undefined), true);
+  assert.equal(errorToastAllowed({}), true);
+  assert.equal(errorToastAllowed({ errorToast: true }), true);
+  assert.equal(errorToastAllowed({ errorToast: false }), false);
 });

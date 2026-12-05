@@ -405,6 +405,18 @@ async fn test_collections_endpoints_concurrency_and_saved_responses() {
         "pm.test('Status 200', () => {});"
     );
 
+    // 6a. No saved response yet -> 200 with null (not a 404 the client would treat as an error)
+    let get_empty = Request::builder()
+        .method("GET")
+        .uri(format!("/api/v1/endpoints/{ep_id}/saved-response"))
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .body(Body::empty())
+        .unwrap();
+    let res = app.clone().oneshot(get_empty).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let empty: Value = parse_body(res.into_body()).await;
+    assert!(empty.is_null(), "expected null, got {empty}");
+
     // 6. Put Saved Response
     let save_resp = Request::builder()
         .method("PUT")
