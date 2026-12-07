@@ -368,3 +368,13 @@ test('getAuthHeaderRow: incomplete request auth shows no row', () => {
 test('getAuthHeaderRow: grpc bearer uses lowercase authorization key', () => {
   assert.equal(getAuthHeaderRow({ auth_type: 'bearer', token: 't' }, null, 'grpc')?.key, 'authorization');
 });
+
+test('getAuthHeaderRow: non-Latin-1 Basic credentials encode as UTF-8 instead of throwing', () => {
+  const row = getAuthHeaderRow({ auth_type: 'basic', username: 'ユーザー', password: '密码😀' }, null, 'http');
+  assert.equal(row?.value, `Basic ${Buffer.from('ユーザー:密码😀', 'utf8').toString('base64')}`);
+});
+
+test('getAuthHeaderRow: ASCII Basic credentials are unchanged', () => {
+  const row = getAuthHeaderRow({ auth_type: 'basic', username: 'admin', password: 'p@ss' }, null, 'http');
+  assert.equal(row?.value, `Basic ${btoa('admin:p@ss')}`);
+});

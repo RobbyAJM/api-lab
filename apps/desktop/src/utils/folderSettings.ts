@@ -102,6 +102,18 @@ export function getInheritedAuthHeader(
   };
 }
 
+/**
+ * Base64 of `user:pass` as UTF-8 bytes, matching what the native sender (reqwest `basic_auth`)
+ * puts on the wire. Never throws: plain `btoa` rejects characters above U+00FF (e.g. `密码`),
+ * which would crash the editor during render.
+ */
+export function encodeBasicCredentials(user: string, pass: string): string {
+  const bytes = new TextEncoder().encode(`${user}:${pass}`);
+  let binary = '';
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary);
+}
+
 type AuthLike = Pick<
   CollectionAuthSettings,
   'auth_type' | 'token' | 'username' | 'password' | 'header_name' | 'header_value'
@@ -127,11 +139,7 @@ export function buildAuthHeader(
   if (auth.auth_type === 'basic') {
     const user = substitute(auth.username || '', variables);
     const pass = substitute(auth.password || '', variables);
-    const b64 =
-      typeof btoa === 'function'
-        ? btoa(`${user}:${pass}`)
-        : (globalThis as any).Buffer?.from(`${user}:${pass}`).toString('base64') || '';
-    return { key: authKey, value: `Basic ${b64}` };
+    return { key: authKey, value: `Basic ${encodeBasicCredentials(user, pass)}` };
   }
 
   if (auth.auth_type === 'custom' && auth.header_name && auth.header_value) {

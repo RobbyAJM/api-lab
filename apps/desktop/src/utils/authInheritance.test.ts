@@ -214,3 +214,17 @@ test('applyInheritedGrpcAuth: request explicit auth remains separate from collec
   });
   assert.equal(result.metadata.authorization, 'Bearer request-token');
 });
+
+test('applyInheritedHttpAuth: inherited non-Latin-1 Basic credentials encode as UTF-8', () => {
+  const req: HttpExecutionRequest = {
+    url: 'https://api.example.com/items',
+    method: 'GET',
+    headers: {},
+    query_params: [],
+    auth: { auth_type: 'inherit' },
+  };
+  const result = applyInheritedHttpAuth(req, {
+    auth: { auth_type: 'basic', username: 'user', password: '密码' },
+  });
+  assert.equal(result.headers['Authorization'], `Basic ${Buffer.from('user:密码', 'utf8').toString('base64')}`);
+});
