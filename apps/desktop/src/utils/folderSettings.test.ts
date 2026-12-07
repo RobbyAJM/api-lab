@@ -4,6 +4,7 @@ import {
   mergeFolderSettings,
   resolveInheritedAuth,
   getInheritedAuthHeader,
+  getAuthHeaderRow,
 } from './folderSettings.ts';
 import type { CollectionFolder, CollectionSettings } from '@api-lab/api-types';
 
@@ -304,4 +305,66 @@ test('getInheritedAuthHeader: creates correct HTTP and gRPC header with case-sen
   const withVars = getInheritedAuthHeader(resolvedVars, 'http', vars);
   assert.equal(withVars?.key, 'X-API-KEY');
   assert.equal(withVars?.value, 'interpolated-token');
+});
+
+const inheritedFromFolder = {
+  auth: { auth_type: 'bearer' as const, token: '{{TOKEN}}' },
+  sourceType: 'folder' as const,
+  sourceId: 'f-1',
+  sourceName: 'ClientAuthAPI',
+};
+
+test('getAuthHeaderRow: inherit shows parent auth with its source folder', () => {
+  const row = getAuthHeaderRow({ auth_type: 'inherit' }, inheritedFromFolder, 'http', { TOKEN: 'jwt' });
+  assert.equal(row?.key, 'Authorization');
+  assert.equal(row?.value, 'Bearer jwt');
+  assert.equal(row?.badge, 'Inherited');
+  assert.equal(row?.origin, 'folder');
+  assert.match(row?.tooltip ?? '', /folder: ClientAuthAPI/);
+});
+
+test('getAuthHeaderRow: unset auth behaves like inherit', () => {
+  assert.equal(getAuthHeaderRow(undefined, inheritedFromFolder, 'http', { TOKEN: 'jwt' })?.origin, 'folder');
+});
+
+test('getAuthHeaderRow: none shows no row even when a parent defines auth', () => {
+  assert.equal(getAuthHeaderRow({ auth_type: 'none' }, inheritedFromFolder, 'http'), null);
+});
+
+test('getAuthHeaderRow: request bearer shows own token, not the parent one', () => {
+  const row = getAuthHeaderRow({ auth_type: 'bearer', token: 'own' }, inheritedFromFolder, 'http');
+  assert.equal(row?.value, 'Bearer own');
+  assert.equal(row?.origin, 'request');
+  assert.equal(row?.badge, 'Auth');
+  assert.equal(row?.description, 'From Auth tab: Bearer Token');
+});
+
+test('getAuthHeaderRow: request basic auth shows encoded Authorization', () => {
+  const row = getAuthHeaderRow(
+    { auth_type: 'basic', username: '{{USER}}', password: 'p' },
+    null,
+    'http',
+    { USER: 'alex' }
+  );
+  assert.equal(row?.key, 'Authorization');
+  assert.equal(row?.value, `Basic ${Buffer.from('alex:p').toString('base64')}`);
+  assert.equal(row?.description, 'From Auth tab: Basic Auth');
+});
+
+test('getAuthHeaderRow: request custom header keeps exact key case', () => {
+  const row = getAuthHeaderRow(
+    { auth_type: 'custom', header_name: 'X-Api-Key', header_value: 'k-1' },
+    null,
+    'grpc'
+  );
+  assert.deepEqual([row?.key, row?.value, row?.origin], ['X-Api-Key', 'k-1', 'request']);
+});
+
+test('getAuthHeaderRow: incomplete request auth shows no row', () => {
+  assert.equal(getAuthHeaderRow({ auth_type: 'bearer', token: '' }, inheritedFromFolder, 'http'), null);
+  assert.equal(getAuthHeaderRow({ auth_type: 'custom', header_name: 'X-Key' }, null, 'http'), null);
+});
+
+test('getAuthHeaderRow: grpc bearer uses lowercase authorization key', () => {
+  assert.equal(getAuthHeaderRow({ auth_type: 'bearer', token: 't' }, null, 'grpc')?.key, 'authorization');
 });

@@ -91,19 +91,37 @@ export function getInheritedAuthHeader(
   }
 
   const { auth, sourceType, sourceId, sourceName } = resolved;
-  const desc = `Inherited from ${sourceType}: ${sourceName}`;
+  const header = buildAuthHeader(auth, protocol, variables);
+  if (!header) return null;
+  return {
+    ...header,
+    description: `Inherited from ${sourceType}: ${sourceName}`,
+    sourceType,
+    sourceId,
+    sourceName,
+  };
+}
+
+type AuthLike = Pick<
+  CollectionAuthSettings,
+  'auth_type' | 'token' | 'username' | 'password' | 'header_name' | 'header_value'
+>;
+
+/**
+ * The header/metadata pair a bearer, basic or custom auth produces (variables substituted).
+ * Custom header names keep their exact case. Returns null for inherit/none or incomplete auth.
+ */
+export function buildAuthHeader(
+  auth: AuthLike,
+  protocol: 'http' | 'grpc',
+  variables?: Record<string, string>
+): { key: string; value: string } | null {
+  const authKey = protocol === 'grpc' ? 'authorization' : 'Authorization';
 
   if (auth.auth_type === 'bearer' && auth.token) {
     const rawToken = substitute(auth.token.trim(), variables).trim();
-    const val = rawToken.toLowerCase().startsWith('bearer ') ? rawToken : `Bearer ${rawToken}`;
-    return {
-      key: protocol === 'grpc' ? 'authorization' : 'Authorization',
-      value: val,
-      description: desc,
-      sourceType,
-      sourceId,
-      sourceName,
-    };
+    const value = rawToken.toLowerCase().startsWith('bearer ') ? rawToken : `Bearer ${rawToken}`;
+    return { key: authKey, value };
   }
 
   if (auth.auth_type === 'basic') {
@@ -113,31 +131,76 @@ export function getInheritedAuthHeader(
       typeof btoa === 'function'
         ? btoa(`${user}:${pass}`)
         : (globalThis as any).Buffer?.from(`${user}:${pass}`).toString('base64') || '';
-    return {
-      key: protocol === 'grpc' ? 'authorization' : 'Authorization',
-      value: `Basic ${b64}`,
-      description: desc,
-      sourceType,
-      sourceId,
-      sourceName,
-    };
+    return { key: authKey, value: `Basic ${b64}` };
   }
 
   if (auth.auth_type === 'custom' && auth.header_name && auth.header_value) {
-    // Preserve exact case
     const key = substitute(auth.header_name.trim(), variables).trim();
     const value = substitute(auth.header_value.trim(), variables).trim();
-    return {
-      key,
-      value,
-      description: desc,
-      sourceType,
-      sourceId,
-      sourceName,
-    };
+    return { key, value };
   }
 
   return null;
+}
+
+const AUTH_TYPE_LABELS: Record<string, string> = {
+  bearer: 'Bearer Token',
+  basic: 'Basic Auth',
+  custom: 'Custom Header',
+};
+
+/** A locked auth row for the Headers / Metadata tab, whatever the request's auth type. */
+export interface AuthHeaderRow {
+  key: string;
+  value: string;
+  description: string;
+  /** Short badge shown on the key cell. */
+  badge: string;
+  /** Hover text explaining where the header comes from. */
+  tooltip: string;
+  /** Where to edit it: this request's Auth tab, or the folder/collection settings. */
+  origin: 'request' | 'folder' | 'collection';
+}
+
+/**
+ * Resolves the auth header a request will send, for display as a locked row:
+ * - `inherit` (or unset): the nearest folder/collection auth, labelled with its source.
+ * - `bearer` / `basic` / `custom`: the request's own auth, labelled as coming from the Auth tab.
+ * - `none`: no row.
+ */
+export function getAuthHeaderRow(
+  auth: AuthLike | undefined | null,
+  inherited: ResolvedInheritedAuth | null,
+  protocol: 'http' | 'grpc',
+  variables?: Record<string, string>
+): AuthHeaderRow | null {
+  const type = String(auth?.auth_type || 'inherit').toLowerCase();
+  if (type === 'none') return null;
+
+  if (type === 'inherit') {
+    const header = getInheritedAuthHeader(inherited, protocol, variables);
+    if (!header) return null;
+    const source = `${header.sourceType}: ${header.sourceName}`;
+    return {
+      key: header.key,
+      value: header.value,
+      description: header.description,
+      badge: 'Inherited',
+      tooltip: `Inherited authorization from ${source}. Cannot be edited directly here.`,
+      origin: header.sourceType,
+    };
+  }
+
+  const header = buildAuthHeader(auth as AuthLike, protocol, variables);
+  if (!header) return null;
+  const label = AUTH_TYPE_LABELS[type] || type;
+  return {
+    ...header,
+    description: `From Auth tab: ${label}`,
+    badge: 'Auth',
+    tooltip: `Set by this request's Auth tab (${label}). Edit it there.`,
+    origin: 'request',
+  };
 }
 
 export function mergeFolderSettings(

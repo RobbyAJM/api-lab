@@ -26,13 +26,9 @@ export function applyInheritedHttpAuth(
 
   const endpointAuthType = reqClone.auth?.auth_type?.toLowerCase();
 
-  // If endpoint explicitly defines own auth other than 'inherit' and not 'none', keep it
-  if (endpointAuthType && endpointAuthType !== 'inherit' && endpointAuthType !== 'none') {
-    return reqClone;
-  }
-
-  // If endpoint is explicitly 'none' and NOT 'inherit', don't inject
-  if (endpointAuthType === 'none' && reqClone.auth && (reqClone.auth as any).is_explicit_none) {
+  // 'none' ("No Auth (Inherit Disabled)") stops inheritance; any explicit type keeps its own auth.
+  // Only 'inherit' (or no auth at all) falls through to folder/collection auth.
+  if (endpointAuthType && endpointAuthType !== 'inherit') {
     return reqClone;
   }
 

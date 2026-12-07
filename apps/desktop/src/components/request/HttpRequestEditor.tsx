@@ -36,7 +36,7 @@ import {
 import {
   mergeFolderSettings,
   resolveInheritedAuth,
-  getInheritedAuthHeader,
+  getAuthHeaderRow,
 } from '../../utils/folderSettings';
 import {
   resolveInheritedSwaggerConfig,
@@ -178,7 +178,7 @@ export const HttpRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
     }
   });
   const [auth, setAuth] = useState<HttpAuth>(
-    initialConfig.auth || { auth_type: 'none' }
+    initialConfig.auth || { auth_type: 'inherit' }
   );
 
   // Hook Scripts state (JavaScript hooks)
@@ -236,10 +236,12 @@ export const HttpRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
     return resolveInheritedAuth(collection, folders, endpoint.folder_id);
   }, [collection, folders, endpoint.folder_id]);
 
-  const inheritedAuthHeader = React.useMemo(() => {
-    if (auth.auth_type !== 'inherit') return null;
-    return getInheritedAuthHeader(resolvedInheritedAuth, 'http', activeVariables);
-  }, [auth.auth_type, resolvedInheritedAuth, activeVariables]);
+  // Locked row in the Headers/Metadata tab for whatever auth this request sends
+  // (inherited from a folder/collection, or set in this request's Auth tab).
+  const authHeaderRow = React.useMemo(
+    () => getAuthHeaderRow(auth, resolvedInheritedAuth, 'http', activeVariables),
+    [auth, resolvedInheritedAuth, activeVariables]
+  );
 
   const handleEditInheritedSource = React.useCallback(() => {
     if (!resolvedInheritedAuth) {
@@ -577,7 +579,7 @@ export const HttpRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
       }
       setBodyType(cfg.body_type || 'json');
       setBody(cfg.body || '');
-      setAuth(cfg.auth || { auth_type: 'none' });
+      setAuth(cfg.auth || { auth_type: 'inherit' });
     }
   }, [endpoint.id, endpoint.version, endpoint.config]);
 
@@ -631,7 +633,7 @@ export const HttpRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
       } catch {
         setMultipartFields([]);
       }
-      setAuth(cfg.auth || { auth_type: 'none' });
+      setAuth(cfg.auth || { auth_type: 'inherit' });
       setPreRequestScript(cfg.pre_request_script || '');
       setPostResponseScript(
         cfg.post_request_script || cfg.post_response_script || ''
@@ -782,7 +784,7 @@ export const HttpRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
     }
     setBodyType(cfg.body_type || 'json');
     setBody(cfg.body || '');
-    setAuth(cfg.auth || { auth_type: 'none' });
+    setAuth(cfg.auth || { auth_type: 'inherit' });
     setPreRequestScript(cfg.pre_request_script || '');
     setPostResponseScript(cfg.post_response_script || cfg.post_request_script || '');
     setConflictModalData(null);
@@ -1372,14 +1374,23 @@ export const HttpRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
             items={headers}
             onChange={setHeaders}
             inheritedEntries={
-              inheritedAuthHeader
+              authHeaderRow
                 ? [
                     {
-                      key: inheritedAuthHeader.key,
-                      value: inheritedAuthHeader.value,
-                      description: inheritedAuthHeader.description,
-                      sourceLabel: `${inheritedAuthHeader.sourceType}: ${inheritedAuthHeader.sourceName}`,
-                      onEditSource: handleEditInheritedSource,
+                      key: authHeaderRow.key,
+                      value: authHeaderRow.value,
+                      description: authHeaderRow.description,
+                      sourceLabel: authHeaderRow.description,
+                      badge: authHeaderRow.badge,
+                      tooltip: authHeaderRow.tooltip,
+                      editTitle:
+                        authHeaderRow.origin === 'request'
+                          ? 'Edit in the Auth tab'
+                          : 'Edit inherited authorization in its settings',
+                      onEditSource:
+                        authHeaderRow.origin === 'request'
+                          ? () => setActiveTab('auth')
+                          : handleEditInheritedSource,
                     },
                   ]
                 : []

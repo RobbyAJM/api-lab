@@ -11,6 +11,12 @@ export interface InheritedEntry {
   description?: string;
   sourceLabel: string;
   onEditSource?: () => void;
+  /** Badge on the key cell (default "Inherited"). */
+  badge?: string;
+  /** Row hover text (default: inherited-from-source text). */
+  tooltip?: string;
+  /** Edit button hover text (default: edit in source settings). */
+  editTitle?: string;
 }
 
 export interface KeyValueTableProps {
@@ -246,7 +252,7 @@ export const KeyValueTable: React.FC<KeyValueTableProps> = ({
                 <div
                   key={`inherited-${idx}`}
                   className={`grid ${gridCols} gap-2 items-center px-2 py-1.5 bg-zinc-950/60 transition group`}
-                  title={`Inherited authorization from ${entry.sourceLabel}. Cannot be edited directly here.`}
+                  title={entry.tooltip || `Inherited authorization from ${entry.sourceLabel}. Cannot be edited directly here.`}
                 >
                   {enableCheckbox && (
                     <div className="flex items-center justify-center">
@@ -271,7 +277,7 @@ export const KeyValueTable: React.FC<KeyValueTableProps> = ({
                         className="w-full bg-zinc-950 text-zinc-400 border border-zinc-800/60 rounded px-2.5 py-1 text-xs font-mono h-7 cursor-not-allowed select-text pr-16"
                       />
                       <span className="absolute right-1.5 px-1 py-0.5 rounded text-[9px] font-mono tracking-wider uppercase text-zinc-400 bg-zinc-900 border border-zinc-800 select-none">
-                        Inherited
+                        {entry.badge || 'Inherited'}
                       </span>
                     </div>
                   </div>
@@ -291,7 +297,7 @@ export const KeyValueTable: React.FC<KeyValueTableProps> = ({
                   <div>
                     <div
                       className="w-full bg-zinc-950/80 border border-zinc-800/40 rounded px-2.5 py-1 text-[11px] text-zinc-400 truncate flex items-center gap-1.5 h-7 cursor-help"
-                      title={`Inherited from ${entry.sourceLabel}. Adjust in settings.`}
+                      title={entry.tooltip || `Inherited from ${entry.sourceLabel}. Adjust in settings.`}
                     >
                       <Shield size={11} className="text-secondary flex-shrink-0" />
                       <span className="truncate">{entry.description || `Inherited from ${entry.sourceLabel}`}</span>
@@ -306,7 +312,7 @@ export const KeyValueTable: React.FC<KeyValueTableProps> = ({
                           type="button"
                           onClick={entry.onEditSource}
                           className="p-1 rounded text-zinc-400 hover:text-secondary hover:bg-zinc-800 transition"
-                          title={`Edit inherited authorization in ${entry.sourceLabel} settings`}
+                          title={entry.editTitle || `Edit inherited authorization in ${entry.sourceLabel} settings`}
                         >
                           <Settings size={12} />
                         </button>
