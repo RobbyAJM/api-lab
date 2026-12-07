@@ -4,6 +4,7 @@ import type {
   HttpExecutionRequest,
   GrpcExecutionRequest,
 } from '@api-lab/api-types';
+import { encodeBasicCredentials } from './folderSettings.ts';
 
 function substitute(val: string, vars?: Record<string, string>): string {
   if (!val || !vars) return val;
@@ -26,13 +27,9 @@ export function applyInheritedHttpAuth(
 
   const endpointAuthType = reqClone.auth?.auth_type?.toLowerCase();
 
-  // If endpoint explicitly defines own auth other than 'inherit' and not 'none', keep it
-  if (endpointAuthType && endpointAuthType !== 'inherit' && endpointAuthType !== 'none') {
-    return reqClone;
-  }
-
-  // If endpoint is explicitly 'none' and NOT 'inherit', don't inject
-  if (endpointAuthType === 'none' && reqClone.auth && (reqClone.auth as any).is_explicit_none) {
+  // 'none' ("No Auth (Inherit Disabled)") stops inheritance; any explicit type keeps its own auth.
+  // Only 'inherit' (or no auth at all) falls through to folder/collection auth.
+  if (endpointAuthType && endpointAuthType !== 'inherit') {
     return reqClone;
   }
 
@@ -50,11 +47,7 @@ export function applyInheritedHttpAuth(
   } else if (authType === 'basic') {
     const user = substitute(collectionAuth.username || '', variables);
     const pass = substitute(collectionAuth.password || '', variables);
-    const b64 =
-      typeof btoa === 'function'
-        ? btoa(`${user}:${pass}`)
-        : (globalThis as any).Buffer?.from(`${user}:${pass}`).toString('base64') || '';
-    reqClone.headers['Authorization'] = `Basic ${b64}`;
+    reqClone.headers['Authorization'] = `Basic ${encodeBasicCredentials(user, pass)}`;
   } else if (authType === 'custom' && collectionAuth.header_name && collectionAuth.header_value) {
     const name = substitute(collectionAuth.header_name, variables);
     const val = substitute(collectionAuth.header_value, variables);

@@ -162,7 +162,7 @@ export function isConfigDirty(
       .sort(([k1], [k2]) => k1.localeCompare(k2));
 
     // 5. Auth normalization
-    const defaultAuthType = isGrpc ? 'inherit' : 'none';
+    const defaultAuthType = 'inherit';
     const authType = rawAuth?.auth_type || defaultAuthType;
     let normalizedAuth: Record<string, string> = { auth_type: authType };
     if (authType === 'bearer') {

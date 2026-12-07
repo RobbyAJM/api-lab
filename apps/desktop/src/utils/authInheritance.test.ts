@@ -4,6 +4,7 @@ import {
   applyInheritedHttpAuth,
   applyInheritedGrpcAuth,
 } from './authInheritance.ts';
+import { applyCollectionSettingsToGrpc } from './collectionSettings.ts';
 import type {
   CollectionSettings,
   HttpExecutionRequest,
@@ -73,6 +74,47 @@ test('applyInheritedHttpAuth: endpoint explicit auth overrides collection settin
   assert.equal(result.headers['Authorization'], 'Bearer custom-token');
 });
 
+test('applyInheritedHttpAuth: request No Auth disables collection auth', () => {
+  const req: HttpExecutionRequest = {
+    url: 'https://api.example.com/profile',
+    method: 'GET',
+    headers: {},
+    query_params: [],
+    auth: { auth_type: 'none' },
+  };
+  const result = applyInheritedHttpAuth(req, {
+    auth: { auth_type: 'bearer', token: 'collection-token' },
+  });
+  assert.deepEqual(result.headers, {});
+});
+
+test('applyInheritedHttpAuth: request No Auth disables inherited custom header', () => {
+  const req: HttpExecutionRequest = {
+    url: 'https://api.example.com/profile',
+    method: 'GET',
+    headers: {},
+    query_params: [],
+    auth: { auth_type: 'none' },
+  };
+  const result = applyInheritedHttpAuth(req, {
+    auth: { auth_type: 'custom', header_name: 'X-Api-Key', header_value: 'k' },
+  });
+  assert.equal(result.headers['X-Api-Key'], undefined);
+});
+
+test('applyInheritedHttpAuth: request with no auth object still inherits', () => {
+  const req: HttpExecutionRequest = {
+    url: 'https://api.example.com/items',
+    method: 'GET',
+    headers: {},
+    query_params: [],
+  };
+  const result = applyInheritedHttpAuth(req, {
+    auth: { auth_type: 'bearer', token: 'collection-token' },
+  });
+  assert.equal(result.headers['Authorization'], 'Bearer collection-token');
+});
+
 test('applyInheritedGrpcAuth: injects collection bearer token into metadata', () => {
   const req: GrpcExecutionRequest = {
     server_address: 'localhost:9091',
@@ -128,6 +170,36 @@ test('applyInheritedGrpcAuth: request No Auth disables collection auth', () => {
   assert.deepEqual(result.metadata, {});
 });
 
+test('applyInheritedGrpcAuth: request No Auth disables inherited custom header', () => {
+  const req: GrpcExecutionRequest = {
+    server_address: 'localhost:9091',
+    service: 'example.Service',
+    method: 'Get',
+    metadata: {},
+    payload: {},
+    auth: { auth_type: 'none' },
+  };
+  const result = applyInheritedGrpcAuth(req, {
+    auth: { auth_type: 'custom', header_name: 'x-api-key', header_value: 'k' },
+  });
+  assert.deepEqual(result.metadata, {});
+});
+
+test('applyCollectionSettingsToGrpc: request No Auth ignores folder/collection auth end to end', () => {
+  const req: GrpcExecutionRequest = {
+    server_address: 'localhost:9091',
+    service: 'example.Service',
+    method: 'Get',
+    metadata: {},
+    payload: {},
+    auth: { auth_type: 'none' },
+  };
+  const result = applyCollectionSettingsToGrpc(req, {
+    auth: { auth_type: 'bearer', token: '{{TOKEN}}' },
+  }, { TOKEN: 'secret' });
+  assert.equal(result.metadata['authorization'], undefined);
+});
+
 test('applyInheritedGrpcAuth: request explicit auth remains separate from collection auth', () => {
   const req: GrpcExecutionRequest = {
     server_address: 'localhost:9091',
@@ -141,4 +213,18 @@ test('applyInheritedGrpcAuth: request explicit auth remains separate from collec
     auth: { auth_type: 'bearer', token: 'collection-token' },
   });
   assert.equal(result.metadata.authorization, 'Bearer request-token');
+});
+
+test('applyInheritedHttpAuth: inherited non-Latin-1 Basic credentials encode as UTF-8', () => {
+  const req: HttpExecutionRequest = {
+    url: 'https://api.example.com/items',
+    method: 'GET',
+    headers: {},
+    query_params: [],
+    auth: { auth_type: 'inherit' },
+  };
+  const result = applyInheritedHttpAuth(req, {
+    auth: { auth_type: 'basic', username: 'user', password: '密码' },
+  });
+  assert.equal(result.headers['Authorization'], `Basic ${Buffer.from('user:密码', 'utf8').toString('base64')}`);
 });

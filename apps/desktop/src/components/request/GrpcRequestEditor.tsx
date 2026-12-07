@@ -59,7 +59,7 @@ import { parseJsonWithComments } from '../../utils/jsonComments';
 import {
   mergeFolderSettings,
   resolveInheritedAuth,
-  getInheritedAuthHeader,
+  getAuthHeaderRow,
 } from '../../utils/folderSettings';
 import { effectiveValue } from '../../utils/variableResolution';
 
@@ -208,10 +208,12 @@ export const GrpcRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
     return resolveInheritedAuth(collection, folders, endpoint.folder_id);
   }, [collection, folders, endpoint.folder_id]);
 
-  const inheritedAuthHeader = React.useMemo(() => {
-    if (auth.auth_type !== 'inherit') return null;
-    return getInheritedAuthHeader(resolvedInheritedAuth, 'grpc', activeVariables);
-  }, [auth.auth_type, resolvedInheritedAuth, activeVariables]);
+  // Locked row in the Headers/Metadata tab for whatever auth this request sends
+  // (inherited from a folder/collection, or set in this request's Auth tab).
+  const authHeaderRow = React.useMemo(
+    () => getAuthHeaderRow(auth, resolvedInheritedAuth, 'grpc', activeVariables),
+    [auth, resolvedInheritedAuth, activeVariables]
+  );
 
   const handleEditInheritedSource = React.useCallback(() => {
     if (!resolvedInheritedAuth) {
@@ -746,7 +748,7 @@ export const GrpcRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
     if (cfg.payload) {
       setPayloadStr(typeof cfg.payload === 'string' ? cfg.payload : JSON.stringify(cfg.payload, null, 2));
     }
-    setAuth(cfg.auth || { auth_type: 'none' });
+    setAuth(cfg.auth || { auth_type: 'inherit' });
     setPreRequestScript(cfg.pre_request_script || '');
     setPostResponseScript(cfg.post_response_script || cfg.post_request_script || '');
     setConflictModalData(null);
@@ -1615,14 +1617,23 @@ export const GrpcRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
             items={metadata}
             onChange={setMetadata}
             inheritedEntries={
-              inheritedAuthHeader
+              authHeaderRow
                 ? [
                     {
-                      key: inheritedAuthHeader.key,
-                      value: inheritedAuthHeader.value,
-                      description: inheritedAuthHeader.description,
-                      sourceLabel: `${inheritedAuthHeader.sourceType}: ${inheritedAuthHeader.sourceName}`,
-                      onEditSource: handleEditInheritedSource,
+                      key: authHeaderRow.key,
+                      value: authHeaderRow.value,
+                      description: authHeaderRow.description,
+                      sourceLabel: authHeaderRow.description,
+                      badge: authHeaderRow.badge,
+                      tooltip: authHeaderRow.tooltip,
+                      editTitle:
+                        authHeaderRow.origin === 'request'
+                          ? 'Edit in the Auth tab'
+                          : 'Edit inherited authorization in its settings',
+                      onEditSource:
+                        authHeaderRow.origin === 'request'
+                          ? () => setActiveTab('authorization')
+                          : handleEditInheritedSource,
                     },
                   ]
                 : []

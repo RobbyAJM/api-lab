@@ -405,7 +405,7 @@ export function buildWorkflowHttpRequest(
           ? interp(data.override_auth!.header_value)
           : data.override_auth!.header_value,
       }
-    : (cfg.auth || { auth_type: 'none' });
+    : (cfg.auth || { auth_type: 'inherit' });
 
   const execReq: HttpExecutionRequest = {
     url: finalUrl,
