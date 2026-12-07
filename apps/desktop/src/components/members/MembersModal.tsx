@@ -4,7 +4,6 @@ import { useAppStore } from '../../store/useAppStore';
 import { apiRequest } from '../../api/client';
 import type {
   InvitationResponse,
-  InvitationState,
   MemberResponse,
   Role,
   UpdateInvitationPayload,
@@ -18,7 +17,6 @@ import {
   buildCreateInvitationPayload,
   formatInvitationDateTime,
   getInvitationRowState,
-  isInvitationEditable,
   countActiveInvitations,
   describeInvitationUsage,
   buildUpdateInvitationPayload,
@@ -26,13 +24,6 @@ import {
 } from '../../utils/invitation';
 import { validateInvitationToken, INVITATION_CODE_MAX_LENGTH } from '../../utils/workspaceJoin';
 import { Avatar } from '../common/Avatar';
-
-const INVITATION_STATE_LABEL: Record<InvitationState, string> = {
-  active: 'Active',
-  expired: 'Expired',
-  revoked: 'Revoked',
-  used: 'Used',
-};
 
 /** Inline edit of an existing code: its text and expiry (role is fixed). */
 interface InvitationDraft {
@@ -95,6 +86,7 @@ export const MembersModal: React.FC = () => {
   const [highlightInviteId, setHighlightInviteId] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [inviteDraft, setInviteDraft] = useState<InvitationDraft | null>(null);
+  const [confirmDeleteInviteId, setConfirmDeleteInviteId] = useState<string | null>(null);
 
   // Fetch members
   const { data: members = [] } = useQuery<MemberResponse[]>({
@@ -106,7 +98,7 @@ export const MembersModal: React.FC = () => {
     enabled: !!activeWorkspaceId && membersModalOpen,
   });
 
-  // Fetch every invitation code ever generated, including inactive ones (Admin only)
+  // Fetch every invitation code, expired ones included (Admin only)
   const { data: invitations = [] } = useQuery<InvitationResponse[]>({
     queryKey: ['invitations', activeWorkspaceId],
     queryFn: () =>
@@ -165,14 +157,16 @@ export const MembersModal: React.FC = () => {
     onError: (err: any) => setErrorMsg(err.message),
   });
 
-  // Revoke invitation
-  const revokeInviteMutation = useMutation({
+  // Permanently delete an invitation code
+  const deleteInviteMutation = useMutation({
     mutationFn: (id: string) =>
       apiRequest(`/workspaces/${activeWorkspaceId}/invitations/${id}`, {
         method: 'DELETE',
       }),
-    onSuccess: () => {
+    onSuccess: (_data, id) => {
       queryClient.invalidateQueries({ queryKey: ['invitations', activeWorkspaceId] });
+      setConfirmDeleteInviteId(null);
+      setInviteDraft((cur) => (cur?.id === id ? null : cur));
     },
     onError: (err: any) => setErrorMsg(err.message),
   });
@@ -218,6 +212,7 @@ export const MembersModal: React.FC = () => {
 
   function startEditInvite(inv: InvitationResponse) {
     setErrorMsg(null);
+    setConfirmDeleteInviteId(null);
     setInviteDraft({
       id: inv.id,
       code: inv.token ?? '',
@@ -401,7 +396,7 @@ export const MembersModal: React.FC = () => {
                     {activeInviteCount} active · {invitations.length} total
                   </span>
                   <span className="text-[11px] text-zinc-500 truncate">
-                    A code can be used by any number of people until it expires or is revoked.
+                    A code can be used by any number of people until it expires or is deleted.
                   </span>
                 </div>
 
@@ -484,17 +479,16 @@ export const MembersModal: React.FC = () => {
                         <th className="text-left font-semibold py-1.5 px-3 border-b border-zinc-800/80 w-20">Role</th>
                         <th className="text-left font-semibold py-1.5 px-3 border-b border-zinc-800/80 w-32">Generated</th>
                         <th className="text-left font-semibold py-1.5 px-3 border-b border-zinc-800/80 w-36">Active until</th>
-                        <th className="text-left font-semibold py-1.5 px-3 border-b border-zinc-800/80 w-24">Status</th>
+                        <th className="text-right font-semibold py-1.5 px-3 border-b border-zinc-800/80 w-16">Uses</th>
                         <th className="border-b border-zinc-800/80 w-24 pr-5" />
                       </tr>
                     </thead>
                     <tbody>
                       {invitations.map((inv) => {
-                        const state = getInvitationRowState(inv, nowMs);
-                        const inactive = state !== 'active';
+                        const expired = getInvitationRowState(inv, nowMs) === 'expired';
                         const copied = copiedInviteId === inv.id;
                         const editing = inviteDraft?.id === inv.id ? inviteDraft : null;
-                        const usage = describeInvitationUsage(inv.use_count);
+                        const confirmingDelete = confirmDeleteInviteId === inv.id;
                         return (
                           <tr
                             key={inv.id}
@@ -532,11 +526,7 @@ export const MembersModal: React.FC = () => {
                                 <div className="flex items-center gap-1.5 min-w-0">
                                   <span
                                     className={`font-mono text-[11px] truncate select-all ${
-                                      state === 'expired' || state === 'revoked'
-                                        ? 'text-zinc-500 line-through decoration-zinc-600'
-                                        : state === 'used'
-                                          ? 'text-zinc-500'
-                                          : 'text-zinc-100'
+                                      expired ? 'text-zinc-500 line-through decoration-zinc-600' : 'text-zinc-100'
                                     }`}
                                     title={inv.token}
                                   >
@@ -560,7 +550,7 @@ export const MembersModal: React.FC = () => {
                                 </span>
                               )}
                             </td>
-                            <td className={`py-1.5 px-3 capitalize ${inactive ? 'text-zinc-500' : 'text-zinc-300'}`}>
+                            <td className={`py-1.5 px-3 capitalize ${expired ? 'text-zinc-500' : 'text-zinc-300'}`}>
                               {inv.role}
                             </td>
                             <td className="py-1.5 px-3 text-zinc-400">
@@ -594,30 +584,25 @@ export const MembersModal: React.FC = () => {
                                   </label>
                                 </div>
                               ) : inv.expires_at ? (
-                                formatInvitationDateTime(inv.expires_at)
+                                <>
+                                  <div className="truncate">{formatInvitationDateTime(inv.expires_at)}</div>
+                                  {expired && <div className="text-[10px] text-red-400">Expired</div>}
+                                </>
                               ) : (
                                 'Never'
                               )}
                             </td>
-                            <td className="py-1.5 px-3">
-                              <span
-                                className={`inline-flex items-center gap-1.5 text-[11px] ${
-                                  inactive ? 'text-zinc-500' : 'text-emerald-400'
-                                }`}
-                              >
-                                <span
-                                  className={`w-1.5 h-1.5 rounded-full ${inactive ? 'bg-zinc-600' : 'bg-emerald-400'}`}
-                                />
-                                {INVITATION_STATE_LABEL[state]}
-                              </span>
-                              <div
-                                className="text-[10px] text-zinc-500 tabular-nums"
-                                title={
-                                  inv.last_used_at ? `Last used ${formatInvitationDateTime(inv.last_used_at)}` : undefined
-                                }
-                              >
-                                {usage}
-                              </div>
+                            <td
+                              className={`py-1.5 px-3 text-right font-mono tabular-nums ${
+                                (inv.use_count ?? 0) > 0 ? 'text-zinc-200' : 'text-zinc-500'
+                              }`}
+                              title={
+                                inv.last_used_at
+                                  ? `${describeInvitationUsage(inv.use_count)}, last ${formatInvitationDateTime(inv.last_used_at)}`
+                                  : describeInvitationUsage(inv.use_count)
+                              }
+                            >
+                              {inv.use_count ?? 0}
                             </td>
                             <td className="py-1.5 pr-5 text-right whitespace-nowrap">
                               {editing ? (
@@ -640,8 +625,36 @@ export const MembersModal: React.FC = () => {
                                     <X size={12} />
                                   </button>
                                 </div>
-                              ) : isInvitationEditable(state) ? (
-                                <div className="inline-flex items-center gap-2">
+                              ) : confirmingDelete ? (
+                                <div className="inline-flex items-center gap-1">
+                                  <button
+                                    type="button"
+                                    autoFocus
+                                    onClick={() => deleteInviteMutation.mutate(inv.id)}
+                                    onKeyDown={(e) => {
+                                      if (e.key === 'Escape') {
+                                        e.preventDefault();
+                                        e.stopPropagation();
+                                        setConfirmDeleteInviteId(null);
+                                      }
+                                    }}
+                                    disabled={deleteInviteMutation.isPending}
+                                    title="Permanently delete this code. People who joined with it stay members."
+                                    className="px-2 py-0.5 bg-red-700 hover:bg-red-600 disabled:opacity-50 text-white rounded text-[11px] font-medium"
+                                  >
+                                    {deleteInviteMutation.isPending ? 'Deleting...' : 'Delete'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmDeleteInviteId(null)}
+                                    title="Cancel (Esc)"
+                                    className="p-1 rounded text-zinc-500 hover:text-zinc-200 hover:bg-zinc-800"
+                                  >
+                                    <X size={12} />
+                                  </button>
+                                </div>
+                              ) : (
+                                <div className="inline-flex items-center gap-1">
                                   <button
                                     type="button"
                                     onClick={() => startEditInvite(inv)}
@@ -653,14 +666,15 @@ export const MembersModal: React.FC = () => {
                                   </button>
                                   <button
                                     type="button"
-                                    onClick={() => revokeInviteMutation.mutate(inv.id)}
-                                    disabled={revokeInviteMutation.isPending}
-                                    className="text-xs text-red-400 hover:text-red-300 disabled:opacity-50"
+                                    onClick={() => setConfirmDeleteInviteId(inv.id)}
+                                    title="Delete invitation code"
+                                    aria-label="Delete invitation code"
+                                    className="p-1 rounded text-zinc-500 hover:text-red-400 hover:bg-zinc-800"
                                   >
-                                    Revoke
+                                    <Trash2 size={12} />
                                   </button>
                                 </div>
-                              ) : null}
+                              )}
                             </td>
                           </tr>
                         );

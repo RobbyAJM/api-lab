@@ -2229,7 +2229,15 @@ async fn test_invitation_codes_are_viewable_custom_and_expired_stay_listed() {
     assert_eq!(used.use_count, 1);
     assert!(used.last_used_at.is_some());
 
-    // Revoking the expired one keeps it in the history as revoked
+    // Joins from the old single-use flow (migrated) count toward the total.
+    sqlx::query!("UPDATE invitations SET legacy_use_count = 1 WHERE id = $1", custom_inv.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let listed = list_invites(&app, &owner.token, ws_id).await;
+    assert_eq!(listed.iter().find(|i| i.id == custom_inv.id).unwrap().use_count, 2);
+
+    // Deleting the expired one removes it for good
     let res = app
         .clone()
         .oneshot(
@@ -2244,11 +2252,13 @@ async fn test_invitation_codes_are_viewable_custom_and_expired_stay_listed() {
         .unwrap();
     assert_eq!(res.status(), StatusCode::OK);
     let listed = list_invites(&app, &owner.token, ws_id).await;
-    let revoked = listed.iter().find(|i| i.id == generated.id).expect("revoked code still listed");
-    assert_eq!(revoked.state, rust_core::models::InvitationState::Revoked);
-    assert!(revoked.revoked_at.is_some());
-    assert_eq!(revoked.token.as_deref(), Some(generated_code.as_str()));
+    assert!(listed.iter().all(|i| i.id != generated.id), "deleted code is gone");
     assert!(listed.iter().any(|i| i.id == custom_inv.id));
+    let remaining = sqlx::query_scalar!("SELECT COUNT(*) FROM invitations WHERE id = $1", generated.id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(remaining, Some(0), "row is removed from the database");
 }
 
 async fn send_json(
@@ -2355,7 +2365,7 @@ async fn test_invitation_code_is_reusable_and_safe() {
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     assert!(body.get("token").is_none());
 
-    // Revoked codes stop working.
+    // Deleted codes stop working; people who joined with them stay members.
     let (status, _) = send_json(
         &app,
         "DELETE",
@@ -2367,6 +2377,22 @@ async fn test_invitation_code_is_reusable_and_safe() {
     assert_eq!(status, StatusCode::OK);
     let d = register_for_test(&app, "reuse_d", "Reuse D").await;
     assert_eq!(join_with_code(&app, &d.token, &code).await.0, StatusCode::BAD_REQUEST);
+    let (status, members) =
+        send_json(&app, "GET", &format!("/api/v1/workspaces/{ws_id}/members"), Some(&owner.token), Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(members.as_array().unwrap().len(), 4, "owner + three joiners remain");
+    assert!(list_invites(&app, &owner.token, ws_id).await.iter().all(|i| i.id != inv.id));
+
+    // Deleting twice is a 404.
+    let (status, _) = send_json(
+        &app,
+        "DELETE",
+        &format!("/api/v1/workspaces/{ws_id}/invitations/{}", inv.id),
+        Some(&owner.token),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]
@@ -2428,13 +2454,13 @@ async fn test_invitation_code_can_be_edited() {
     let (status, _) = send_json(&app, "PATCH", &uri, Some(&j1.token), json!({ "never_expires": true })).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
 
-    // Revoked codes are read-only.
+    // Deleted codes can no longer be edited.
     let taken_uri = format!("/api/v1/workspaces/{ws_id}/invitations/{}", taken.id);
     let (status, _) = send_json(&app, "DELETE", &taken_uri, Some(&owner.token), Value::Null).await;
     assert_eq!(status, StatusCode::OK);
     let (status, _) =
         send_json(&app, "PATCH", &taken_uri, Some(&owner.token), json!({ "code": unique_code("again") })).await;
-    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(status, StatusCode::NOT_FOUND);
 
     // Unknown invitation id.
     let (status, _) = send_json(
