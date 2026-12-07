@@ -142,11 +142,6 @@ export function getInvitationRowState(
   return getInvitationCodeState(inv.expires_at, nowMs) === 'expired' ? 'expired' : 'active';
 }
 
-/** Only active and expired codes can be edited; revoked and used ones are history. */
-export function isInvitationEditable(state: InvitationState): boolean {
-  return state === 'active' || state === 'expired';
-}
-
 export function countActiveInvitations(
   invitations: Pick<InvitationResponse, 'status' | 'state' | 'expires_at'>[],
   nowMs: number = Date.now()

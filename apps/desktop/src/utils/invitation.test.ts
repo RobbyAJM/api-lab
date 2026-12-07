@@ -8,7 +8,6 @@ import {
   formatInvitationExpiration,
   expiresAtToDateInput,
   getInvitationRowState,
-  isInvitationEditable,
   countActiveInvitations,
   describeInvitationUsage,
   buildUpdateInvitationPayload,
@@ -112,13 +111,6 @@ test('getInvitationRowState: revoked/used win, otherwise expiry decides', () => 
     getInvitationRowState({ status: 'pending', state: 'active', expires_at: '2026-12-06T00:00:00Z' }, NOW),
     'expired'
   );
-});
-
-test('isInvitationEditable: only active and expired codes', () => {
-  assert.equal(isInvitationEditable('active'), true);
-  assert.equal(isInvitationEditable('expired'), true);
-  assert.equal(isInvitationEditable('revoked'), false);
-  assert.equal(isInvitationEditable('used'), false);
 });
 
 test('countActiveInvitations: counts only currently usable codes', () => {

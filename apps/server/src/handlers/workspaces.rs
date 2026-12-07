@@ -530,7 +530,7 @@ async fn fetch_invitations(
         SELECT i.id, i.workspace_id, i.role, i.inviter_id, i.expires_at, i.created_at, i.status,
                i.token_encrypted, i.revoked_at, i.updated_at,
                u.name AS "inviter_name?",
-               COUNT(r.id) AS "use_count!",
+               (COUNT(r.id) + i.legacy_use_count) AS "use_count!",
                MAX(r.redeemed_at) AS "last_used_at?"
         FROM invitations i
         LEFT JOIN users u ON u.id = i.inviter_id
@@ -557,12 +557,6 @@ async fn fetch_invitations(
                 .token_encrypted
                 .as_deref()
                 .and_then(|enc| decrypt_aes_gcm(enc, &state.encryption_key).ok());
-            // Legacy single-use codes were redeemed once before redemptions were recorded.
-            let use_count = if status == InvitationStatus::Accepted {
-                r.use_count.max(1)
-            } else {
-                r.use_count
-            };
             Some(InvitationResponse {
                 id: r.id,
                 workspace_id: r.workspace_id,
@@ -574,7 +568,7 @@ async fn fetch_invitations(
                 created_at: r.created_at,
                 inviter_name: r.inviter_name,
                 state: InvitationState::derive(status, r.expires_at, now),
-                use_count,
+                use_count: r.use_count,
                 last_used_at: r.last_used_at,
                 revoked_at: r.revoked_at,
                 updated_at: r.updated_at,
@@ -583,8 +577,8 @@ async fn fetch_invitations(
         .collect())
 }
 
-/// Every invitation code ever generated for the workspace, including expired,
-/// revoked and used ones, so admins keep a full history.
+/// Every invitation code of the workspace, expired ones included. Codes stay
+/// usable until they expire or are deleted.
 pub async fn list_invitations(
     auth: AuthUser,
     Path(workspace_id): Path<Uuid>,
@@ -594,7 +588,7 @@ pub async fn list_invitations(
     Ok(Json(fetch_invitations(&state, workspace_id, None).await?))
 }
 
-/// Edits an existing code's text and/or expiry. Revoked and used codes are read-only.
+/// Edits an existing code's text and/or expiry (role is fixed).
 pub async fn update_invitation(
     auth: AuthUser,
     Path((workspace_id, id)): Path<(Uuid, Uuid)>,
@@ -664,7 +658,9 @@ pub async fn update_invitation(
         .ok_or_else(|| ApiError::NotFound("invitation not found".into()))
 }
 
-pub async fn revoke_invitation(
+/// Permanently deletes an invitation code (and its redemption records). People
+/// who already joined with it stay members.
+pub async fn delete_invitation(
     auth: AuthUser,
     Path((workspace_id, id)): Path<(Uuid, Uuid)>,
     State(state): State<SharedState>,
@@ -672,10 +668,7 @@ pub async fn revoke_invitation(
     require_workspace_role(&state.pool, workspace_id, auth.user.id, Role::Admin).await?;
 
     let rows_affected = sqlx::query!(
-        r#"
-        UPDATE invitations SET status = 'revoked', revoked_at = NOW()
-        WHERE id = $1 AND workspace_id = $2 AND status = 'pending'
-        "#,
+        "DELETE FROM invitations WHERE id = $1 AND workspace_id = $2",
         id,
         workspace_id
     )
@@ -685,10 +678,10 @@ pub async fn revoke_invitation(
     .rows_affected();
 
     if rows_affected == 0 {
-        return Err(ApiError::NotFound("invitation not found or already closed".into()));
+        return Err(ApiError::NotFound("invitation not found".into()));
     }
 
-    Ok(Json(json!({ "message": "invitation revoked" })))
+    Ok(Json(json!({ "message": "invitation deleted" })))
 }
 
 pub async fn update_workspace(
