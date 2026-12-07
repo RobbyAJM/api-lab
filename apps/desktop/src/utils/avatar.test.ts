@@ -118,7 +118,7 @@ test('parseAvatarConfig: migrates legacy style:seed?query strings', () => {
     },
   });
   assert.deepEqual(parseAvatarConfig('bottts:api-lab'), { style: 'bottts', options: { seed: 'api-lab' } });
-  assert.deepEqual(parseAvatarConfig('Just A Seed'), { style: 'bottts', options: { seed: 'Just A Seed' } });
+  assert.deepEqual(parseAvatarConfig('Just A Seed'), { style: 'lorelei', options: { seed: 'Just A Seed' } });
 });
 
 test('parseAvatarConfig: migrates DiceBear HTTP API URLs', () => {

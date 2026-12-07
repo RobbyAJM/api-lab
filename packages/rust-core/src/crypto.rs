@@ -32,6 +32,32 @@ pub fn generate_token_hex() -> String {
     hex::encode(bytes)
 }
 
+/// Avatar style every new account starts with.
+pub const DEFAULT_AVATAR_STYLE: &str = "lorelei";
+/// Length of the random seed given to a new account's avatar.
+pub const AVATAR_SEED_LEN: usize = 8;
+
+/// A random alphanumeric avatar seed, `AVATAR_SEED_LEN` characters long.
+#[must_use]
+pub fn generate_avatar_seed() -> String {
+    use rand::distributions::{Alphanumeric, DistString};
+    Alphanumeric.sample_string(&mut OsRng, AVATAR_SEED_LEN)
+}
+
+/// The stored avatar config for `seed` in the default style, in the JSON
+/// format the desktop client reads: `{"v":1,"style":"lorelei","options":{"seed":".."}}`.
+#[must_use]
+pub fn default_avatar_config(seed: &str) -> String {
+    serde_json::json!({ "v": 1, "style": DEFAULT_AVATAR_STYLE, "options": { "seed": seed } })
+        .to_string()
+}
+
+/// A fresh avatar for a newly registered account: default style, random seed.
+#[must_use]
+pub fn generate_default_avatar() -> String {
+    default_avatar_config(&generate_avatar_seed())
+}
+
 pub fn hash_token_sha256(token: &str) -> String {
     let mut hasher = Sha256::new();
     hasher.update(token.as_bytes());
@@ -130,6 +156,27 @@ mod tests {
     use super::*;
 
     const KEY: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    #[test]
+    fn avatar_seed_is_eight_alphanumeric_chars_and_random() {
+        let a = generate_avatar_seed();
+        assert_eq!(a.len(), AVATAR_SEED_LEN);
+        assert!(a.chars().all(|c| c.is_ascii_alphanumeric()));
+        assert_ne!(a, generate_avatar_seed());
+    }
+
+    #[test]
+    fn default_avatar_is_lorelei_json_with_seed() {
+        let parsed: serde_json::Value =
+            serde_json::from_str(&default_avatar_config("Ab3dEf9h")).unwrap();
+        assert_eq!(parsed["v"], 1);
+        assert_eq!(parsed["style"], "lorelei");
+        assert_eq!(parsed["options"]["seed"], "Ab3dEf9h");
+
+        let fresh: serde_json::Value = serde_json::from_str(&generate_default_avatar()).unwrap();
+        assert_eq!(fresh["style"], "lorelei");
+        assert_eq!(fresh["options"]["seed"].as_str().unwrap().len(), AVATAR_SEED_LEN);
+    }
 
     #[test]
     fn test_stored_value_plain_roundtrip() {

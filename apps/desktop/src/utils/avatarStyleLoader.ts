@@ -5,7 +5,7 @@
  */
 import { Style } from '@dicebear/core';
 import { AVATAR_STYLE_LOADERS } from './avatarStyleCatalog';
-import { parseAvatarConfig, type AvatarConfig } from './avatarConfig';
+import { DEFAULT_AVATAR_STYLE, parseAvatarConfig, type AvatarConfig } from './avatarConfig';
 import { renderAvatarSvg, svgToDataUri, type StylePreset } from './avatarEngine';
 
 const styleCache = new Map<string, Style>();
@@ -20,7 +20,7 @@ export function loadAvatarStyle(id: string): Promise<Style> {
   if (cached) return Promise.resolve(cached);
   let p = pending.get(id);
   if (!p) {
-    const loader = AVATAR_STYLE_LOADERS[id] ?? AVATAR_STYLE_LOADERS.bottts;
+    const loader = AVATAR_STYLE_LOADERS[id] ?? AVATAR_STYLE_LOADERS[DEFAULT_AVATAR_STYLE];
     p = loader()
       .then((mod) => {
         const style = new Style(mod.default);
