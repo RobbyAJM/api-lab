@@ -33,7 +33,7 @@ pub fn generate_token_hex() -> String {
 }
 
 /// Avatar style every new account starts with.
-pub const DEFAULT_AVATAR_STYLE: &str = "lorelei";
+pub const DEFAULT_AVATAR_STYLE: &str = "bottts";
 /// Length of the random seed given to a new account's avatar.
 pub const AVATAR_SEED_LEN: usize = 8;
 
@@ -45,7 +45,7 @@ pub fn generate_avatar_seed() -> String {
 }
 
 /// The stored avatar config for `seed` in the default style, in the JSON
-/// format the desktop client reads: `{"v":1,"style":"lorelei","options":{"seed":".."}}`.
+/// format the desktop client reads: `{"v":1,"style":"bottts","options":{"seed":".."}}`.
 #[must_use]
 pub fn default_avatar_config(seed: &str) -> String {
     serde_json::json!({ "v": 1, "style": DEFAULT_AVATAR_STYLE, "options": { "seed": seed } })
@@ -166,15 +166,15 @@ mod tests {
     }
 
     #[test]
-    fn default_avatar_is_lorelei_json_with_seed() {
+    fn default_avatar_is_bottts_json_with_seed() {
         let parsed: serde_json::Value =
             serde_json::from_str(&default_avatar_config("Ab3dEf9h")).unwrap();
         assert_eq!(parsed["v"], 1);
-        assert_eq!(parsed["style"], "lorelei");
+        assert_eq!(parsed["style"], "bottts");
         assert_eq!(parsed["options"]["seed"], "Ab3dEf9h");
 
         let fresh: serde_json::Value = serde_json::from_str(&generate_default_avatar()).unwrap();
-        assert_eq!(fresh["style"], "lorelei");
+        assert_eq!(fresh["style"], "bottts");
         assert_eq!(fresh["options"]["seed"].as_str().unwrap().len(), AVATAR_SEED_LEN);
     }
 
