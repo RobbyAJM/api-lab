@@ -1474,7 +1474,7 @@ export const HttpRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
                   onChange={setBody}
                   variables={activeVariables}
                   specModel={httpSpecModel}
-                  placeholder='{\n  "userId": "{{USER_ID}}",\n  "name": "Jane"\n}'
+                  placeholder={'{\n  "userId": "{{USER_ID}}",\n  "name": "Jane"\n}'}
                 />
               </div>
             ) : bodyType === 'multipart' ? (

@@ -1583,7 +1583,7 @@ export const GrpcRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
                 onChange={setPayloadStr}
                 variables={activeVariables}
                 specModel={grpcSpecModel}
-                placeholder="{\n  \n}"
+                placeholder={'{\n  \n}'}
               />
             </div>
             {isStreamingRpc && (
