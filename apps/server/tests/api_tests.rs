@@ -33,13 +33,20 @@ async fn setup_app_with_pool() -> (axum::Router, sqlx::PgPool) {
         "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".to_string();
     let (tx_ws, _) = broadcast::channel(100);
     let (tx_presence, _) = broadcast::channel(100);
+    let (tx_session_revoked, _) = broadcast::channel(100);
     let presence = Arc::new(tokio::sync::RwLock::new(std::collections::HashMap::new()));
 
     let state = Arc::new(AppState {
         pool: pool.clone(),
         encryption_key,
+        two_factor_config: rust_core::dto::ServerTwoFactorConfig {
+            enabled: false,
+            required: false,
+        },
+        totp_clock_override: None,
         tx_ws,
         tx_presence,
+        tx_session_revoked,
         presence,
         collab: Arc::new(api_lab_server::collab::CollabHub::new()),
     });

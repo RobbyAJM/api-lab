@@ -27,8 +27,10 @@ cp .env.example .env
 |---|---|---|
 | `PORT` | HTTP and WebSocket port | `8080` |
 | `DATABASE_URL` | PostgreSQL connection string | `postgres://root:root@localhost:5432/api_lab?sslmode=disable` |
-| `ENV_ENCRYPTION_KEY` | **Required.** 64 hex characters (32 bytes) used to encrypt sensitive environment values and invitation codes at rest with AES-256-GCM | none |
+| `ENV_ENCRYPTION_KEY` | **Required.** 64 hex characters (32 bytes) used to encrypt sensitive environment values, invitation codes, and TOTP 2FA secrets at rest with AES-256-GCM | none |
 | `API_LAB_ALLOW_INSECURE_DEV_KEY` | Local development only: `1` lets the server start with the public example key (and logs a warning) | unset |
+| `API_LAB_2FA_ENABLED` | Enable authenticator-based (TOTP) two-factor authentication and workspace-level `require_2fa` policies (`true`/`1` to enable) | `false` |
+| `API_LAB_2FA_REQUIRED` | Require every user on this server to enable 2FA before accessing workspace resources (requires `API_LAB_2FA_ENABLED=true`) | `false` |
 | `RUST_LOG` | Log filter | `info,api_lab=debug` |
 
 > [!IMPORTANT]

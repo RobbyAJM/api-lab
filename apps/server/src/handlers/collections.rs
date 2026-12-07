@@ -21,7 +21,7 @@ pub async fn list_collections(
     Path(workspace_id): Path<Uuid>,
     State(state): State<SharedState>,
 ) -> Result<Json<Vec<Collection>>, ApiError> {
-    let _ = get_workspace_role(&state.pool, workspace_id, auth.user.id).await?;
+    let _ = get_workspace_role(&state, workspace_id, auth.user.id).await?;
 
     let rows = sqlx::query_as!(
         Collection,
@@ -46,7 +46,7 @@ pub async fn create_collection(
     State(state): State<SharedState>,
     Json(dto): Json<CreateCollectionDto>,
 ) -> Result<Json<Collection>, ApiError> {
-    let _ = get_workspace_role(&state.pool, workspace_id, auth.user.id).await?;
+    let _ = get_workspace_role(&state, workspace_id, auth.user.id).await?;
     let name = dto.name.trim();
     if name.is_empty() {
         return Err(ApiError::BadRequest("collection name cannot be empty".into()));
@@ -87,7 +87,7 @@ pub async fn get_collection(
     State(state): State<SharedState>,
 ) -> Result<Json<Collection>, ApiError> {
     let ws_id = get_workspace_id_for_collection(&state.pool, id).await?;
-    let _ = get_workspace_role(&state.pool, ws_id, auth.user.id).await?;
+    let _ = get_workspace_role(&state, ws_id, auth.user.id).await?;
 
     let row = sqlx::query_as!(
         Collection,
@@ -112,7 +112,7 @@ pub async fn update_collection(
     Json(dto): Json<UpdateCollectionDto>,
 ) -> Result<Json<Collection>, ApiError> {
     let ws_id = get_workspace_id_for_collection(&state.pool, id).await?;
-    let _ = get_workspace_role(&state.pool, ws_id, auth.user.id).await?;
+    let _ = get_workspace_role(&state, ws_id, auth.user.id).await?;
 
     let mut current = sqlx::query_as!(
         Collection,
@@ -169,7 +169,7 @@ pub async fn delete_collection(
     State(state): State<SharedState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let ws_id = get_workspace_id_for_collection(&state.pool, id).await?;
-    let _ = get_workspace_role(&state.pool, ws_id, auth.user.id).await?;
+    let _ = get_workspace_role(&state, ws_id, auth.user.id).await?;
 
     sqlx::query!("DELETE FROM collections WHERE id = $1", id)
         .execute(&state.pool)
@@ -194,7 +194,7 @@ pub async fn list_folders(
     State(state): State<SharedState>,
 ) -> Result<Json<Vec<CollectionFolder>>, ApiError> {
     let ws_id = get_workspace_id_for_collection(&state.pool, collection_id).await?;
-    let _ = get_workspace_role(&state.pool, ws_id, auth.user.id).await?;
+    let _ = get_workspace_role(&state, ws_id, auth.user.id).await?;
 
     let rows = sqlx::query_as!(
         CollectionFolder,
@@ -220,7 +220,7 @@ pub async fn create_folder(
     Json(dto): Json<CreateFolderDto>,
 ) -> Result<Json<CollectionFolder>, ApiError> {
     let ws_id = get_workspace_id_for_collection(&state.pool, collection_id).await?;
-    let _ = get_workspace_role(&state.pool, ws_id, auth.user.id).await?;
+    let _ = get_workspace_role(&state, ws_id, auth.user.id).await?;
 
     let name = dto.name.trim();
     if name.is_empty() {
@@ -282,7 +282,7 @@ pub async fn update_folder(
     .ok_or_else(|| ApiError::NotFound("folder not found".into()))?;
 
     let ws_id = get_workspace_id_for_collection(&state.pool, folder.collection_id).await?;
-    let _ = get_workspace_role(&state.pool, ws_id, auth.user.id).await?;
+    let _ = get_workspace_role(&state, ws_id, auth.user.id).await?;
 
     let new_name = dto.name.as_deref().unwrap_or(&folder.name).trim().to_string();
     let new_parent = match dto.parent_folder_id {
@@ -342,7 +342,7 @@ pub async fn delete_folder(
         .ok_or_else(|| ApiError::NotFound("folder not found".into()))?;
 
     let ws_id = get_workspace_id_for_collection(&state.pool, folder.collection_id).await?;
-    let _ = get_workspace_role(&state.pool, ws_id, auth.user.id).await?;
+    let _ = get_workspace_role(&state, ws_id, auth.user.id).await?;
 
     let mut tx = state.pool.begin().await.map_err(ApiError::Database)?;
 
@@ -388,7 +388,7 @@ pub async fn list_endpoints(
     State(state): State<SharedState>,
 ) -> Result<Json<Vec<Endpoint>>, ApiError> {
     let ws_id = get_workspace_id_for_collection(&state.pool, collection_id).await?;
-    let _ = get_workspace_role(&state.pool, ws_id, auth.user.id).await?;
+    let _ = get_workspace_role(&state, ws_id, auth.user.id).await?;
 
     let rows = sqlx::query!(
         r#"
@@ -432,7 +432,7 @@ pub async fn create_endpoint(
     Json(dto): Json<CreateEndpointDto>,
 ) -> Result<Json<Endpoint>, ApiError> {
     let ws_id = get_workspace_id_for_collection(&state.pool, collection_id).await?;
-    let _ = get_workspace_role(&state.pool, ws_id, auth.user.id).await?;
+    let _ = get_workspace_role(&state, ws_id, auth.user.id).await?;
 
     let name = dto.name.trim();
     if name.is_empty() {
@@ -485,7 +485,7 @@ pub async fn create_endpoints_batch(
     Json(dto): Json<BatchCreateEndpointsDto>,
 ) -> Result<Json<Vec<Endpoint>>, ApiError> {
     let ws_id = get_workspace_id_for_collection(&state.pool, collection_id).await?;
-    let _ = get_workspace_role(&state.pool, ws_id, auth.user.id).await?;
+    let _ = get_workspace_role(&state, ws_id, auth.user.id).await?;
 
     let mut created_endpoints = Vec::with_capacity(dto.endpoints.len());
     let mut tx = state.pool.begin().await.map_err(ApiError::Database)?;
@@ -548,7 +548,7 @@ pub async fn get_endpoint(
     State(state): State<SharedState>,
 ) -> Result<Json<Endpoint>, ApiError> {
     let ws_id = get_workspace_id_for_endpoint(&state.pool, id).await?;
-    let _ = get_workspace_role(&state.pool, ws_id, auth.user.id).await?;
+    let _ = get_workspace_role(&state, ws_id, auth.user.id).await?;
 
     let row = sqlx::query!(
         r#"
@@ -586,7 +586,7 @@ pub async fn update_endpoint(
     Json(dto): Json<UpdateEndpointDto>,
 ) -> Result<Json<Endpoint>, ApiError> {
     let ws_id = get_workspace_id_for_endpoint(&state.pool, id).await?;
-    let _ = get_workspace_role(&state.pool, ws_id, auth.user.id).await?;
+    let _ = get_workspace_role(&state, ws_id, auth.user.id).await?;
 
     let current = sqlx::query!(
         r#"
@@ -668,7 +668,7 @@ pub async fn delete_endpoint(
     State(state): State<SharedState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let ws_id = get_workspace_id_for_endpoint(&state.pool, id).await?;
-    let _ = get_workspace_role(&state.pool, ws_id, auth.user.id).await?;
+    let _ = get_workspace_role(&state, ws_id, auth.user.id).await?;
 
     sqlx::query!("DELETE FROM endpoints WHERE id = $1", id)
         .execute(&state.pool)

@@ -15,7 +15,7 @@ import { formatRelativeRunTime } from '../../utils/workflowRunHistory';
 import { AvatarImage } from '../common/Avatar';
 import { validateInvitationToken, formatJoinErrorMessage } from '../../utils/workspaceJoin';
 import type { WorkspaceMemberPreview, WorkspaceOverview, WorkspaceSummary } from '@api-lab/api-types';
-import { X, Plus, UserPlus, Search, Star, MoreHorizontal, Settings, Trash2, Users } from 'lucide-react';
+import { X, Plus, UserPlus, Search, Star, MoreHorizontal, Settings, Trash2, Users, Shield } from 'lucide-react';
 
 const FAVORITES_KEY = 'api_lab_favorite_workspaces';
 
@@ -93,6 +93,7 @@ export const WorkspacesView: React.FC = () => {
   const {
     workspaces,
     activeWorkspaceId,
+    serverTwoFactor,
     setActiveWorkspaceId,
     removeWorkspaceTabState,
     setMembersModalOpen,
@@ -102,6 +103,7 @@ export const WorkspacesView: React.FC = () => {
     useShallow((s) => ({
       workspaces: s.workspaces,
       activeWorkspaceId: s.activeWorkspaceId,
+      serverTwoFactor: s.serverTwoFactor,
       setActiveWorkspaceId: s.setActiveWorkspaceId,
       removeWorkspaceTabState: s.removeWorkspaceTabState,
       setMembersModalOpen: s.setMembersModalOpen,
@@ -378,6 +380,19 @@ export const WorkspacesView: React.FC = () => {
                         {getWorkspaceInitials(ws.name)}
                       </div>
                       <span className="font-medium text-zinc-200 truncate">{ws.name}</span>
+                      {serverTwoFactor.enabled && (ws.require_2fa || serverTwoFactor.required) && (
+                        <span
+                          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-zinc-900 border border-zinc-700/80 text-[10px] font-mono text-zinc-300 flex-shrink-0"
+                          title={
+                            serverTwoFactor.required
+                              ? 'Two-factor authentication required by server'
+                              : 'Two-factor authentication required for this workspace'
+                          }
+                        >
+                          <Shield size={10} className="text-amber-400" />
+                          2FA
+                        </span>
+                      )}
                       {isActive && (
                         <span className="inline-flex items-center gap-1 text-[11px] text-emerald-400 flex-shrink-0">
                           <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />

@@ -15,11 +15,17 @@ pub enum ApiError {
     #[error("forbidden: {0}")]
     Forbidden(String),
 
+    #[error("two-factor authentication required: {0}")]
+    TwoFactorRequired(String),
+
     #[error("not found: {0}")]
     NotFound(String),
 
     #[error("conflict: {0}")]
     Conflict(String),
+
+    #[error("too many requests: {0}")]
+    TooManyRequests(String),
 
     #[error("payload too large: {0}")]
     PayloadTooLarge(String),
@@ -36,12 +42,22 @@ pub enum ApiError {
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
+        if let ApiError::TwoFactorRequired(msg) = self {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(json!({ "error": msg, "code": "TWO_FACTOR_REQUIRED" })),
+            )
+                .into_response();
+        }
+
         let (status, message) = match &self {
             ApiError::BadRequest(msg) => (StatusCode::BAD_REQUEST, msg.clone()),
             ApiError::Unauthorized(msg) => (StatusCode::UNAUTHORIZED, msg.clone()),
             ApiError::Forbidden(msg) => (StatusCode::FORBIDDEN, msg.clone()),
+            ApiError::TwoFactorRequired(_) => unreachable!(),
             ApiError::NotFound(msg) => (StatusCode::NOT_FOUND, msg.clone()),
             ApiError::Conflict(msg) => (StatusCode::CONFLICT, msg.clone()),
+            ApiError::TooManyRequests(msg) => (StatusCode::TOO_MANY_REQUESTS, msg.clone()),
             ApiError::PayloadTooLarge(msg) => (StatusCode::PAYLOAD_TOO_LARGE, msg.clone()),
             ApiError::Database(err) => {
                 tracing::error!("Database error: {err:?}");
@@ -75,6 +91,14 @@ mod tests {
         assert_eq!(
             ApiError::Forbidden("forbidden".into()).into_response().status(),
             StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            ApiError::TwoFactorRequired("2fa needed".into()).into_response().status(),
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            ApiError::TooManyRequests("slow down".into()).into_response().status(),
+            StatusCode::TOO_MANY_REQUESTS
         );
         assert_eq!(
             ApiError::NotFound("not found".into()).into_response().status(),

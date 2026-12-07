@@ -4,14 +4,30 @@ import { useAppStore } from '../store/useAppStore';
 import { getWsBaseUrl } from '../api/client';
 import { computeCurrentLocation } from '../utils/presence';
 import { mergeNotificationEvent } from '../utils/notifications';
-import type { WsSyncEvent, PresenceUser, NotificationItem } from '@api-lab/api-types';
+import { needsTwoFactorForWorkspace } from '../utils/twoFactor';
+import type {
+  WsSyncEvent,
+  PresenceUser,
+  NotificationItem,
+  UserSummary,
+  WorkspaceSummary,
+  ServerTwoFactorConfig,
+} from '@api-lab/api-types';
 import { logger } from '../utils/logger.ts';
 
 export function useWorkspaceSync() {
   const queryClient = useQueryClient();
   const token = useAppStore((s) => s.token);
   const workspaceId = useAppStore((s) => s.activeWorkspaceId);
+  const workspaces = useAppStore((s) => s.workspaces);
   const currentUser = useAppStore((s) => s.user);
+  const serverTwoFactor = useAppStore((s) => s.serverTwoFactor);
+  const activeWorkspace = workspaces.find((w) => w.id === workspaceId);
+  const blockedByTwoFactor = needsTwoFactorForWorkspace(
+    currentUser,
+    activeWorkspace,
+    serverTwoFactor
+  );
   const setOnlineUsers = useAppStore((s) => s.setOnlineUsers);
   const addOnlineUser = useAppStore((s) => s.addOnlineUser);
   const removeOnlineUser = useAppStore((s) => s.removeOnlineUser);
@@ -103,8 +119,26 @@ export function useWorkspaceSync() {
     addOnlineUser,
   ]);
 
+  // While gated by 2FA, the workspace socket is closed so remote policy changes
+  // (e.g. an admin turning off `require_2fa`) would otherwise go unnoticed.
+  // Periodically refresh auth/workspace metadata and also refresh on window focus.
   useEffect(() => {
-    if (!token || !workspaceId) {
+    if (!token || !blockedByTwoFactor) return;
+    const refreshPolicy = () => {
+      queryClient.invalidateQueries({ queryKey: ['auth_me'] });
+      queryClient.invalidateQueries({ queryKey: ['workspaces'] });
+      queryClient.invalidateQueries({ queryKey: ['workspace_overviews'] });
+    };
+    const interval = setInterval(refreshPolicy, 15_000);
+    window.addEventListener('focus', refreshPolicy);
+    return () => {
+      clearInterval(interval);
+      window.removeEventListener('focus', refreshPolicy);
+    };
+  }, [token, blockedByTwoFactor, queryClient]);
+
+  useEffect(() => {
+    if (!token || !workspaceId || blockedByTwoFactor) {
       if (wsRef.current) {
         wsRef.current.close();
         wsRef.current = null;
@@ -113,11 +147,26 @@ export function useWorkspaceSync() {
       return;
     }
 
+    const MAX_RECONNECT_ATTEMPTS = 10;
+    const SLOW_RECONNECT_PROBE_MS = 60_000;
     let isMounted = true;
-    let reconnectTimeout: any = null;
+    let reconnectTimeout: ReturnType<typeof setTimeout> | null = null;
+    let reconnectAttempts = 0;
+    let terminalClose = false;
+
+    const scheduleReconnect = (delayMs: number) => {
+      if (!isMounted || terminalClose) return;
+      if (reconnectTimeout) {
+        clearTimeout(reconnectTimeout);
+      }
+      reconnectTimeout = setTimeout(() => {
+        reconnectTimeout = null;
+        connect();
+      }, delayMs);
+    };
 
     function connect() {
-      if (!isMounted) return;
+      if (!isMounted || terminalClose) return;
       const wsBase = getWsBaseUrl();
       const url = `${wsBase}/workspaces/${workspaceId}/ws?token=${token}`;
       const ws = new WebSocket(url);
@@ -143,6 +192,7 @@ export function useWorkspaceSync() {
 
           // Presence messages
           if (data.type === 'presence_state' && Array.isArray(data.users)) {
+            reconnectAttempts = 0;
             const users = (data.users as PresenceUser[]).map((u) => {
               if (currentUser?.id && u.user_id === currentUser.id && !u.current_location) {
                 return { ...u, current_location: currentLocationRef.current };
@@ -213,14 +263,81 @@ export function useWorkspaceSync() {
       };
 
       ws.onclose = (event) => {
+        if (wsRef.current === ws) {
+          wsRef.current = null;
+        }
         if (isMounted) {
-          logger.warn('sync', 'workspace sync socket closed, reconnecting in 3s', {
+          // Definitive session/access revocation (4401): terminal, never retry.
+          if (event.code === 4401) {
+            terminalClose = true;
+            queryClient.invalidateQueries({ queryKey: ['auth_me'] });
+            queryClient.invalidateQueries({ queryKey: ['workspaces'] });
+            queryClient.invalidateQueries({ queryKey: ['workspace_overviews'] });
+            return;
+          }
+          // 2FA policy block (4403): refresh metadata; if access is already allowed again
+          // (e.g. policy relaxed before the refresh observed blocked state), reconnect instead
+          // of leaving the socket permanently closed.
+          if (event.code === 4403) {
+            void (async () => {
+              try {
+                await Promise.all([
+                  queryClient.refetchQueries({ queryKey: ['auth_me'] }),
+                  queryClient.refetchQueries({ queryKey: ['workspaces'] }),
+                  queryClient.invalidateQueries({ queryKey: ['workspace_overviews'] }),
+                ]);
+              } catch {
+                // Ignore refresh error; focus/online or slow retry can still recover.
+              }
+              if (!isMounted || terminalClose || wsRef.current) return;
+              const latestMe = queryClient.getQueryData<{
+                user: UserSummary;
+                workspaces: WorkspaceSummary[];
+                two_factor_config?: ServerTwoFactorConfig;
+              }>(['auth_me', token]);
+              const storeState = useAppStore.getState();
+              const latestUser = latestMe?.user ?? storeState.user;
+              const latestWorkspaces = latestMe?.workspaces ?? storeState.workspaces;
+              const latestServer2fa = latestMe?.two_factor_config ?? storeState.serverTwoFactor;
+              const latestWorkspace = latestWorkspaces.find((w) => w.id === workspaceId);
+              const stillBlocked = needsTwoFactorForWorkspace(
+                latestUser,
+                latestWorkspace,
+                latestServer2fa
+              );
+              if (!stillBlocked && latestWorkspace) {
+                reconnectAttempts += 1;
+                const delayMs =
+                  reconnectAttempts > MAX_RECONNECT_ATTEMPTS
+                    ? SLOW_RECONNECT_PROBE_MS
+                    : Math.min(3000 * 2 ** (reconnectAttempts - 1), 30_000);
+                logger.warn(
+                  'sync',
+                  `workspace sync 4403 cleared after metadata refresh; reconnecting in ${delayMs}ms`,
+                  { workspaceId, attempt: reconnectAttempts }
+                );
+                scheduleReconnect(delayMs);
+              }
+            })();
+            return;
+          }
+          // Transient closes (e.g. 1011 temporary server/DB error or network drop):
+          // use bounded exponential backoff, then fall back to a slower periodic probe
+          // so recovery does not depend solely on focus/online events.
+          reconnectAttempts += 1;
+          const delayMs =
+            reconnectAttempts > MAX_RECONNECT_ATTEMPTS
+              ? SLOW_RECONNECT_PROBE_MS
+              : Math.min(3000 * 2 ** (reconnectAttempts - 1), 30_000);
+          logger.warn('sync', `workspace sync socket closed, reconnecting in ${delayMs}ms`, {
             code: event.code,
             reason: event.reason || undefined,
             wasClean: event.wasClean,
+            attempt: reconnectAttempts,
+            slowProbe: reconnectAttempts > MAX_RECONNECT_ATTEMPTS,
             workspaceId,
           });
-          reconnectTimeout = setTimeout(connect, 3000);
+          scheduleReconnect(delayMs);
         }
       };
 
@@ -229,15 +346,29 @@ export function useWorkspaceSync() {
       };
     }
 
+    const handleResume = () => {
+      if (!isMounted || terminalClose || wsRef.current) return;
+      if (reconnectTimeout) {
+        clearTimeout(reconnectTimeout);
+        reconnectTimeout = null;
+      }
+      reconnectAttempts = 0;
+      connect();
+    };
+
+    window.addEventListener('focus', handleResume);
+    window.addEventListener('online', handleResume);
     connect();
 
     return () => {
       isMounted = false;
+      window.removeEventListener('focus', handleResume);
+      window.removeEventListener('online', handleResume);
       if (reconnectTimeout) clearTimeout(reconnectTimeout);
       if (wsRef.current) {
         wsRef.current.close();
         wsRef.current = null;
       }
     };
-  }, [token, workspaceId, queryClient, currentUser?.id, setOnlineUsers, addOnlineUser, removeOnlineUser]);
+  }, [token, workspaceId, blockedByTwoFactor, queryClient, currentUser?.id, setOnlineUsers, addOnlineUser, removeOnlineUser]);
 }

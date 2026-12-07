@@ -20,7 +20,7 @@ pub async fn list_environments(
     Path(workspace_id): Path<Uuid>,
     State(state): State<SharedState>,
 ) -> Result<Json<Vec<Environment>>, ApiError> {
-    let _ = get_workspace_role(&state.pool, workspace_id, auth.user.id).await?;
+    let _ = get_workspace_role(&state, workspace_id, auth.user.id).await?;
 
     let rows = sqlx::query_as!(
         Environment,
@@ -45,7 +45,7 @@ pub async fn create_environment(
     State(state): State<SharedState>,
     Json(dto): Json<CreateEnvironmentDto>,
 ) -> Result<Json<Environment>, ApiError> {
-    let _ = get_workspace_role(&state.pool, workspace_id, auth.user.id).await?;
+    let _ = get_workspace_role(&state, workspace_id, auth.user.id).await?;
 
     let name = dto.name.trim();
     if name.is_empty() {
@@ -88,7 +88,7 @@ pub async fn update_environment(
     Json(dto): Json<UpdateEnvironmentDto>,
 ) -> Result<Json<Environment>, ApiError> {
     let ws_id = get_workspace_id_for_environment(&state.pool, id).await?;
-    let _ = get_workspace_role(&state.pool, ws_id, auth.user.id).await?;
+    let _ = get_workspace_role(&state, ws_id, auth.user.id).await?;
 
     let current = sqlx::query_as!(
         Environment,
@@ -134,7 +134,7 @@ pub async fn delete_environment(
     State(state): State<SharedState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let ws_id = get_workspace_id_for_environment(&state.pool, id).await?;
-    let _ = get_workspace_role(&state.pool, ws_id, auth.user.id).await?;
+    let _ = get_workspace_role(&state, ws_id, auth.user.id).await?;
 
     sqlx::query!("DELETE FROM environments WHERE id = $1", id)
         .execute(&state.pool)
@@ -237,7 +237,7 @@ pub async fn list_variables(
     State(state): State<SharedState>,
 ) -> Result<Json<Vec<VariableResponse>>, ApiError> {
     let ws_id = get_workspace_id_for_environment(&state.pool, environment_id).await?;
-    let _ = get_workspace_role(&state.pool, ws_id, auth.user.id).await?;
+    let _ = get_workspace_role(&state, ws_id, auth.user.id).await?;
 
     // Only the caller's own local value is ever joined.
     let rows = sqlx::query!(
@@ -285,7 +285,7 @@ pub async fn create_variable(
     Json(dto): Json<CreateVariableDto>,
 ) -> Result<Json<VariableResponse>, ApiError> {
     let ws_id = get_workspace_id_for_environment(&state.pool, environment_id).await?;
-    let _ = get_workspace_role(&state.pool, ws_id, auth.user.id).await?;
+    let _ = get_workspace_role(&state, ws_id, auth.user.id).await?;
 
     let key = dto.key.trim();
     if key.is_empty() {
@@ -344,7 +344,7 @@ pub async fn update_variable(
     Json(dto): Json<UpdateVariableDto>,
 ) -> Result<Json<VariableResponse>, ApiError> {
     let var = load_variable(&state.pool, id).await?;
-    let _ = get_workspace_role(&state.pool, var.workspace_id, auth.user.id).await?;
+    let _ = get_workspace_role(&state, var.workspace_id, auth.user.id).await?;
 
     let is_sensitive = dto.is_sensitive.unwrap_or(var.is_sensitive);
     let key = dto.key.as_deref().unwrap_or(&var.key).trim().to_string();
@@ -424,7 +424,7 @@ pub async fn delete_variable(
     State(state): State<SharedState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let var = load_variable(&state.pool, id).await?;
-    let _ = get_workspace_role(&state.pool, var.workspace_id, auth.user.id).await?;
+    let _ = get_workspace_role(&state, var.workspace_id, auth.user.id).await?;
 
     sqlx::query!("DELETE FROM environment_variables WHERE id = $1", id)
         .execute(&state.pool)
@@ -445,7 +445,7 @@ pub async fn set_local_value(
     Json(dto): Json<SetLocalValueDto>,
 ) -> Result<Json<VariableResponse>, ApiError> {
     let var = load_variable(&state.pool, id).await?;
-    let _ = get_workspace_role(&state.pool, var.workspace_id, auth.user.id).await?;
+    let _ = get_workspace_role(&state, var.workspace_id, auth.user.id).await?;
 
     let stored = encode_stored_value(&dto.value, var.is_sensitive, &state.encryption_key)?;
     sqlx::query!(
@@ -472,7 +472,7 @@ pub async fn clear_local_value(
     State(state): State<SharedState>,
 ) -> Result<Json<VariableResponse>, ApiError> {
     let var = load_variable(&state.pool, id).await?;
-    let _ = get_workspace_role(&state.pool, var.workspace_id, auth.user.id).await?;
+    let _ = get_workspace_role(&state, var.workspace_id, auth.user.id).await?;
 
     sqlx::query!(
         "DELETE FROM environment_variable_local_values WHERE variable_id = $1 AND user_id = $2",

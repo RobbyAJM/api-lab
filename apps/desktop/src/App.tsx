@@ -15,6 +15,7 @@ import { FixSessionView } from './components/request/FixSessionView';
 import { WorkflowEditorView } from './components/workflow/WorkflowEditorView';
 import { ResponseViewer } from './components/response/ResponseViewer';
 import { AuthModal } from './components/auth/AuthModal';
+import { TwoFactorRequiredGate } from './components/auth/TwoFactorRequiredGate';
 import { EditVariableModal } from './components/common/EditVariableModal';
 import { ReflectionFolderSettingsModal } from './components/collections/ReflectionFolderSettingsModal';
 import { SwaggerFolderSettingsModal } from './components/collections/SwaggerFolderSettingsModal';
@@ -43,18 +44,25 @@ import { ErrorToastStack } from './components/common/ErrorToastStack';
 import { openDevtools } from './utils/diagnosticsCollector.ts';
 import { isTauriRuntime } from './utils/appVersion.ts';
 import { testServerConnection, getServerUrl } from './utils/serverConfig';
-import type { UserSummary, WorkspaceSummary } from '@api-lab/api-types';
+import { getTwoFactorRequirementReason } from './utils/twoFactor';
+import type { ServerTwoFactorConfig, UserSummary, WorkspaceSummary } from '@api-lab/api-types';
 
 interface MeApiResponse {
   user: UserSummary;
   workspaces: WorkspaceSummary[];
+  two_factor_config?: ServerTwoFactorConfig;
 }
 
 export const App: React.FC = () => {
   const {
     token,
+    user,
+    workspaces,
+    activeWorkspaceId,
+    serverTwoFactor,
     setAuth,
     setWorkspaces,
+    setServerTwoFactor,
     openEndpoints,
     openEndpoint,
     activeEndpoint,
@@ -91,8 +99,13 @@ export const App: React.FC = () => {
   } = useAppStore(
     useShallow((s) => ({
       token: s.token,
+      user: s.user,
+      workspaces: s.workspaces,
+      activeWorkspaceId: s.activeWorkspaceId,
+      serverTwoFactor: s.serverTwoFactor,
       setAuth: s.setAuth,
       setWorkspaces: s.setWorkspaces,
+      setServerTwoFactor: s.setServerTwoFactor,
       openEndpoints: s.openEndpoints,
       openEndpoint: s.openEndpoint,
       activeEndpoint: s.activeEndpoint,
@@ -209,8 +222,11 @@ export const App: React.FC = () => {
     if (meData) {
       setAuth(token!, meData.user);
       setWorkspaces(meData.workspaces);
+      if (meData.two_factor_config) {
+        setServerTwoFactor(meData.two_factor_config);
+      }
     }
-  }, [meData, token, setAuth, setWorkspaces]);
+  }, [meData, token, setAuth, setWorkspaces, setServerTwoFactor]);
 
   useEffect(() => {
     if (meError) {
@@ -452,6 +468,19 @@ export const App: React.FC = () => {
     backendUnavailable,
   ]);
 
+  const activeWorkspace = workspaces.find((w) => w.id === activeWorkspaceId);
+  const twoFactorGateReason = getTwoFactorRequirementReason(
+    user,
+    activeWorkspace,
+    serverTwoFactor
+  );
+  const showTwoFactorGate =
+    twoFactorGateReason !== null &&
+    !(
+      activeWorkbenchTabKind === 'system' &&
+      (activeSystemTabId === 'settings' || activeSystemTabId === 'workspaces')
+    );
+
   return (
     <div className="flex flex-col h-screen w-screen overflow-hidden bg-zinc-950 text-zinc-100 font-sans">
       {/* Modals */}
@@ -484,7 +513,12 @@ export const App: React.FC = () => {
         <main className="flex-1 flex flex-col min-w-0 bg-zinc-950 overflow-hidden">
           <EndpointTabBar />
 
-          {activeWorkbenchTabKind === 'system' && activeSystemTabId ? (
+          {showTwoFactorGate && twoFactorGateReason ? (
+            <TwoFactorRequiredGate
+              reason={twoFactorGateReason}
+              workspaceName={activeWorkspace?.name}
+            />
+          ) : activeWorkbenchTabKind === 'system' && activeSystemTabId ? (
             <SystemTabView id={activeSystemTabId} />
           ) : activeWorkbenchTabKind === 'workflow' && activeWorkflow ? (
             <WorkflowEditorView key={activeWorkflow.id} workflow={activeWorkflow} />

@@ -4,9 +4,9 @@ use chrono::Utc;
 use rust_core::crypto::{decrypt_aes_gcm, encrypt_aes_gcm, generate_token_hex, hash_token_sha256};
 use rust_core::dto::{
     CreateInvitationDto, CreateWorkspaceDto, InvitationResponse, JoinWorkspaceDto, MemberResponse,
-    normalize_invitation_code, NotificationItem, PresenceEvent, UpdateInvitationDto, UpdateMemberRoleDto,
-    WorkspaceMemberPreview,
-    WorkspaceOverview, WorkspaceSummary, WsSyncEvent, WORKSPACE_MEMBER_PREVIEW_LIMIT,
+    normalize_invitation_code, NotificationItem, PresenceEvent, UpdateInvitationDto,
+    UpdateMemberRoleDto, UpdateWorkspaceDto, WorkspaceMemberPreview, WorkspaceOverview,
+    WorkspaceSummary, WsSyncEvent, WORKSPACE_MEMBER_PREVIEW_LIMIT,
 };
 use std::collections::HashMap;
 use rust_core::models::{InvitationState, InvitationStatus, Role};
@@ -23,7 +23,7 @@ pub async fn list_workspaces(
 ) -> Result<Json<Vec<WorkspaceSummary>>, ApiError> {
     let rows = sqlx::query!(
         r#"
-        SELECT w.id, w.name, wm.role
+        SELECT w.id, w.name, wm.role, w.require_2fa
         FROM workspace_members wm
         JOIN workspaces w ON wm.workspace_id = w.id
         WHERE wm.user_id = $1
@@ -42,6 +42,7 @@ pub async fn list_workspaces(
                 id: r.id,
                 name: r.name,
                 role,
+                require_2fa: r.require_2fa,
             })
         })
         .collect();
@@ -61,17 +62,44 @@ fn group_member_previews(
 }
 
 /// Workspaces the user belongs to, with member avatars, content counts and
-/// last activity. Two queries total regardless of how many workspaces.
+/// last activity. Evaluated inside a single REPEATABLE READ snapshot against the
+/// caller's current `users.totp_enabled` flag and each workspace's `require_2fa`
+/// policy so member previews, counts, and activity timestamps are never disclosed
+/// for workspaces that currently deny access.
 pub async fn list_workspace_overviews(
     auth: AuthUser,
     State(state): State<SharedState>,
 ) -> Result<Json<Vec<WorkspaceOverview>>, ApiError> {
+    let server_2fa_enabled = state.two_factor_config.enabled;
+    let server_2fa_required = state.two_factor_config.required;
+
+    let mut tx = state.pool.begin().await.map_err(ApiError::Database)?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        .execute(&mut *tx)
+        .await
+        .map_err(ApiError::Database)?;
+
+    // Validate the caller's session inside the same REPEATABLE READ snapshot so a session
+    // revoked or expired after extractor auth cannot read protected overviews or previews.
+    let session_active = sqlx::query_scalar!(
+        "SELECT id FROM sessions WHERE id = $1 AND user_id = $2 AND expires_at > NOW()",
+        auth.session_id,
+        auth.user.id
+    )
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(ApiError::Database)?;
+    if session_active.is_none() {
+        return Err(ApiError::Unauthorized("invalid or expired session".into()));
+    }
+
     let rows = sqlx::query!(
         r#"
         SELECT
             w.id,
             w.name,
             wm.role,
+            w.require_2fa,
             w.created_at,
             wm.created_at AS joined_at,
             (SELECT COUNT(*) FROM workspace_members m WHERE m.workspace_id = w.id) AS "member_count!",
@@ -90,15 +118,29 @@ pub async fn list_workspace_overviews(
             ) AS "last_activity_at!"
         FROM workspace_members wm
         JOIN workspaces w ON wm.workspace_id = w.id
+        JOIN users caller ON caller.id = wm.user_id
         WHERE wm.user_id = $1
+          AND (
+              NOT $2
+              OR caller.totp_enabled = TRUE
+              OR (NOT $3 AND w.require_2fa = FALSE)
+          )
         ORDER BY w.name ASC
         "#,
-        auth.user.id
+        auth.user.id,
+        server_2fa_enabled,
+        server_2fa_required
     )
-    .fetch_all(&state.pool)
+    .fetch_all(&mut *tx)
     .await
     .map_err(ApiError::Database)?;
 
+    if rows.is_empty() {
+        tx.commit().await.map_err(ApiError::Database)?;
+        return Ok(Json(Vec::new()));
+    }
+
+    let authorized_workspace_ids: Vec<Uuid> = rows.iter().map(|r| r.id).collect();
     let preview_rows = sqlx::query!(
         r#"
         SELECT t.workspace_id AS "workspace_id!", t.user_id AS "user_id!", t.name AS "name!", t.avatar AS "avatar!"
@@ -107,17 +149,19 @@ pub async fn list_workspace_overviews(
                    ROW_NUMBER() OVER (PARTITION BY wm.workspace_id ORDER BY wm.created_at ASC) AS rn
             FROM workspace_members wm
             JOIN users u ON u.id = wm.user_id
-            WHERE wm.workspace_id IN (SELECT workspace_id FROM workspace_members WHERE user_id = $1)
+            WHERE wm.workspace_id = ANY($1)
         ) t
         WHERE t.rn <= $2
         ORDER BY t.workspace_id, t.rn
         "#,
-        auth.user.id,
+        &authorized_workspace_ids,
         WORKSPACE_MEMBER_PREVIEW_LIMIT
     )
-    .fetch_all(&state.pool)
+    .fetch_all(&mut *tx)
     .await
     .map_err(ApiError::Database)?;
+
+    tx.commit().await.map_err(ApiError::Database)?;
 
     let mut previews = group_member_previews(
         preview_rows
@@ -140,6 +184,7 @@ pub async fn list_workspace_overviews(
                 id: r.id,
                 name: r.name,
                 role,
+                require_2fa: r.require_2fa,
                 created_at: r.created_at,
                 joined_at: r.joined_at,
                 member_count: r.member_count,
@@ -192,6 +237,7 @@ pub async fn create_workspace(
         id: ws_id,
         name: name.to_string(),
         role: Role::Admin,
+        require_2fa: false,
     }))
 }
 
@@ -257,10 +303,13 @@ pub async fn join_workspace(
     // Codes are reusable: record who joined instead of closing the code.
     record_invitation_redemption(&mut tx, invite.id, auth.user.id).await?;
 
-    let ws = sqlx::query!("SELECT name FROM workspaces WHERE id = $1", invite.workspace_id)
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(ApiError::Database)?;
+    let ws = sqlx::query!(
+        "SELECT name, require_2fa FROM workspaces WHERE id = $1",
+        invite.workspace_id
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(ApiError::Database)?;
 
     let notif_title = "Team member joined";
     let notif_message = format!("{} accepted your invitation to join {}", auth.user.name.trim(), ws.name);
@@ -300,6 +349,7 @@ pub async fn join_workspace(
         id: invite.workspace_id,
         name: ws.name,
         role: assigned_role,
+        require_2fa: ws.require_2fa,
     }))
 }
 
@@ -309,11 +359,11 @@ pub async fn list_members(
     State(state): State<SharedState>,
 ) -> Result<Json<Vec<MemberResponse>>, ApiError> {
     // Requires being a member
-    let _ = get_workspace_role(&state.pool, workspace_id, auth.user.id).await?;
+    let _ = get_workspace_role(&state, workspace_id, auth.user.id).await?;
 
     let rows = sqlx::query!(
         r#"
-        SELECT wm.id, wm.user_id, u.email, u.name, u.avatar, wm.role, wm.created_at
+        SELECT wm.id, wm.user_id, u.email, u.name, u.avatar, u.totp_enabled, wm.role, wm.created_at
         FROM workspace_members wm
         JOIN users u ON wm.user_id = u.id
         WHERE wm.workspace_id = $1
@@ -336,6 +386,7 @@ pub async fn list_members(
                 role,
                 created_at: r.created_at,
                 avatar: r.avatar,
+                totp_enabled: r.totp_enabled,
             })
         })
         .collect();
@@ -349,7 +400,7 @@ pub async fn update_member_role(
     State(state): State<SharedState>,
     Json(dto): Json<UpdateMemberRoleDto>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    require_workspace_role(&state.pool, workspace_id, auth.user.id, Role::Admin).await?;
+    require_workspace_role(&state, workspace_id, auth.user.id, Role::Admin).await?;
 
     let rows_affected = sqlx::query!(
         r#"
@@ -385,7 +436,7 @@ pub async fn remove_member(
     Path((workspace_id, member_id)): Path<(Uuid, Uuid)>,
     State(state): State<SharedState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    require_workspace_role(&state.pool, workspace_id, auth.user.id, Role::Admin).await?;
+    require_workspace_role(&state, workspace_id, auth.user.id, Role::Admin).await?;
 
     let target = sqlx::query!(
         "SELECT user_id, role FROM workspace_members WHERE id = $1 AND workspace_id = $2",
@@ -439,7 +490,7 @@ pub async fn create_invitation(
     State(state): State<SharedState>,
     Json(dto): Json<CreateInvitationDto>,
 ) -> Result<Json<InvitationResponse>, ApiError> {
-    require_workspace_role(&state.pool, workspace_id, auth.user.id, Role::Admin).await?;
+    require_workspace_role(&state, workspace_id, auth.user.id, Role::Admin).await?;
 
     let token = match dto.custom_code() {
         Ok(Some(code)) => code,
@@ -584,7 +635,7 @@ pub async fn list_invitations(
     Path(workspace_id): Path<Uuid>,
     State(state): State<SharedState>,
 ) -> Result<Json<Vec<InvitationResponse>>, ApiError> {
-    require_workspace_role(&state.pool, workspace_id, auth.user.id, Role::Admin).await?;
+    require_workspace_role(&state, workspace_id, auth.user.id, Role::Admin).await?;
     Ok(Json(fetch_invitations(&state, workspace_id, None).await?))
 }
 
@@ -595,7 +646,7 @@ pub async fn update_invitation(
     State(state): State<SharedState>,
     Json(dto): Json<UpdateInvitationDto>,
 ) -> Result<Json<InvitationResponse>, ApiError> {
-    require_workspace_role(&state.pool, workspace_id, auth.user.id, Role::Admin).await?;
+    require_workspace_role(&state, workspace_id, auth.user.id, Role::Admin).await?;
 
     let now = Utc::now();
     let edit = dto.resolve(now).map_err(|e| ApiError::BadRequest(e.into()))?;
@@ -665,7 +716,7 @@ pub async fn delete_invitation(
     Path((workspace_id, id)): Path<(Uuid, Uuid)>,
     State(state): State<SharedState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    require_workspace_role(&state.pool, workspace_id, auth.user.id, Role::Admin).await?;
+    require_workspace_role(&state, workspace_id, auth.user.id, Role::Admin).await?;
 
     let rows_affected = sqlx::query!(
         "DELETE FROM invitations WHERE id = $1 AND workspace_id = $2",
@@ -688,22 +739,66 @@ pub async fn update_workspace(
     auth: AuthUser,
     Path(workspace_id): Path<Uuid>,
     State(state): State<SharedState>,
-    Json(dto): Json<CreateWorkspaceDto>,
+    Json(dto): Json<UpdateWorkspaceDto>,
 ) -> Result<Json<WorkspaceSummary>, ApiError> {
-    let role = require_workspace_role(&state.pool, workspace_id, auth.user.id, Role::Admin).await?;
-    let name = dto.name.trim();
-    if name.is_empty() {
-        return Err(ApiError::BadRequest("workspace name cannot be empty".into()));
+    let role = require_workspace_role(&state, workspace_id, auth.user.id, Role::Admin).await?;
+
+    if dto.require_2fa == Some(true) && !state.two_factor_config.enabled {
+        return Err(ApiError::Forbidden(
+            "two-factor authentication is disabled on this server".into(),
+        ));
     }
 
-    sqlx::query!(
-        "UPDATE workspaces SET name = $1, updated_at = NOW() WHERE id = $2",
-        name,
+    let next_name: Option<String> = match dto.name {
+        Some(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return Err(ApiError::BadRequest("workspace name cannot be empty".into()));
+            }
+            Some(trimmed.to_string())
+        }
+        None => None,
+    };
+
+    let mut tx = state.pool.begin().await.map_err(ApiError::Database)?;
+
+    // Serialize enabling `require_2fa` against the admin concurrently disabling their own 2FA
+    // by locking the same user row before checking `totp_enabled` and writing the policy.
+    if dto.require_2fa == Some(true) {
+        let admin_totp_enabled = sqlx::query_scalar!(
+            "SELECT totp_enabled FROM users WHERE id = $1 FOR UPDATE",
+            auth.user.id
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(ApiError::Database)?;
+
+        if !admin_totp_enabled {
+            return Err(ApiError::BadRequest(
+                "enable 2FA on your own account before requiring it for this workspace".into(),
+            ));
+        }
+    }
+
+    let updated = sqlx::query!(
+        r#"
+        UPDATE workspaces
+        SET name = COALESCE($1, name),
+            require_2fa = COALESCE($2, require_2fa),
+            updated_at = NOW()
+        WHERE id = $3
+        RETURNING name, require_2fa
+        "#,
+        next_name,
+        dto.require_2fa,
         workspace_id
     )
-    .execute(&state.pool)
+    .fetch_optional(&mut *tx)
     .await
-    .map_err(ApiError::Database)?;
+    .map_err(ApiError::Database)?
+    .ok_or_else(|| ApiError::NotFound("workspace not found".into()))?;
+
+    tx.commit().await.map_err(ApiError::Database)?;
 
     let _ = state.tx_ws.send(WsSyncEvent {
         workspace_id,
@@ -714,8 +809,9 @@ pub async fn update_workspace(
 
     Ok(Json(WorkspaceSummary {
         id: workspace_id,
-        name: name.to_string(),
+        name: updated.name,
         role,
+        require_2fa: updated.require_2fa,
     }))
 }
 
@@ -724,7 +820,7 @@ pub async fn delete_workspace(
     Path(workspace_id): Path<Uuid>,
     State(state): State<SharedState>,
 ) -> Result<axum::http::StatusCode, ApiError> {
-    require_workspace_role(&state.pool, workspace_id, auth.user.id, Role::Admin).await?;
+    require_workspace_role(&state, workspace_id, auth.user.id, Role::Admin).await?;
 
     sqlx::query!("DELETE FROM workspaces WHERE id = $1", workspace_id)
         .execute(&state.pool)

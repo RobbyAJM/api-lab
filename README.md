@@ -83,7 +83,7 @@ Pre-request and post-response JavaScript with the familiar `pm.test`, `pm.expect
 Workspace environments with Shared values plus per-user Local values. Sensitive values are masked in the UI and encrypted at rest on the server with AES-256-GCM. Variables are highlighted and resolved inline, including in gRPC addresses and spec base URLs.
 
 ### Real-time team collaboration, self-hosted
-Shared workspaces with invitation codes and live presence: you can see who is online and jump to the tab a teammate has open. Save conflicts are detected and resolved with a diff, and notifications are pushed over WebSocket. Everything is stored on a server you run. There is no API Lab cloud and no vendor account.
+Shared workspaces with invitation codes, optional TOTP two-factor authentication (with recovery codes, server-wide toggle, and per-workspace enforcement), and live presence: you can see who is online and jump to the tab a teammate has open. Save conflicts are detected and resolved with a diff, and notifications are pushed over WebSocket. Everything is stored on a server you run. There is no API Lab cloud and no vendor account.
 
 ### Workbench
 Tabs that persist across restarts, unsaved-change tracking, light and dark themes, UI zoom, and signed automatic updates from GitHub Releases.

@@ -5,8 +5,9 @@ use rust_core::crypto::{
     generate_default_avatar, generate_token_hex, hash_password, hash_token_sha256, verify_password,
 };
 use rust_core::dto::{
-    AuthResponse, ForgotPasswordDto, LoginDto, NotificationItem, PresenceEvent, RegisterDto,
-    ResetPasswordDto, UpdateProfileDto, UpdateThemeDto, UserSummary, WorkspaceSummary,
+    AuthResponse, ForgotPasswordDto, LoginDto, LoginResponse, MfaChallengeResponse,
+    NotificationItem, PresenceEvent, RegisterDto, ResetPasswordDto, ServerTwoFactorConfig,
+    UpdateProfileDto, UpdateThemeDto, UserSummary, WorkspaceSummary,
 };
 use rust_core::models::{Role, User};
 use serde::{Deserialize, Serialize};
@@ -14,8 +15,9 @@ use serde_json::json;
 use uuid::Uuid;
 
 use crate::error::ApiError;
+use crate::handlers::two_factor::MFA_CHALLENGE_TTL_MINUTES;
 use crate::middleware::auth::AuthUser;
-use crate::state::SharedState;
+use crate::state::{SessionRevocationEvent, SharedState};
 
 #[derive(Debug, Deserialize)]
 pub struct BootstrapRegisterDto {
@@ -133,11 +135,13 @@ pub async fn register(
             role: "admin".into(),
             theme: "api-lab".into(),
             avatar,
+            totp_enabled: false,
         },
         workspace: Some(WorkspaceSummary {
             id: workspace_id,
             name: ws_name,
             role: Role::Admin,
+            require_2fa: false,
         }),
     }))
 }
@@ -235,10 +239,13 @@ pub async fn accept_invitation(
     crate::handlers::workspaces::record_invitation_redemption(&mut tx, invite.id, user_id).await?;
 
     // Fetch workspace name
-    let ws = sqlx::query!("SELECT name FROM workspaces WHERE id = $1", invite.workspace_id)
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(ApiError::Database)?;
+    let ws = sqlx::query!(
+        "SELECT name, require_2fa FROM workspaces WHERE id = $1",
+        invite.workspace_id
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(ApiError::Database)?;
 
     // Create notification for inviter
     let notif_title = "Team member joined";
@@ -302,11 +309,13 @@ pub async fn accept_invitation(
             role: assigned_role.as_str().into(),
             theme: "api-lab".into(),
             avatar,
+            totp_enabled: false,
         },
         workspace: Some(WorkspaceSummary {
             id: invite.workspace_id,
             name: ws.name,
             role: assigned_role,
+            require_2fa: ws.require_2fa,
         }),
     }))
 }
@@ -314,12 +323,12 @@ pub async fn accept_invitation(
 pub async fn login(
     State(state): State<SharedState>,
     Json(dto): Json<LoginDto>,
-) -> Result<Json<AuthResponse>, ApiError> {
+) -> Result<Json<LoginResponse>, ApiError> {
     let email = dto.email.trim().to_lowercase();
     let user = sqlx::query_as!(
         User,
         r#"
-        SELECT id, email, name, password_hash, role, theme, avatar, created_at, updated_at
+        SELECT id, email, name, password_hash, role, theme, avatar, totp_enabled, created_at, updated_at
         FROM users
         WHERE email = $1
         "#,
@@ -335,19 +344,69 @@ pub async fn login(
         return Err(ApiError::Unauthorized("invalid email or password".into()));
     }
 
+    // Serialize session/challenge issuance against concurrent 2FA enrollment and password resets.
+    let mut tx = state.pool.begin().await.map_err(ApiError::Database)?;
+
+    let locked_user = sqlx::query_as!(
+        User,
+        r#"
+        SELECT id, email, name, password_hash, role, theme, avatar, totp_enabled, created_at, updated_at
+        FROM users
+        WHERE id = $1
+        FOR UPDATE
+        "#,
+        user.id
+    )
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(ApiError::Database)?
+    .ok_or_else(|| ApiError::Unauthorized("invalid email or password".into()))?;
+
+    if locked_user.password_hash != user.password_hash {
+        return Err(ApiError::Unauthorized("invalid email or password".into()));
+    }
+
+    // If 2FA is enabled on the server and active on the account, issue a short-lived MFA challenge.
+    if state.two_factor_config.enabled && locked_user.totp_enabled {
+        let challenge_token = generate_token_hex();
+        let challenge_hash = hash_token_sha256(&challenge_token);
+        let expires_at = Utc::now() + Duration::minutes(MFA_CHALLENGE_TTL_MINUTES);
+
+        sqlx::query!(
+            r#"
+            INSERT INTO mfa_challenges (user_id, token_hash, expires_at)
+            VALUES ($1, $2, $3)
+            "#,
+            locked_user.id,
+            challenge_hash,
+            expires_at
+        )
+        .execute(&mut *tx)
+        .await
+        .map_err(ApiError::Database)?;
+
+        tx.commit().await.map_err(ApiError::Database)?;
+
+        return Ok(Json(LoginResponse::MfaChallenge(MfaChallengeResponse {
+            mfa_required: true,
+            challenge_token,
+            expires_at,
+        })));
+    }
+
     // Get primary workspace
     let ws = sqlx::query!(
         r#"
-        SELECT w.id, w.name, wm.role
+        SELECT w.id, w.name, wm.role, w.require_2fa
         FROM workspace_members wm
         JOIN workspaces w ON wm.workspace_id = w.id
         WHERE wm.user_id = $1
         ORDER BY wm.created_at ASC
         LIMIT 1
         "#,
-        user.id
+        locked_user.id
     )
-    .fetch_optional(&state.pool)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(ApiError::Database)?;
 
@@ -356,6 +415,7 @@ pub async fn login(
             id: w.id,
             name: w.name,
             role,
+            require_2fa: w.require_2fa,
         })
     });
 
@@ -368,26 +428,29 @@ pub async fn login(
         INSERT INTO sessions (user_id, token_hash, expires_at)
         VALUES ($1, $2, $3)
         "#,
-        user.id,
+        locked_user.id,
         token_hash,
         expires_at
     )
-    .execute(&state.pool)
+    .execute(&mut *tx)
     .await
     .map_err(ApiError::Database)?;
 
-    Ok(Json(AuthResponse {
+    tx.commit().await.map_err(ApiError::Database)?;
+
+    Ok(Json(LoginResponse::Authenticated(AuthResponse {
         token: session_token,
         user: UserSummary {
-            id: user.id,
-            email: user.email,
-            name: user.name,
-            role: user.role,
-            theme: user.theme,
-            avatar: user.avatar,
+            id: locked_user.id,
+            email: locked_user.email,
+            name: locked_user.name,
+            role: locked_user.role,
+            theme: locked_user.theme,
+            avatar: locked_user.avatar,
+            totp_enabled: locked_user.totp_enabled,
         },
         workspace: workspace_summary,
-    }))
+    })))
 }
 
 pub async fn logout(
@@ -395,12 +458,16 @@ pub async fn logout(
     State(state): State<SharedState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     sqlx::query!(
-        "DELETE FROM sessions WHERE token_hash = $1",
-        auth.session_token_hash
+        "DELETE FROM sessions WHERE id = $1",
+        auth.session_id
     )
     .execute(&state.pool)
     .await
     .map_err(ApiError::Database)?;
+
+    let _ = state
+        .tx_session_revoked
+        .send(SessionRevocationEvent::single(auth.session_id));
 
     Ok(Json(json!({ "message": "logged out successfully" })))
 }
@@ -490,8 +557,16 @@ pub async fn reset_password(
 
     let new_hash = hash_password(&dto.new_password)?;
 
+    // Update password and discard any unverified pending TOTP setup secret so a
+    // pre-reset session cannot finalize enrollment after account recovery.
     sqlx::query!(
-        "UPDATE users SET password_hash = $1, updated_at = NOW() WHERE id = $2",
+        r#"
+        UPDATE users
+        SET password_hash = $1,
+            totp_secret_encrypted = CASE WHEN totp_enabled THEN totp_secret_encrypted ELSE NULL END,
+            updated_at = NOW()
+        WHERE id = $2
+        "#,
         new_hash,
         record.user_id
     )
@@ -507,13 +582,26 @@ pub async fn reset_password(
     .await
     .map_err(ApiError::Database)?;
 
-    // Invalidate all existing sessions
-    sqlx::query!("DELETE FROM sessions WHERE user_id = $1", record.user_id)
+    // Invalidate all existing sessions and pending MFA challenges
+    let revoked_session_ids = sqlx::query_scalar!(
+        "DELETE FROM sessions WHERE user_id = $1 RETURNING id",
+        record.user_id
+    )
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(ApiError::Database)?;
+    sqlx::query!("DELETE FROM mfa_challenges WHERE user_id = $1", record.user_id)
         .execute(&mut *tx)
         .await
         .map_err(ApiError::Database)?;
 
     tx.commit().await.map_err(ApiError::Database)?;
+
+    if !revoked_session_ids.is_empty() {
+        let _ = state
+            .tx_session_revoked
+            .send(SessionRevocationEvent::from_ids(revoked_session_ids));
+    }
 
     Ok(Json(json!({ "message": "password reset successfully" })))
 }
@@ -522,6 +610,7 @@ pub async fn reset_password(
 pub struct MeResponse {
     pub user: UserSummary,
     pub workspaces: Vec<WorkspaceSummary>,
+    pub two_factor_config: ServerTwoFactorConfig,
 }
 
 pub async fn get_me(
@@ -530,7 +619,7 @@ pub async fn get_me(
 ) -> Result<Json<MeResponse>, ApiError> {
     let rows = sqlx::query!(
         r#"
-        SELECT w.id, w.name, wm.role
+        SELECT w.id, w.name, wm.role, w.require_2fa
         FROM workspace_members wm
         JOIN workspaces w ON wm.workspace_id = w.id
         WHERE wm.user_id = $1
@@ -549,6 +638,7 @@ pub async fn get_me(
                 id: r.id,
                 name: r.name,
                 role,
+                require_2fa: r.require_2fa,
             })
         })
         .collect();
@@ -561,8 +651,10 @@ pub async fn get_me(
             role: auth.user.role,
             theme: auth.user.theme,
             avatar: auth.user.avatar,
+            totp_enabled: auth.user.totp_enabled,
         },
         workspaces,
+        two_factor_config: state.two_factor_config,
     }))
 }
 
@@ -581,7 +673,7 @@ pub async fn update_theme(
         UPDATE users
         SET theme = $1, updated_at = NOW()
         WHERE id = $2
-        RETURNING id, email, name, role, theme, avatar
+        RETURNING id, email, name, role, theme, avatar, totp_enabled
         "#,
         theme,
         auth.user.id
@@ -597,6 +689,7 @@ pub async fn update_theme(
         role: updated.role,
         theme: updated.theme,
         avatar: updated.avatar,
+        totp_enabled: updated.totp_enabled,
     }))
 }
 
@@ -642,7 +735,7 @@ pub async fn update_profile(
         UPDATE users
         SET name = $1, avatar = $2, updated_at = NOW()
         WHERE id = $3
-        RETURNING id, email, name, role, theme, avatar
+        RETURNING id, email, name, role, theme, avatar, totp_enabled
         "#,
         new_name,
         new_avatar,
@@ -659,6 +752,7 @@ pub async fn update_profile(
         role: updated.role,
         theme: updated.theme,
         avatar: updated.avatar,
+        totp_enabled: updated.totp_enabled,
     }))
 }
 

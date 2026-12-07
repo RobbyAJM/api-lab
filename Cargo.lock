@@ -3708,6 +3708,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "qrcode"
+version = "0.14.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d68782463e408eb1e668cf6152704bd856c78c5b6417adaee3203d8f4c1fc9ec"
+
+[[package]]
 name = "quick-xml"
 version = "0.42.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4083,11 +4089,15 @@ dependencies = [
  "aes-gcm",
  "argon2",
  "chrono",
+ "data-encoding",
  "hex",
+ "hmac",
+ "qrcode",
  "rand 0.8.8",
  "regex",
  "serde",
  "serde_json",
+ "sha1",
  "sha2",
  "thiserror 2.0.21",
  "uuid",

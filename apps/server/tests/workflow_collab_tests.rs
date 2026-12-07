@@ -45,11 +45,18 @@ async fn start_server() -> TestServer {
 
     let (tx_ws, _) = broadcast::channel(100);
     let (tx_presence, _) = broadcast::channel(100);
+    let (tx_session_revoked, _) = broadcast::channel(100);
     let state = Arc::new(AppState {
         pool,
         encryption_key: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".into(),
+        two_factor_config: rust_core::dto::ServerTwoFactorConfig {
+            enabled: false,
+            required: false,
+        },
+        totp_clock_override: None,
         tx_ws,
         tx_presence,
+        tx_session_revoked,
         presence: Arc::new(tokio::sync::RwLock::new(std::collections::HashMap::new())),
         collab: Arc::new(CollabHub::new()),
     });

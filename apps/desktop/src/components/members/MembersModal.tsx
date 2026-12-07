@@ -9,7 +9,7 @@ import type {
   UpdateInvitationPayload,
   WorkspaceSummary,
 } from '@api-lab/api-types';
-import { X, UserPlus, Trash2, Copy, Check, Settings, Users, Save, KeyRound, Pencil } from 'lucide-react';
+import { X, UserPlus, Trash2, Copy, Check, Settings, Users, Save, KeyRound, Pencil, Shield, ShieldCheck } from 'lucide-react';
 import { Select } from '../common/Select';
 import {
   getDefaultExpirationDate,
@@ -43,6 +43,9 @@ export const MembersModal: React.FC = () => {
     activeWorkspaceId,
     activeWorkspaceRole,
     workspaces,
+    user,
+    serverTwoFactor,
+    openSystemTab,
   } = useAppStore();
 
   const isAdmin = activeWorkspaceRole === 'admin';
@@ -73,6 +76,30 @@ export const MembersModal: React.FC = () => {
       queryClient.invalidateQueries({ queryKey: ['auth_me'] });
       setNameSuccess(true);
       setTimeout(() => setNameSuccess(false), 2500);
+    },
+    onError: (err: any) => setErrorMsg(err.message),
+  });
+
+  // Require 2FA Mutation
+  const require2faMutation = useMutation({
+    mutationFn: (require_2fa: boolean) =>
+      apiRequest<WorkspaceSummary>(`/workspaces/${activeWorkspaceId}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ require_2fa }),
+      }),
+    onSuccess: (updated) => {
+      setErrorMsg(null);
+      queryClient.setQueryData<WorkspaceSummary[]>(['workspaces'], (prev) =>
+        prev
+          ? prev.map((w) =>
+              w.id === updated.id ? { ...w, require_2fa: updated.require_2fa } : w
+            )
+          : [updated]
+      );
+      queryClient.invalidateQueries({ queryKey: ['workspaces'] });
+      queryClient.invalidateQueries({ queryKey: ['workspace_overviews'] });
+      queryClient.invalidateQueries({ queryKey: ['auth_me'] });
+      queryClient.invalidateQueries({ queryKey: ['two_factor_status'] });
     },
     onError: (err: any) => setErrorMsg(err.message),
   });
@@ -380,6 +407,56 @@ export const MembersModal: React.FC = () => {
                 </div>
               </div>
             </div>
+
+            {serverTwoFactor.enabled && (
+              <div className="p-4 bg-zinc-950/70 border border-zinc-800 rounded-md space-y-2.5">
+                <div className="flex items-start justify-between gap-4">
+                  <div className="space-y-1">
+                    <div className="text-xs font-semibold text-zinc-200 flex items-center gap-1.5">
+                      <Shield size={13} className="text-zinc-400" />
+                      <span>Require Two-Factor Authentication</span>
+                    </div>
+                    <p className="text-[11px] text-zinc-400 leading-relaxed">
+                      {serverTwoFactor.required
+                        ? 'Two-factor authentication is enforced globally by the server configuration.'
+                        : 'Require every member of this workspace to enable authenticator 2FA before accessing collections, environments, and workflows.'}
+                    </p>
+                    {isAdmin && !serverTwoFactor.required && !user?.totp_enabled && !activeWorkspace?.require_2fa && (
+                      <p className="text-[11px] text-amber-300/90">
+                        Enable 2FA on your own account first.{' '}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMembersModalOpen(false);
+                            openSystemTab('settings', { section: 'security' });
+                          }}
+                          className="text-primary hover:underline"
+                        >
+                          Open Settings → Security
+                        </button>
+                      </p>
+                    )}
+                  </div>
+                  <label className="flex items-center gap-2 flex-shrink-0 cursor-pointer select-none pt-0.5">
+                    <input
+                      type="checkbox"
+                      checked={serverTwoFactor.required || !!activeWorkspace?.require_2fa}
+                      disabled={
+                        !isAdmin ||
+                        serverTwoFactor.required ||
+                        require2faMutation.isPending ||
+                        (!activeWorkspace?.require_2fa && !user?.totp_enabled)
+                      }
+                      onChange={(e) => require2faMutation.mutate(e.target.checked)}
+                      className="rounded border-zinc-700 bg-zinc-900 text-primary focus:ring-0 disabled:opacity-40 cursor-pointer"
+                    />
+                    <span className="text-xs text-zinc-300">
+                      {serverTwoFactor.required || activeWorkspace?.require_2fa ? 'Required' : 'Optional'}
+                    </span>
+                  </label>
+                </div>
+              </div>
+            )}
           </div>
         )}
 
@@ -698,6 +775,9 @@ export const MembersModal: React.FC = () => {
                   <tr className="text-[10px] uppercase tracking-wider text-zinc-500">
                     <th className="text-left font-semibold py-1.5 pl-5 pr-3 border-b border-zinc-800/80">Name</th>
                     <th className="text-left font-semibold py-1.5 px-3 border-b border-zinc-800/80">Email</th>
+                    {serverTwoFactor.enabled && (
+                      <th className="text-left font-semibold py-1.5 px-3 border-b border-zinc-800/80 w-24">2FA</th>
+                    )}
                     <th className="text-left font-semibold py-1.5 px-3 border-b border-zinc-800/80 w-36">Role</th>
                     <th className="border-b border-zinc-800/80 w-12 pr-5" />
                   </tr>
@@ -712,6 +792,18 @@ export const MembersModal: React.FC = () => {
                         </div>
                       </td>
                       <td className="py-1.5 px-3 text-zinc-400 font-mono text-[11px] truncate">{m.email}</td>
+                      {serverTwoFactor.enabled && (
+                        <td className="py-1.5 px-3">
+                          {m.totp_enabled ? (
+                            <span className="inline-flex items-center gap-1 text-[10px] font-mono text-emerald-400">
+                              <ShieldCheck size={11} />
+                              On
+                            </span>
+                          ) : (
+                            <span className="text-[10px] font-mono text-zinc-500">Off</span>
+                          )}
+                        </td>
+                      )}
                       <td className="py-1.5 px-3">
                         {isAdmin ? (
                           <Select

@@ -20,6 +20,8 @@ export interface ApiErrorInit {
   statusText: string;
   /** The server's `error` message, when it sent one. */
   serverMessage?: string;
+  /** Optional machine-readable error code sent by the server (e.g. `TWO_FACTOR_REQUIRED`). */
+  serverCode?: string;
   /** `x-request-id` response header, when present. */
   requestId?: string;
   durationMs: number;
@@ -38,6 +40,7 @@ export class ApiError extends Error {
   readonly status: number;
   readonly statusText: string;
   readonly serverMessage?: string;
+  readonly serverCode?: string;
   readonly requestId?: string;
   readonly durationMs: number;
   readonly timestamp: string;
@@ -61,6 +64,7 @@ export class ApiError extends Error {
     this.status = init.status;
     this.statusText = init.statusText;
     this.serverMessage = init.serverMessage;
+    this.serverCode = init.serverCode;
     this.requestId = init.requestId;
     this.durationMs = init.durationMs;
     this.timestamp = init.timestamp;
@@ -92,7 +96,13 @@ export function apiErrorFields(error: ApiError): Record<string, unknown> {
  * Network failures are left to the Backend Server Unavailable card.
  */
 export function shouldToastApiError(error: unknown): error is ApiError {
-  return isApiError(error) && error.kind === 'http' && !error.silent && error.status !== 401;
+  return (
+    isApiError(error) &&
+    error.kind === 'http' &&
+    !error.silent &&
+    error.status !== 401 &&
+    error.serverCode !== 'TWO_FACTOR_REQUIRED'
+  );
 }
 
 /**
@@ -142,18 +152,24 @@ export interface ApiRequestDeps {
   onBackendStatus?: (unavailable: boolean) => void;
 }
 
-async function readServerMessage(response: Response): Promise<string | undefined> {
+async function readServerErrorBody(
+  response: Response
+): Promise<{ message?: string; code?: string }> {
   try {
     const body = await response.json();
     if (body && typeof body === 'object') {
-      const message = (body as { error?: unknown; message?: unknown }).error ??
-        (body as { message?: unknown }).message;
-      if (typeof message === 'string' && message.trim()) return message.slice(0, 500);
+      const rec = body as { error?: unknown; message?: unknown; code?: unknown };
+      const rawMsg = rec.error ?? rec.message;
+      const message =
+        typeof rawMsg === 'string' && rawMsg.trim() ? rawMsg.slice(0, 500) : undefined;
+      const code =
+        typeof rec.code === 'string' && rec.code.trim() ? rec.code.trim().slice(0, 100) : undefined;
+      return { message, code };
     }
   } catch {
     // Not JSON — fall back to the status line.
   }
-  return undefined;
+  return {};
 }
 
 export async function executeApiRequest<T>(
@@ -202,7 +218,7 @@ export async function executeApiRequest<T>(
   const requestId = response.headers.get('x-request-id') ?? undefined;
 
   if (!response.ok) {
-    const serverMessage = await readServerMessage(response);
+    const { message: serverMessage, code: serverCode } = await readServerErrorBody(response);
     const error = new ApiError({
       kind: 'http',
       method,
@@ -210,6 +226,7 @@ export async function executeApiRequest<T>(
       status: response.status,
       statusText: response.statusText,
       serverMessage,
+      serverCode,
       requestId,
       durationMs,
       timestamp: new Date(now()).toISOString(),
