@@ -19,7 +19,7 @@ use serde_json::json;
 
 use crate::error::ApiError;
 use crate::middleware::auth::AuthUser;
-use crate::state::SharedState;
+use crate::state::{SessionRevocationEvent, SharedState};
 
 pub const MFA_CHALLENGE_TTL_MINUTES: i64 = 5;
 pub const MFA_CHALLENGE_MAX_ATTEMPTS: i32 = 5;
@@ -212,15 +212,22 @@ pub async fn verify_setup(
 
     // Revoke all other sessions when activating 2FA; keep the current session active.
     sqlx::query!(
-        "DELETE FROM sessions WHERE user_id = $1 AND token_hash != $2",
+        "DELETE FROM sessions WHERE user_id = $1 AND id != $2",
         auth.user.id,
-        auth.session_token_hash
+        auth.session_id
     )
     .execute(&mut *tx)
     .await
     .map_err(ApiError::Database)?;
 
     tx.commit().await.map_err(ApiError::Database)?;
+
+    let _ = state
+        .tx_session_revoked
+        .send(SessionRevocationEvent::UserSessionsExcept {
+            user_id: auth.user.id,
+            keep_session_id: auth.session_id,
+        });
 
     Ok(Json(TwoFactorRecoveryCodesResponse { recovery_codes }))
 }

@@ -62,17 +62,22 @@ fn group_member_previews(
 }
 
 /// Workspaces the user belongs to, with member avatars, content counts and
-/// last activity. Two queries total regardless of how many workspaces.
-/// Workspaces gated by 2FA policy are omitted for unenrolled users so member
-/// lists, counts, and activity timestamps are never disclosed before enrollment.
+/// last activity. Evaluated inside a single REPEATABLE READ snapshot against the
+/// caller's current `users.totp_enabled` flag and each workspace's `require_2fa`
+/// policy so member previews, counts, and activity timestamps are never disclosed
+/// for workspaces that currently deny access.
 pub async fn list_workspace_overviews(
     auth: AuthUser,
     State(state): State<SharedState>,
 ) -> Result<Json<Vec<WorkspaceOverview>>, ApiError> {
-    let enforce_2fa = state.two_factor_config.enabled && !auth.user.totp_enabled;
-    if enforce_2fa && state.two_factor_config.required {
-        return Ok(Json(Vec::new()));
-    }
+    let server_2fa_enabled = state.two_factor_config.enabled;
+    let server_2fa_required = state.two_factor_config.required;
+
+    let mut tx = state.pool.begin().await.map_err(ApiError::Database)?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        .execute(&mut *tx)
+        .await
+        .map_err(ApiError::Database)?;
 
     let rows = sqlx::query!(
         r#"
@@ -99,16 +104,29 @@ pub async fn list_workspace_overviews(
             ) AS "last_activity_at!"
         FROM workspace_members wm
         JOIN workspaces w ON wm.workspace_id = w.id
-        WHERE wm.user_id = $1 AND (NOT $2 OR w.require_2fa = FALSE)
+        JOIN users caller ON caller.id = wm.user_id
+        WHERE wm.user_id = $1
+          AND (
+              NOT $2
+              OR caller.totp_enabled = TRUE
+              OR (NOT $3 AND w.require_2fa = FALSE)
+          )
         ORDER BY w.name ASC
         "#,
         auth.user.id,
-        enforce_2fa
+        server_2fa_enabled,
+        server_2fa_required
     )
-    .fetch_all(&state.pool)
+    .fetch_all(&mut *tx)
     .await
     .map_err(ApiError::Database)?;
 
+    if rows.is_empty() {
+        tx.commit().await.map_err(ApiError::Database)?;
+        return Ok(Json(Vec::new()));
+    }
+
+    let authorized_workspace_ids: Vec<Uuid> = rows.iter().map(|r| r.id).collect();
     let preview_rows = sqlx::query!(
         r#"
         SELECT t.workspace_id AS "workspace_id!", t.user_id AS "user_id!", t.name AS "name!", t.avatar AS "avatar!"
@@ -117,23 +135,19 @@ pub async fn list_workspace_overviews(
                    ROW_NUMBER() OVER (PARTITION BY wm.workspace_id ORDER BY wm.created_at ASC) AS rn
             FROM workspace_members wm
             JOIN users u ON u.id = wm.user_id
-            WHERE wm.workspace_id IN (
-                SELECT m.workspace_id
-                FROM workspace_members m
-                JOIN workspaces w ON w.id = m.workspace_id
-                WHERE m.user_id = $1 AND (NOT $3 OR w.require_2fa = FALSE)
-            )
+            WHERE wm.workspace_id = ANY($1)
         ) t
         WHERE t.rn <= $2
         ORDER BY t.workspace_id, t.rn
         "#,
-        auth.user.id,
-        WORKSPACE_MEMBER_PREVIEW_LIMIT,
-        enforce_2fa
+        &authorized_workspace_ids,
+        WORKSPACE_MEMBER_PREVIEW_LIMIT
     )
-    .fetch_all(&state.pool)
+    .fetch_all(&mut *tx)
     .await
     .map_err(ApiError::Database)?;
+
+    tx.commit().await.map_err(ApiError::Database)?;
 
     let mut previews = group_member_previews(
         preview_rows

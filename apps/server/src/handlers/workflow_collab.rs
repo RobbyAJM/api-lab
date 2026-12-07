@@ -14,7 +14,6 @@ use futures::{SinkExt, StreamExt};
 use rust_core::collab::{
     encode_server_message, CollabParticipant, CollabServerMessage, MAX_CLIENT_MESSAGE_BYTES,
 };
-use rust_core::dto::PresenceUser;
 use serde_json::Value;
 use tokio::sync::broadcast::error::RecvError;
 use uuid::Uuid;
@@ -22,8 +21,10 @@ use uuid::Uuid;
 use crate::collab::JoinedSession;
 use crate::error::ApiError;
 use crate::handlers::workflows::persist_collab_definition;
-use crate::handlers::ws::{authenticate_ws_token, WsAuthQuery};
-use crate::middleware::auth::{get_workspace_id_for_workflow, get_workspace_role};
+use crate::handlers::ws::{
+    authenticate_ws_token, ws_close_frame_for_error, AuthenticatedWsSession, WsAuthQuery,
+};
+use crate::middleware::auth::{get_workspace_id_for_workflow, verify_session_and_workspace_role};
 use crate::state::SharedState;
 
 /// How often the server pings and checks for stale clients.
@@ -37,13 +38,21 @@ pub async fn workflow_collab_ws(
     Query(query): Query<WsAuthQuery>,
     State(state): State<SharedState>,
 ) -> Result<impl IntoResponse, ApiError> {
-    let user = authenticate_ws_token(&state.pool, &query.token).await?;
+    let auth_session = authenticate_ws_token(&state.pool, &query.token).await?;
     let workspace_id = get_workspace_id_for_workflow(&state.pool, workflow_id).await?;
-    let _ = get_workspace_role(&state, workspace_id, user.user_id).await?;
+    let _ = verify_session_and_workspace_role(
+        &state,
+        workspace_id,
+        auth_session.user.user_id,
+        auth_session.session_id,
+    )
+    .await?;
 
     Ok(ws
         .max_message_size(MAX_CLIENT_MESSAGE_BYTES)
-        .on_upgrade(move |socket| run_session(socket, state, workflow_id, workspace_id, user)))
+        .on_upgrade(move |socket| {
+            run_session(socket, state, workflow_id, workspace_id, auth_session)
+        }))
 }
 
 async fn load_workflow_state(
@@ -70,19 +79,38 @@ async fn run_session(
     state: SharedState,
     workflow_id: Uuid,
     workspace_id: Uuid,
-    user: PresenceUser,
+    auth_session: AuthenticatedWsSession,
 ) {
-    let session_id = Uuid::new_v4();
+    let auth_session_id = auth_session.session_id;
+    let user = auth_session.user;
+    let user_id = user.user_id;
+    let (mut sender, mut receiver) = socket.split();
+
+    // Subscribe BEFORE running a fresh access/session check and BEFORE joining the room
+    // or sending Welcome, closing any TOCTOU window during upgrade.
+    let mut rx_ws = state.tx_ws.subscribe();
+    let mut rx_revoked = state.tx_session_revoked.subscribe();
+
+    if let Err(err) =
+        verify_session_and_workspace_role(&state, workspace_id, user_id, auth_session_id).await
+    {
+        let _ = sender
+            .send(Message::Close(Some(ws_close_frame_for_error(&err))))
+            .await;
+        let _ = sender.close().await;
+        return;
+    }
+
+    let collab_session_id = Uuid::new_v4();
     let participant = CollabParticipant {
-        session_id,
-        user_id: user.user_id,
+        session_id: collab_session_id,
+        user_id,
         name: user.name,
         email: user.email,
         avatar: user.avatar,
         activity: None,
         cursor: None,
     };
-    let (mut sender, mut receiver) = socket.split();
 
     let pool = state.pool.clone();
     let joined = state
@@ -108,41 +136,48 @@ async fn run_session(
         let mut heartbeat = tokio::time::interval(HEARTBEAT_INTERVAL);
         heartbeat.tick().await;
         let mut last_seen = Instant::now();
-        let mut rx_ws = state.tx_ws.subscribe();
 
         loop {
             tokio::select! {
+                rev_ev = rx_revoked.recv() => match rev_ev {
+                    Ok(ev) => {
+                        if ev.affects(user_id, auth_session_id) {
+                            let _ = sender
+                                .send(Message::Close(Some(CloseFrame {
+                                    code: 4401,
+                                    reason: "access_revoked".into(),
+                                })))
+                                .await;
+                            break;
+                        }
+                    }
+                    Err(RecvError::Lagged(_)) => {
+                        if let Err(err) = verify_session_and_workspace_role(&state, workspace_id, user_id, auth_session_id).await {
+                            let _ = sender
+                                .send(Message::Close(Some(ws_close_frame_for_error(&err))))
+                                .await;
+                            break;
+                        }
+                    }
+                    Err(RecvError::Closed) => break,
+                },
                 ws_ev = rx_ws.recv() => match ws_ev {
                     Ok(event) => {
                         if event.workspace_id == workspace_id
                             && (event.entity == "workspace" || event.entity == "member")
                         {
-                            if let Err(err) = get_workspace_role(&state, workspace_id, user.user_id).await {
-                                let (code, reason) = match err {
-                                    ApiError::TwoFactorRequired(_) => (4403, "two_factor_required"),
-                                    _ => (4401, "access_revoked"),
-                                };
+                            if let Err(err) = verify_session_and_workspace_role(&state, workspace_id, user_id, auth_session_id).await {
                                 let _ = sender
-                                    .send(Message::Close(Some(CloseFrame {
-                                        code,
-                                        reason: reason.into(),
-                                    })))
+                                    .send(Message::Close(Some(ws_close_frame_for_error(&err))))
                                     .await;
                                 break;
                             }
                         }
                     }
                     Err(RecvError::Lagged(_)) => {
-                        if let Err(err) = get_workspace_role(&state, workspace_id, user.user_id).await {
-                            let (code, reason) = match err {
-                                ApiError::TwoFactorRequired(_) => (4403, "two_factor_required"),
-                                _ => (4401, "access_revoked"),
-                            };
+                        if let Err(err) = verify_session_and_workspace_role(&state, workspace_id, user_id, auth_session_id).await {
                             let _ = sender
-                                .send(Message::Close(Some(CloseFrame {
-                                    code,
-                                    reason: reason.into(),
-                                })))
+                                .send(Message::Close(Some(ws_close_frame_for_error(&err))))
                                 .await;
                             break;
                         }
@@ -151,9 +186,15 @@ async fn run_session(
                 },
                 incoming = receiver.next() => match incoming {
                     Some(Ok(Message::Text(text))) => {
+                        if let Err(err) = verify_session_and_workspace_role(&state, workspace_id, user_id, auth_session_id).await {
+                            let _ = sender
+                                .send(Message::Close(Some(ws_close_frame_for_error(&err))))
+                                .await;
+                            break;
+                        }
                         last_seen = Instant::now();
                         // Sync call: the room lock is released before we await the send.
-                        let reply = room.handle_client_text(session_id, text.as_str(), last_seen);
+                        let reply = room.handle_client_text(collab_session_id, text.as_str(), last_seen);
                         if let Some(reply) = reply {
                             if send_message(&mut sender, &reply).await.is_err() {
                                 break;
@@ -165,7 +206,7 @@ async fn run_session(
                 },
                 out = rx.recv() => match out {
                     Ok(out) => {
-                        if out.is_for(session_id)
+                        if out.is_for(collab_session_id)
                             && sender.send(Message::Text(out.payload.as_ref().into())).await.is_err()
                         {
                             break;
@@ -173,7 +214,7 @@ async fn run_session(
                     }
                     Err(RecvError::Lagged(skipped)) => {
                         // Too slow to keep up: ops were dropped, so resync the full state.
-                        tracing::debug!("collab session {session_id} lagged by {skipped}; resyncing");
+                        tracing::debug!("collab session {collab_session_id} lagged by {skipped}; resyncing");
                         let snapshot = room.snapshot("lagged");
                         if send_message(&mut sender, &snapshot).await.is_err() {
                             break;
@@ -183,7 +224,13 @@ async fn run_session(
                 },
                 _ = heartbeat.tick() => {
                     if last_seen.elapsed() > STALE_AFTER {
-                        tracing::debug!("collab session {session_id} is stale; dropping");
+                        tracing::debug!("collab session {collab_session_id} is stale; dropping");
+                        break;
+                    }
+                    if let Err(err) = verify_session_and_workspace_role(&state, workspace_id, user_id, auth_session_id).await {
+                        let _ = sender
+                            .send(Message::Close(Some(ws_close_frame_for_error(&err))))
+                            .await;
                         break;
                     }
                     if sender.send(Message::Ping(Vec::new().into())).await.is_err() {
@@ -195,7 +242,7 @@ async fn run_session(
     }
 
     let _ = sender.close().await;
-    if let Some(job) = state.collab.leave(&room, session_id) {
+    if let Some(job) = state.collab.leave(&room, collab_session_id) {
         let state = state.clone();
         tokio::spawn(async move {
             let workflow_id = job.workflow_id;

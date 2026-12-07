@@ -203,7 +203,7 @@ export const SecuritySettingsTab: React.FC = () => {
     URL.revokeObjectURL(url);
   };
 
-  if (isError) {
+  if (isError && !status) {
     return (
       <div className="p-4 border border-red-900/70 bg-red-950/20 rounded space-y-2.5">
         <div className="text-xs font-semibold text-red-200">
@@ -254,6 +254,19 @@ export const SecuritySettingsTab: React.FC = () => {
 
   return (
     <div className="space-y-5 select-text">
+      {isError && status && (
+        <div className="p-2.5 bg-red-950/60 border border-red-800/80 rounded text-red-300 text-xs flex items-center justify-between gap-2">
+          <span>Failed to refresh two-factor status. Showing the last loaded status.</span>
+          <button
+            type="button"
+            onClick={() => void refetch()}
+            className="px-2 py-0.5 bg-red-900/60 hover:bg-red-800/60 text-red-100 rounded text-[11px] font-medium inline-flex items-center gap-1 flex-shrink-0 transition"
+          >
+            <RefreshCw size={11} />
+            <span>Retry</span>
+          </button>
+        </div>
+      )}
       {errorMsg && (
         <div className="p-2.5 bg-red-950/60 border border-red-800/80 rounded text-red-300 text-xs">
           {errorMsg}

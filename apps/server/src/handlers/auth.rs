@@ -17,7 +17,7 @@ use uuid::Uuid;
 use crate::error::ApiError;
 use crate::handlers::two_factor::MFA_CHALLENGE_TTL_MINUTES;
 use crate::middleware::auth::AuthUser;
-use crate::state::SharedState;
+use crate::state::{SessionRevocationEvent, SharedState};
 
 #[derive(Debug, Deserialize)]
 pub struct BootstrapRegisterDto {
@@ -458,12 +458,18 @@ pub async fn logout(
     State(state): State<SharedState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     sqlx::query!(
-        "DELETE FROM sessions WHERE token_hash = $1",
-        auth.session_token_hash
+        "DELETE FROM sessions WHERE id = $1",
+        auth.session_id
     )
     .execute(&state.pool)
     .await
     .map_err(ApiError::Database)?;
+
+    let _ = state
+        .tx_session_revoked
+        .send(SessionRevocationEvent::SingleSession {
+            session_id: auth.session_id,
+        });
 
     Ok(Json(json!({ "message": "logged out successfully" })))
 }
@@ -581,6 +587,12 @@ pub async fn reset_password(
         .map_err(ApiError::Database)?;
 
     tx.commit().await.map_err(ApiError::Database)?;
+
+    let _ = state
+        .tx_session_revoked
+        .send(SessionRevocationEvent::AllUserSessions {
+            user_id: record.user_id,
+        });
 
     Ok(Json(json!({ "message": "password reset successfully" })))
 }

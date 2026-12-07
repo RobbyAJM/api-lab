@@ -10,6 +10,7 @@ use crate::state::{AppState, SharedState};
 
 pub struct AuthUser {
     pub user: User,
+    pub session_id: Uuid,
     pub session_token_hash: String,
 }
 
@@ -35,7 +36,7 @@ impl FromRequestParts<SharedState> for AuthUser {
 
         let row = sqlx::query!(
             r#"
-            SELECT u.id, u.email, u.name, u.password_hash, u.role, u.theme, u.avatar, u.totp_enabled, u.created_at, u.updated_at
+            SELECT s.id AS session_id, u.id, u.email, u.name, u.password_hash, u.role, u.theme, u.avatar, u.totp_enabled, u.created_at, u.updated_at
             FROM sessions s
             JOIN users u ON s.user_id = u.id
             WHERE s.token_hash = $1 AND s.expires_at > NOW()
@@ -62,6 +63,7 @@ impl FromRequestParts<SharedState> for AuthUser {
 
         Ok(AuthUser {
             user,
+            session_id: row.session_id,
             session_token_hash: token_hash,
         })
     }
@@ -102,6 +104,56 @@ pub async fn get_workspace_role(
     }
 
     Role::from_str_opt(&row.role)
+        .ok_or_else(|| ApiError::Internal("corrupted role in database".into()))
+}
+
+/// Atomically verifies that `session_id` is still active and unexpired for `user_id`,
+/// that `user_id` is still a member of `workspace_id`, and that 2FA policies are satisfied.
+pub async fn verify_session_and_workspace_role(
+    state: &AppState,
+    workspace_id: Uuid,
+    user_id: Uuid,
+    session_id: Uuid,
+) -> Result<Role, ApiError> {
+    let row = sqlx::query!(
+        r#"
+        SELECT
+            u.totp_enabled,
+            wm.role AS "role?",
+            w.require_2fa AS "require_2fa?"
+        FROM sessions s
+        JOIN users u ON u.id = s.user_id
+        LEFT JOIN workspace_members wm ON wm.user_id = u.id AND wm.workspace_id = $1
+        LEFT JOIN workspaces w ON w.id = wm.workspace_id
+        WHERE s.id = $2 AND s.user_id = $3 AND s.expires_at > NOW()
+        "#,
+        workspace_id,
+        session_id,
+        user_id
+    )
+    .fetch_optional(&state.pool)
+    .await
+    .map_err(ApiError::Database)?
+    .ok_or_else(|| ApiError::Unauthorized("invalid or expired session".into()))?;
+
+    let (Some(role_str), Some(require_2fa)) = (row.role, row.require_2fa) else {
+        return Err(ApiError::Forbidden("access to workspace denied".into()));
+    };
+
+    if state.two_factor_config.enabled && !row.totp_enabled {
+        if state.two_factor_config.required {
+            return Err(ApiError::TwoFactorRequired(
+                "two-factor authentication is required by this server".into(),
+            ));
+        }
+        if require_2fa {
+            return Err(ApiError::TwoFactorRequired(
+                "two-factor authentication is required for this workspace".into(),
+            ));
+        }
+    }
+
+    Role::from_str_opt(&role_str)
         .ok_or_else(|| ApiError::Internal("corrupted role in database".into()))
 }
 

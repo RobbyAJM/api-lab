@@ -77,6 +77,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let (tx_ws, _) = broadcast::channel(1024);
     let (tx_presence, _) = broadcast::channel(1024);
+    let (tx_session_revoked, _) = broadcast::channel(1024);
     let presence = Arc::new(tokio::sync::RwLock::new(std::collections::HashMap::new()));
 
     let state = Arc::new(AppState {
@@ -86,6 +87,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         totp_clock_override: None,
         tx_ws,
         tx_presence,
+        tx_session_revoked,
         presence,
         collab: Arc::new(api_lab_server::collab::CollabHub::new()),
     });

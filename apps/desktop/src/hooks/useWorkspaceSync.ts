@@ -140,8 +140,11 @@ export function useWorkspaceSync() {
       return;
     }
 
+    const MAX_RECONNECT_ATTEMPTS = 10;
     let isMounted = true;
-    let reconnectTimeout: any = null;
+    let reconnectTimeout: ReturnType<typeof setTimeout> | null = null;
+    let reconnectAttempts = 0;
+    let terminalClose = false;
 
     function connect() {
       if (!isMounted) return;
@@ -151,6 +154,7 @@ export function useWorkspaceSync() {
       wsRef.current = ws;
 
       ws.onopen = () => {
+        reconnectAttempts = 0;
         logger.debug('sync', 'workspace sync socket connected', { workspaceId });
         try {
           ws.send(
@@ -240,20 +244,39 @@ export function useWorkspaceSync() {
       };
 
       ws.onclose = (event) => {
+        if (wsRef.current === ws) {
+          wsRef.current = null;
+        }
         if (isMounted) {
+          // Definitive policy block (4403) or session/access revocation (4401): do not reconnect.
           if (event.code === 4403 || event.code === 4401) {
+            terminalClose = true;
             queryClient.invalidateQueries({ queryKey: ['auth_me'] });
             queryClient.invalidateQueries({ queryKey: ['workspaces'] });
             queryClient.invalidateQueries({ queryKey: ['workspace_overviews'] });
             return;
           }
-          logger.warn('sync', 'workspace sync socket closed, reconnecting in 3s', {
+          // Transient closes (e.g. 1011 temporary server/DB error or network drop):
+          // reconnect with bounded exponential backoff.
+          reconnectAttempts += 1;
+          if (reconnectAttempts > MAX_RECONNECT_ATTEMPTS) {
+            logger.warn('sync', 'workspace sync reconnect limit reached; waiting for focus/online', {
+              code: event.code,
+              reason: event.reason || undefined,
+              wasClean: event.wasClean,
+              workspaceId,
+            });
+            return;
+          }
+          const delayMs = Math.min(3000 * 2 ** (reconnectAttempts - 1), 30_000);
+          logger.warn('sync', `workspace sync socket closed, reconnecting in ${delayMs}ms`, {
             code: event.code,
             reason: event.reason || undefined,
             wasClean: event.wasClean,
+            attempt: reconnectAttempts,
             workspaceId,
           });
-          reconnectTimeout = setTimeout(connect, 3000);
+          reconnectTimeout = setTimeout(connect, delayMs);
         }
       };
 
@@ -262,10 +285,24 @@ export function useWorkspaceSync() {
       };
     }
 
+    const handleResume = () => {
+      if (!isMounted || terminalClose || wsRef.current) return;
+      if (reconnectTimeout) {
+        clearTimeout(reconnectTimeout);
+        reconnectTimeout = null;
+      }
+      reconnectAttempts = 0;
+      connect();
+    };
+
+    window.addEventListener('focus', handleResume);
+    window.addEventListener('online', handleResume);
     connect();
 
     return () => {
       isMounted = false;
+      window.removeEventListener('focus', handleResume);
+      window.removeEventListener('online', handleResume);
       if (reconnectTimeout) clearTimeout(reconnectTimeout);
       if (wsRef.current) {
         wsRef.current.close();

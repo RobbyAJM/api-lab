@@ -2,7 +2,7 @@ use api_lab_server::router::create_router;
 use api_lab_server::state::AppState;
 use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
-use futures::StreamExt;
+use futures::{SinkExt, StreamExt};
 use http_body_util::BodyExt;
 use rust_core::dto::{AuthResponse, ServerTwoFactorConfig};
 use rust_core::totp::{compute_totp_for_step, decode_totp_secret_base32, TOTP_PERIOD_SECS};
@@ -36,6 +36,7 @@ async fn setup(cfg: ServerTwoFactorConfig) -> (axum::Router, sqlx::PgPool, Arc<A
     let clock = Arc::new(AtomicU64::new(INITIAL_TEST_UNIX_SECS));
     let (tx_ws, _) = broadcast::channel(100);
     let (tx_presence, _) = broadcast::channel(100);
+    let (tx_session_revoked, _) = broadcast::channel(100);
     let state = Arc::new(AppState {
         pool: pool.clone(),
         encryption_key: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".into(),
@@ -43,6 +44,7 @@ async fn setup(cfg: ServerTwoFactorConfig) -> (axum::Router, sqlx::PgPool, Arc<A
         totp_clock_override: Some(clock.clone()),
         tx_ws,
         tx_presence,
+        tx_session_revoked,
         presence: Arc::new(tokio::sync::RwLock::new(std::collections::HashMap::new())),
         collab: Arc::new(api_lab_server::collab::CollabHub::new()),
     });
@@ -701,6 +703,193 @@ async fn test_server_2fa_disabled_and_server_2fa_required_modes() {
         .await
         .ok();
     sqlx::query!("DELETE FROM users WHERE id IN ($1, $2)", user_a.user.id, user_b.user.id)
+        .execute(&pool)
+        .await
+        .ok();
+}
+
+#[tokio::test]
+async fn test_enrollment_revokes_other_session_ws_and_collab_sockets_while_keeping_enrolling_session()
+{
+    let (app, pool, clock) = setup(ServerTwoFactorConfig {
+        enabled: true,
+        required: false,
+    })
+    .await;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let serve_app = app.clone();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, serve_app).await;
+    });
+
+    // Session A registers and creates a workflow
+    let (sess_a, email) = register_user(&app, "ws-rev").await;
+    let ws_id = sess_a.workspace.as_ref().unwrap().id;
+
+    let (status, wf_res) = call(
+        &app,
+        "POST",
+        &format!("/api/v1/workspaces/{ws_id}/workflows"),
+        Some(&sess_a.token),
+        Some(json!({ "name": "Collab 2FA Test" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "create workflow failed: {wf_res}");
+    let wf_id = wf_res["id"].as_str().unwrap().to_string();
+
+    // Session B logs in with the same account (password-only before 2FA)
+    let (status, sess_b_res) = call(
+        &app,
+        "POST",
+        "/api/v1/auth/login",
+        None,
+        Some(json!({ "email": email, "password": "password123" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let sess_b_token = sess_b_res["token"].as_str().unwrap().to_string();
+
+    // Both Session A and Session B connect workspace WS and workflow collab WS
+    let (mut ws_a, _) = tokio_tungstenite::connect_async(format!(
+        "ws://{addr}/api/v1/workspaces/{ws_id}/ws?token={}",
+        sess_a.token
+    ))
+    .await
+    .expect("ws_a connect");
+    let (mut ws_b, _) = tokio_tungstenite::connect_async(format!(
+        "ws://{addr}/api/v1/workspaces/{ws_id}/ws?token={sess_b_token}"
+    ))
+    .await
+    .expect("ws_b connect");
+    let (mut collab_a, _) = tokio_tungstenite::connect_async(format!(
+        "ws://{addr}/api/v1/workflows/{wf_id}/collab?token={}",
+        sess_a.token
+    ))
+    .await
+    .expect("collab_a connect");
+    let (mut collab_b, _) = tokio_tungstenite::connect_async(format!(
+        "ws://{addr}/api/v1/workflows/{wf_id}/collab?token={sess_b_token}"
+    ))
+    .await
+    .expect("collab_b connect");
+
+    // Drain initial presence_state / Welcome messages
+    assert!(matches!(
+        tokio::time::timeout(Duration::from_secs(2), ws_a.next()).await,
+        Ok(Some(Ok(Message::Text(_))))
+    ));
+    assert!(matches!(
+        tokio::time::timeout(Duration::from_secs(2), ws_b.next()).await,
+        Ok(Some(Ok(Message::Text(_))))
+    ));
+    assert!(matches!(
+        tokio::time::timeout(Duration::from_secs(2), collab_a.next()).await,
+        Ok(Some(Ok(Message::Text(_))))
+    ));
+    assert!(matches!(
+        tokio::time::timeout(Duration::from_secs(2), collab_b.next()).await,
+        Ok(Some(Ok(Message::Text(_))))
+    ));
+
+    // Session A enrolls 2FA -> revokes Session B while keeping Session A active
+    let (status, setup_res) = call(
+        &app,
+        "POST",
+        "/api/v1/auth/2fa/setup",
+        Some(&sess_a.token),
+        Some(json!({ "current_password": "password123" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let secret = setup_res["secret"].as_str().unwrap().to_string();
+
+    let (status, _) = call(
+        &app,
+        "POST",
+        "/api/v1/auth/2fa/verify-setup",
+        Some(&sess_a.token),
+        Some(json!({ "code": totp_for_clock(&secret, &clock) })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // Session B's workspace WS must close immediately with 4401
+    let mut ws_b_4401 = false;
+    for _ in 0..5 {
+        match tokio::time::timeout(Duration::from_secs(2), ws_b.next()).await {
+            Ok(Some(Ok(Message::Close(Some(frame))))) => {
+                assert_eq!(u16::from(frame.code), 4401);
+                ws_b_4401 = true;
+                break;
+            }
+            Ok(Some(Ok(_))) => continue,
+            _ => break,
+        }
+    }
+    assert!(ws_b_4401, "expected revoked session B workspace WS to close with 4401");
+
+    // Session B's collab WS must also close immediately with 4401
+    let mut collab_b_4401 = false;
+    for _ in 0..5 {
+        match tokio::time::timeout(Duration::from_secs(2), collab_b.next()).await {
+            Ok(Some(Ok(Message::Close(Some(frame))))) => {
+                assert_eq!(u16::from(frame.code), 4401);
+                collab_b_4401 = true;
+                break;
+            }
+            Ok(Some(Ok(_))) => continue,
+            _ => break,
+        }
+    }
+    assert!(collab_b_4401, "expected revoked session B collab WS to close with 4401");
+
+    // Session A's workspace WS stays alive and still receives workspace events
+    let (status, _) = call(
+        &app,
+        "PATCH",
+        &format!("/api/v1/workspaces/{ws_id}"),
+        Some(&sess_a.token),
+        Some(json!({ "name": "Still Connected" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let mut ws_a_saw_update = false;
+    for _ in 0..6 {
+        match tokio::time::timeout(Duration::from_secs(2), ws_a.next()).await {
+            Ok(Some(Ok(Message::Text(txt)))) if txt.contains("\"entity\":\"workspace\"") => {
+                ws_a_saw_update = true;
+                break;
+            }
+            Ok(Some(Ok(Message::Close(frame)))) => {
+                panic!("enrolling session A workspace WS should not close: {frame:?}");
+            }
+            Ok(Some(Ok(_))) => continue,
+            _ => break,
+        }
+    }
+    assert!(ws_a_saw_update, "expected enrolling session A workspace WS to stay connected");
+
+    // Session A's collab WS stays alive and responds to a cursor/activity message without closing
+    collab_a
+        .send(Message::Text(
+            json!({ "type": "cursor", "x": 10.0, "y": 20.0 }).to_string().into(),
+        ))
+        .await
+        .expect("send on collab_a");
+    let collab_a_check = tokio::time::timeout(Duration::from_millis(250), collab_a.next()).await;
+    if let Ok(Some(Ok(Message::Close(frame)))) = collab_a_check {
+        panic!("enrolling session A collab WS should not close: {frame:?}");
+    }
+
+    // Cleanup
+    sqlx::query!("DELETE FROM workspaces WHERE id = $1", ws_id)
+        .execute(&pool)
+        .await
+        .ok();
+    sqlx::query!("DELETE FROM users WHERE id = $1", sess_a.user.id)
         .execute(&pool)
         .await
         .ok();
