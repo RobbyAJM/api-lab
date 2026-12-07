@@ -510,7 +510,50 @@ async fn test_workspace_require_2fa_policy_overview_atomic_rename_and_live_ws_ev
     assert_eq!(status, StatusCode::OK);
     assert_eq!(overviews.as_array().unwrap().len(), 0);
 
-    // Dev without 2FA is blocked from workspace resources with 403 TWO_FACTOR_REQUIRED
+    // Admin creates a collection, endpoint, and saved response
+    let (status, col_res) = call(
+        &app,
+        "POST",
+        &format!("/api/v1/workspaces/{ws_id}/collections"),
+        Some(&admin.token),
+        Some(json!({ "name": "2FA Col" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "create collection failed: {col_res}");
+    let col_id = col_res["id"].as_str().unwrap().to_string();
+
+    let (status, ep_res) = call(
+        &app,
+        "POST",
+        &format!("/api/v1/collections/{col_id}/endpoints"),
+        Some(&admin.token),
+        Some(json!({
+            "name": "Secret EP",
+            "protocol": "http",
+            "config": { "method": "GET", "url": "https://example.com" }
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "create endpoint failed: {ep_res}");
+    let ep_id = ep_res["id"].as_str().unwrap().to_string();
+
+    let (status, sr_res) = call(
+        &app,
+        "PUT",
+        &format!("/api/v1/endpoints/{ep_id}/saved-response"),
+        Some(&admin.token),
+        Some(json!({
+            "status_code": 200,
+            "response_headers": {},
+            "response_body": "{\"secret\":true}",
+            "response_time_ms": 12,
+            "response_size_bytes": 15
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "put saved-response failed: {sr_res}");
+
+    // Dev without 2FA is blocked from workspace resources AND existing saved responses with 403 TWO_FACTOR_REQUIRED
     let (status, blocked) = call(
         &app,
         "GET",
@@ -521,6 +564,17 @@ async fn test_workspace_require_2fa_policy_overview_atomic_rename_and_live_ws_ev
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert_eq!(blocked["code"], "TWO_FACTOR_REQUIRED");
+
+    let (status, blocked_sr) = call(
+        &app,
+        "GET",
+        &format!("/api/v1/endpoints/{ep_id}/saved-response"),
+        Some(&dev.token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(blocked_sr["code"], "TWO_FACTOR_REQUIRED");
 
     // Admin sees member 2FA status via list_members
     let (status, members) = call(
@@ -569,6 +623,17 @@ async fn test_workspace_require_2fa_policy_overview_atomic_rename_and_live_ws_ev
     )
     .await;
     assert_eq!(status, StatusCode::OK);
+
+    let (status, sr_after) = call(
+        &app,
+        "GET",
+        &format!("/api/v1/endpoints/{ep_id}/saved-response"),
+        Some(&dev.token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(sr_after["status_code"], 200);
 
     let (status, overviews_after) = call(
         &app,
@@ -872,17 +937,32 @@ async fn test_enrollment_revokes_other_session_ws_and_collab_sockets_while_keepi
     }
     assert!(ws_a_saw_update, "expected enrolling session A workspace WS to stay connected");
 
-    // Session A's collab WS stays alive and responds to a cursor/activity message without closing
+    // Session A's collab WS stays alive and responds to an application ping with pong
     collab_a
-        .send(Message::Text(
-            json!({ "type": "cursor", "x": 10.0, "y": 20.0 }).to_string().into(),
-        ))
+        .send(Message::Text(json!({ "type": "ping" }).to_string().into()))
         .await
-        .expect("send on collab_a");
-    let collab_a_check = tokio::time::timeout(Duration::from_millis(250), collab_a.next()).await;
-    if let Ok(Some(Ok(Message::Close(frame)))) = collab_a_check {
-        panic!("enrolling session A collab WS should not close: {frame:?}");
+        .expect("send ping on collab_a");
+    let mut saw_pong = false;
+    for _ in 0..10 {
+        match tokio::time::timeout(Duration::from_secs(2), collab_a.next()).await {
+            Ok(Some(Ok(Message::Text(txt)))) => {
+                if let Ok(val) = serde_json::from_str::<Value>(&txt) {
+                    if val.get("type").and_then(|t| t.as_str()) == Some("pong") {
+                        saw_pong = true;
+                        break;
+                    }
+                }
+            }
+            Ok(Some(Ok(Message::Close(frame)))) => {
+                panic!("enrolling session A collab WS should not close: {frame:?}");
+            }
+            Ok(Some(Err(err))) => panic!("enrolling session A collab WS errored: {err}"),
+            Ok(None) => panic!("enrolling session A collab WS reached EOF before pong"),
+            Err(_) => panic!("timed out waiting for pong on enrolling session A collab WS"),
+            Ok(Some(Ok(_))) => continue,
+        }
     }
+    assert!(saw_pong, "expected application pong on enrolling session A collab WS");
 
     // Cleanup
     sqlx::query!("DELETE FROM workspaces WHERE id = $1", ws_id)

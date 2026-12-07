@@ -132,6 +132,19 @@ async fn run_session(
         }
     };
 
+    // Revalidate access after join completes and before sending `Welcome` (which contains
+    // the workflow definition). If access changed during join, release the participant cleanly.
+    if let Err(err) =
+        verify_session_and_workspace_role(&state, workspace_id, user_id, auth_session_id).await
+    {
+        let _ = sender
+            .send(Message::Close(Some(ws_close_frame_for_error(&err))))
+            .await;
+        let _ = sender.close().await;
+        leave_and_persist(&state, &room, collab_session_id);
+        return;
+    }
+
     if send_message(&mut sender, &welcome).await.is_ok() {
         let mut heartbeat = tokio::time::interval(HEARTBEAT_INTERVAL);
         heartbeat.tick().await;
@@ -139,9 +152,10 @@ async fn run_session(
 
         loop {
             tokio::select! {
+                biased;
                 rev_ev = rx_revoked.recv() => match rev_ev {
                     Ok(ev) => {
-                        if ev.affects(user_id, auth_session_id) {
+                        if ev.affects(auth_session_id) {
                             let _ = sender
                                 .send(Message::Close(Some(CloseFrame {
                                     code: 4401,
@@ -184,6 +198,21 @@ async fn run_session(
                     }
                     Err(RecvError::Closed) => break,
                 },
+                _ = heartbeat.tick() => {
+                    if last_seen.elapsed() > STALE_AFTER {
+                        tracing::debug!("collab session {collab_session_id} is stale; dropping");
+                        break;
+                    }
+                    if let Err(err) = verify_session_and_workspace_role(&state, workspace_id, user_id, auth_session_id).await {
+                        let _ = sender
+                            .send(Message::Close(Some(ws_close_frame_for_error(&err))))
+                            .await;
+                        break;
+                    }
+                    if sender.send(Message::Ping(Vec::new().into())).await.is_err() {
+                        break;
+                    }
+                },
                 incoming = receiver.next() => match incoming {
                     Some(Ok(Message::Text(text))) => {
                         if let Err(err) = verify_session_and_workspace_role(&state, workspace_id, user_id, auth_session_id).await {
@@ -213,6 +242,13 @@ async fn run_session(
                         }
                     }
                     Err(RecvError::Lagged(skipped)) => {
+                        // Revalidate access before sending a full resync snapshot after lag.
+                        if let Err(err) = verify_session_and_workspace_role(&state, workspace_id, user_id, auth_session_id).await {
+                            let _ = sender
+                                .send(Message::Close(Some(ws_close_frame_for_error(&err))))
+                                .await;
+                            break;
+                        }
                         // Too slow to keep up: ops were dropped, so resync the full state.
                         tracing::debug!("collab session {collab_session_id} lagged by {skipped}; resyncing");
                         let snapshot = room.snapshot("lagged");
@@ -222,27 +258,20 @@ async fn run_session(
                     }
                     Err(RecvError::Closed) => break,
                 },
-                _ = heartbeat.tick() => {
-                    if last_seen.elapsed() > STALE_AFTER {
-                        tracing::debug!("collab session {collab_session_id} is stale; dropping");
-                        break;
-                    }
-                    if let Err(err) = verify_session_and_workspace_role(&state, workspace_id, user_id, auth_session_id).await {
-                        let _ = sender
-                            .send(Message::Close(Some(ws_close_frame_for_error(&err))))
-                            .await;
-                        break;
-                    }
-                    if sender.send(Message::Ping(Vec::new().into())).await.is_err() {
-                        break;
-                    }
-                }
             }
         }
     }
 
     let _ = sender.close().await;
-    if let Some(job) = state.collab.leave(&room, collab_session_id) {
+    leave_and_persist(&state, &room, collab_session_id);
+}
+
+fn leave_and_persist(
+    state: &SharedState,
+    room: &std::sync::Arc<crate::collab::Room>,
+    collab_session_id: Uuid,
+) {
+    if let Some(job) = state.collab.leave(room, collab_session_id) {
         let state = state.clone();
         tokio::spawn(async move {
             let workflow_id = job.workflow_id;

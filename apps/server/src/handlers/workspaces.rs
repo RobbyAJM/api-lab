@@ -79,6 +79,20 @@ pub async fn list_workspace_overviews(
         .await
         .map_err(ApiError::Database)?;
 
+    // Validate the caller's session inside the same REPEATABLE READ snapshot so a session
+    // revoked or expired after extractor auth cannot read protected overviews or previews.
+    let session_active = sqlx::query_scalar!(
+        "SELECT id FROM sessions WHERE id = $1 AND user_id = $2 AND expires_at > NOW()",
+        auth.session_id,
+        auth.user.id
+    )
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(ApiError::Database)?;
+    if session_active.is_none() {
+        return Err(ApiError::Unauthorized("invalid or expired session".into()));
+    }
+
     let rows = sqlx::query!(
         r#"
         SELECT

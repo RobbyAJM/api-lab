@@ -5,7 +5,14 @@ import { getWsBaseUrl } from '../api/client';
 import { computeCurrentLocation } from '../utils/presence';
 import { mergeNotificationEvent } from '../utils/notifications';
 import { needsTwoFactorForWorkspace } from '../utils/twoFactor';
-import type { WsSyncEvent, PresenceUser, NotificationItem } from '@api-lab/api-types';
+import type {
+  WsSyncEvent,
+  PresenceUser,
+  NotificationItem,
+  UserSummary,
+  WorkspaceSummary,
+  ServerTwoFactorConfig,
+} from '@api-lab/api-types';
 import { logger } from '../utils/logger.ts';
 
 export function useWorkspaceSync() {
@@ -141,20 +148,31 @@ export function useWorkspaceSync() {
     }
 
     const MAX_RECONNECT_ATTEMPTS = 10;
+    const SLOW_RECONNECT_PROBE_MS = 60_000;
     let isMounted = true;
     let reconnectTimeout: ReturnType<typeof setTimeout> | null = null;
     let reconnectAttempts = 0;
     let terminalClose = false;
 
+    const scheduleReconnect = (delayMs: number) => {
+      if (!isMounted || terminalClose) return;
+      if (reconnectTimeout) {
+        clearTimeout(reconnectTimeout);
+      }
+      reconnectTimeout = setTimeout(() => {
+        reconnectTimeout = null;
+        connect();
+      }, delayMs);
+    };
+
     function connect() {
-      if (!isMounted) return;
+      if (!isMounted || terminalClose) return;
       const wsBase = getWsBaseUrl();
       const url = `${wsBase}/workspaces/${workspaceId}/ws?token=${token}`;
       const ws = new WebSocket(url);
       wsRef.current = ws;
 
       ws.onopen = () => {
-        reconnectAttempts = 0;
         logger.debug('sync', 'workspace sync socket connected', { workspaceId });
         try {
           ws.send(
@@ -174,6 +192,7 @@ export function useWorkspaceSync() {
 
           // Presence messages
           if (data.type === 'presence_state' && Array.isArray(data.users)) {
+            reconnectAttempts = 0;
             const users = (data.users as PresenceUser[]).map((u) => {
               if (currentUser?.id && u.user_id === currentUser.id && !u.current_location) {
                 return { ...u, current_location: currentLocationRef.current };
@@ -248,35 +267,77 @@ export function useWorkspaceSync() {
           wsRef.current = null;
         }
         if (isMounted) {
-          // Definitive policy block (4403) or session/access revocation (4401): do not reconnect.
-          if (event.code === 4403 || event.code === 4401) {
+          // Definitive session/access revocation (4401): terminal, never retry.
+          if (event.code === 4401) {
             terminalClose = true;
             queryClient.invalidateQueries({ queryKey: ['auth_me'] });
             queryClient.invalidateQueries({ queryKey: ['workspaces'] });
             queryClient.invalidateQueries({ queryKey: ['workspace_overviews'] });
             return;
           }
-          // Transient closes (e.g. 1011 temporary server/DB error or network drop):
-          // reconnect with bounded exponential backoff.
-          reconnectAttempts += 1;
-          if (reconnectAttempts > MAX_RECONNECT_ATTEMPTS) {
-            logger.warn('sync', 'workspace sync reconnect limit reached; waiting for focus/online', {
-              code: event.code,
-              reason: event.reason || undefined,
-              wasClean: event.wasClean,
-              workspaceId,
-            });
+          // 2FA policy block (4403): refresh metadata; if access is already allowed again
+          // (e.g. policy relaxed before the refresh observed blocked state), reconnect instead
+          // of leaving the socket permanently closed.
+          if (event.code === 4403) {
+            void (async () => {
+              try {
+                await Promise.all([
+                  queryClient.refetchQueries({ queryKey: ['auth_me'] }),
+                  queryClient.refetchQueries({ queryKey: ['workspaces'] }),
+                  queryClient.invalidateQueries({ queryKey: ['workspace_overviews'] }),
+                ]);
+              } catch {
+                // Ignore refresh error; focus/online or slow retry can still recover.
+              }
+              if (!isMounted || terminalClose || wsRef.current) return;
+              const latestMe = queryClient.getQueryData<{
+                user: UserSummary;
+                workspaces: WorkspaceSummary[];
+                two_factor_config?: ServerTwoFactorConfig;
+              }>(['auth_me', token]);
+              const storeState = useAppStore.getState();
+              const latestUser = latestMe?.user ?? storeState.user;
+              const latestWorkspaces = latestMe?.workspaces ?? storeState.workspaces;
+              const latestServer2fa = latestMe?.two_factor_config ?? storeState.serverTwoFactor;
+              const latestWorkspace = latestWorkspaces.find((w) => w.id === workspaceId);
+              const stillBlocked = needsTwoFactorForWorkspace(
+                latestUser,
+                latestWorkspace,
+                latestServer2fa
+              );
+              if (!stillBlocked && latestWorkspace) {
+                reconnectAttempts += 1;
+                const delayMs =
+                  reconnectAttempts > MAX_RECONNECT_ATTEMPTS
+                    ? SLOW_RECONNECT_PROBE_MS
+                    : Math.min(3000 * 2 ** (reconnectAttempts - 1), 30_000);
+                logger.warn(
+                  'sync',
+                  `workspace sync 4403 cleared after metadata refresh; reconnecting in ${delayMs}ms`,
+                  { workspaceId, attempt: reconnectAttempts }
+                );
+                scheduleReconnect(delayMs);
+              }
+            })();
             return;
           }
-          const delayMs = Math.min(3000 * 2 ** (reconnectAttempts - 1), 30_000);
+          // Transient closes (e.g. 1011 temporary server/DB error or network drop):
+          // use bounded exponential backoff, then fall back to a slower periodic probe
+          // so recovery does not depend solely on focus/online events.
+          reconnectAttempts += 1;
+          const delayMs =
+            reconnectAttempts > MAX_RECONNECT_ATTEMPTS
+              ? SLOW_RECONNECT_PROBE_MS
+              : Math.min(3000 * 2 ** (reconnectAttempts - 1), 30_000);
           logger.warn('sync', `workspace sync socket closed, reconnecting in ${delayMs}ms`, {
             code: event.code,
             reason: event.reason || undefined,
             wasClean: event.wasClean,
             attempt: reconnectAttempts,
+            slowProbe: reconnectAttempts > MAX_RECONNECT_ATTEMPTS,
             workspaceId,
           });
-          reconnectTimeout = setTimeout(connect, delayMs);
+          scheduleReconnect(delayMs);
         }
       };
 

@@ -467,9 +467,7 @@ pub async fn logout(
 
     let _ = state
         .tx_session_revoked
-        .send(SessionRevocationEvent::SingleSession {
-            session_id: auth.session_id,
-        });
+        .send(SessionRevocationEvent::single(auth.session_id));
 
     Ok(Json(json!({ "message": "logged out successfully" })))
 }
@@ -559,8 +557,16 @@ pub async fn reset_password(
 
     let new_hash = hash_password(&dto.new_password)?;
 
+    // Update password and discard any unverified pending TOTP setup secret so a
+    // pre-reset session cannot finalize enrollment after account recovery.
     sqlx::query!(
-        "UPDATE users SET password_hash = $1, updated_at = NOW() WHERE id = $2",
+        r#"
+        UPDATE users
+        SET password_hash = $1,
+            totp_secret_encrypted = CASE WHEN totp_enabled THEN totp_secret_encrypted ELSE NULL END,
+            updated_at = NOW()
+        WHERE id = $2
+        "#,
         new_hash,
         record.user_id
     )
@@ -577,10 +583,13 @@ pub async fn reset_password(
     .map_err(ApiError::Database)?;
 
     // Invalidate all existing sessions and pending MFA challenges
-    sqlx::query!("DELETE FROM sessions WHERE user_id = $1", record.user_id)
-        .execute(&mut *tx)
-        .await
-        .map_err(ApiError::Database)?;
+    let revoked_session_ids = sqlx::query_scalar!(
+        "DELETE FROM sessions WHERE user_id = $1 RETURNING id",
+        record.user_id
+    )
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(ApiError::Database)?;
     sqlx::query!("DELETE FROM mfa_challenges WHERE user_id = $1", record.user_id)
         .execute(&mut *tx)
         .await
@@ -588,11 +597,11 @@ pub async fn reset_password(
 
     tx.commit().await.map_err(ApiError::Database)?;
 
-    let _ = state
-        .tx_session_revoked
-        .send(SessionRevocationEvent::AllUserSessions {
-            user_id: record.user_id,
-        });
+    if !revoked_session_ids.is_empty() {
+        let _ = state
+            .tx_session_revoked
+            .send(SessionRevocationEvent::from_ids(revoked_session_ids));
+    }
 
     Ok(Json(json!({ "message": "password reset successfully" })))
 }

@@ -34,8 +34,9 @@ pub async fn get_saved_response(
     .await
     .map_err(ApiError::Database)?;
 
-    if row.is_some() {
-        return Ok(Json(row));
+    if let Some(saved) = row {
+        let _ = get_workspace_role(&state, saved.workspace_id, auth.user.id).await?;
+        return Ok(Json(Some(saved)));
     }
 
     // Fallback: an unknown endpoint is still 404 and a non-member still 403, but an

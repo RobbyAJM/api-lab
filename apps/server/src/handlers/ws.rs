@@ -133,13 +133,40 @@ async fn handle_socket(
         return;
     }
 
-    // 1. Add user to presence and get current list
+    // 1. Register this socket under its own connection ID (so cleanup or rollback never
+    //    removes another live socket belonging to the same user) and build a deduplicated
+    //    presence snapshot.
+    let conn_id = Uuid::new_v4();
     let users_list = {
         let mut p = state.presence.write().await;
         let ws_users = p.entry(workspace_id).or_default();
-        ws_users.insert(user_id, presence_user.clone());
-        ws_users.values().cloned().collect::<Vec<_>>()
+        ws_users.insert(conn_id, presence_user.clone());
+        let mut dedup = std::collections::HashMap::<Uuid, PresenceUser>::new();
+        for u in ws_users.values() {
+            dedup.insert(u.user_id, u.clone());
+        }
+        dedup.into_values().collect::<Vec<_>>()
     };
+
+    // Recheck access after preparing the snapshot and before sending it to the client.
+    if let Err(err) =
+        verify_session_and_workspace_role(&state, workspace_id, user_id, auth_session_id).await
+    {
+        {
+            let mut p = state.presence.write().await;
+            if let Some(ws_users) = p.get_mut(&workspace_id) {
+                ws_users.remove(&conn_id);
+                if ws_users.is_empty() {
+                    p.remove(&workspace_id);
+                }
+            }
+        }
+        let _ = sender
+            .send(Message::Close(Some(ws_close_frame_for_error(&err))))
+            .await;
+        let _ = sender.close().await;
+        return;
+    }
 
     // 2. Send initial presence_state to this client
     let init_msg = serde_json::json!({
@@ -157,14 +184,14 @@ async fn handle_socket(
         let mut revalidate = tokio::time::interval(SESSION_REVALIDATE_INTERVAL);
         revalidate.tick().await;
 
-        // 4. Unified loop handling revocations, sync/presence broadcasts, incoming messages,
-        //    and periodic session revalidation.
+        // 4. Unified loop prioritizing revocations & policy updates ahead of outbound frames.
         loop {
             tokio::select! {
+                biased;
                 rev_res = rx_revoked.recv() => {
                     match rev_res {
                         Ok(ev) => {
-                            if ev.affects(user_id, auth_session_id) {
+                            if ev.affects(auth_session_id) {
                                 let _ = sender.send(Message::Close(Some(CloseFrame {
                                     code: 4401,
                                     reason: "access_revoked".into(),
@@ -205,6 +232,50 @@ async fn handle_socket(
                             }
                         }
                         Err(RecvError::Closed) => break,
+                    }
+                }
+                _ = revalidate.tick() => {
+                    if let Err(err) = verify_session_and_workspace_role(&state, workspace_id, user_id, auth_session_id).await {
+                        let _ = sender.send(Message::Close(Some(ws_close_frame_for_error(&err)))).await;
+                        break;
+                    }
+                }
+                incoming = receiver.next() => {
+                    match incoming {
+                        Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
+                        Some(Ok(Message::Text(text))) => {
+                            if let Err(err) = verify_session_and_workspace_role(&state, workspace_id, user_id, auth_session_id).await {
+                                let _ = sender.send(Message::Close(Some(ws_close_frame_for_error(&err)))).await;
+                                break;
+                            }
+                            if let Ok(val) = serde_json::from_str::<serde_json::Value>(&text) {
+                                if val.get("type").and_then(|t| t.as_str()) == Some("presence_location") {
+                                    let loc = val.get("location").and_then(|l| {
+                                        serde_json::from_value::<PresenceUserLocation>(l.clone()).ok()
+                                    });
+                                    let updated_user = {
+                                        let mut p = state.presence.write().await;
+                                        if let Some(ws_users) = p.get_mut(&workspace_id) {
+                                            if let Some(user) = ws_users.get_mut(&conn_id) {
+                                                user.current_location = loc;
+                                                Some(user.clone())
+                                            } else {
+                                                None
+                                            }
+                                        } else {
+                                            None
+                                        }
+                                    };
+                                    if let Some(user) = updated_user {
+                                        let _ = state.tx_presence.send(PresenceEvent::Update {
+                                            workspace_id,
+                                            user,
+                                        });
+                                    }
+                                }
+                            }
+                        }
+                        Some(Ok(_)) => {}
                     }
                 }
                 pres_res = rx_presence.recv() => {
@@ -263,67 +334,33 @@ async fn handle_socket(
                         Err(RecvError::Closed) => break,
                     }
                 }
-                incoming = receiver.next() => {
-                    match incoming {
-                        Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
-                        Some(Ok(Message::Text(text))) => {
-                            if let Err(err) = verify_session_and_workspace_role(&state, workspace_id, user_id, auth_session_id).await {
-                                let _ = sender.send(Message::Close(Some(ws_close_frame_for_error(&err)))).await;
-                                break;
-                            }
-                            if let Ok(val) = serde_json::from_str::<serde_json::Value>(&text) {
-                                if val.get("type").and_then(|t| t.as_str()) == Some("presence_location") {
-                                    let loc = val.get("location").and_then(|l| {
-                                        serde_json::from_value::<PresenceUserLocation>(l.clone()).ok()
-                                    });
-                                    let updated_user = {
-                                        let mut p = state.presence.write().await;
-                                        if let Some(ws_users) = p.get_mut(&workspace_id) {
-                                            if let Some(user) = ws_users.get_mut(&user_id) {
-                                                user.current_location = loc;
-                                                Some(user.clone())
-                                            } else {
-                                                None
-                                            }
-                                        } else {
-                                            None
-                                        }
-                                    };
-                                    if let Some(user) = updated_user {
-                                        let _ = state.tx_presence.send(PresenceEvent::Update {
-                                            workspace_id,
-                                            user,
-                                        });
-                                    }
-                                }
-                            }
-                        }
-                        Some(Ok(_)) => {}
-                    }
-                }
-                _ = revalidate.tick() => {
-                    if let Err(err) = verify_session_and_workspace_role(&state, workspace_id, user_id, auth_session_id).await {
-                        let _ = sender.send(Message::Close(Some(ws_close_frame_for_error(&err)))).await;
-                        break;
-                    }
-                }
             }
         }
     }
 
     let _ = sender.close().await;
 
-    // Clean up presence on disconnect
-    {
+    // Clean up only this socket's presence entry; broadcast Leave only if the user
+    // has no other live socket in this workspace.
+    let still_present = {
         let mut p = state.presence.write().await;
         if let Some(ws_users) = p.get_mut(&workspace_id) {
-            ws_users.remove(&user_id);
+            ws_users.remove(&conn_id);
+            let remaining = ws_users.values().any(|u| u.user_id == user_id);
+            if ws_users.is_empty() {
+                p.remove(&workspace_id);
+            }
+            remaining
+        } else {
+            false
         }
+    };
+    if !still_present {
+        let _ = state.tx_presence.send(PresenceEvent::Leave {
+            workspace_id,
+            user_id,
+        });
     }
-    let _ = state.tx_presence.send(PresenceEvent::Leave {
-        workspace_id,
-        user_id,
-    });
 }
 
 #[cfg(test)]
@@ -353,27 +390,21 @@ mod tests {
     }
 
     #[test]
-    fn session_revocation_event_matches_only_targeted_sessions() {
-        let user_a = Uuid::new_v4();
-        let user_b = Uuid::new_v4();
+    fn session_revocation_event_matches_only_deleted_session_ids() {
         let keep = Uuid::new_v4();
-        let other = Uuid::new_v4();
+        let revoked_a = Uuid::new_v4();
+        let revoked_b = Uuid::new_v4();
+        let post_commit_new = Uuid::new_v4();
 
-        let except = SessionRevocationEvent::UserSessionsExcept {
-            user_id: user_a,
-            keep_session_id: keep,
-        };
-        assert!(!except.affects(user_a, keep));
-        assert!(except.affects(user_a, other));
-        assert!(!except.affects(user_b, other));
+        let batch = SessionRevocationEvent::from_ids(vec![revoked_a, revoked_b]);
+        assert!(!batch.affects(keep));
+        assert!(batch.affects(revoked_a));
+        assert!(batch.affects(revoked_b));
+        assert!(!batch.affects(post_commit_new));
 
-        let all = SessionRevocationEvent::AllUserSessions { user_id: user_a };
-        assert!(all.affects(user_a, keep));
-        assert!(all.affects(user_a, other));
-        assert!(!all.affects(user_b, other));
-
-        let single = SessionRevocationEvent::SingleSession { session_id: other };
-        assert!(!single.affects(user_a, keep));
-        assert!(single.affects(user_a, other));
+        let single = SessionRevocationEvent::single(revoked_a);
+        assert!(!single.affects(keep));
+        assert!(single.affects(revoked_a));
+        assert!(!single.affects(post_commit_new));
     }
 }

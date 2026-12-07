@@ -156,6 +156,20 @@ pub async fn verify_setup(
     .await
     .map_err(ApiError::Database)?;
 
+    // Revalidate the initiating session after locking the user row so a concurrent
+    // password reset or logout cannot be raced to activate a pending factor.
+    let session_active = sqlx::query_scalar!(
+        "SELECT id FROM sessions WHERE id = $1 AND user_id = $2 AND expires_at > NOW()",
+        auth.session_id,
+        auth.user.id
+    )
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(ApiError::Database)?;
+    if session_active.is_none() {
+        return Err(ApiError::Unauthorized("invalid or expired session".into()));
+    }
+
     if row.totp_enabled {
         return Err(ApiError::Conflict(
             "two-factor authentication is already enabled".into(),
@@ -211,23 +225,22 @@ pub async fn verify_setup(
     }
 
     // Revoke all other sessions when activating 2FA; keep the current session active.
-    sqlx::query!(
-        "DELETE FROM sessions WHERE user_id = $1 AND id != $2",
+    let revoked_session_ids = sqlx::query_scalar!(
+        "DELETE FROM sessions WHERE user_id = $1 AND id != $2 RETURNING id",
         auth.user.id,
         auth.session_id
     )
-    .execute(&mut *tx)
+    .fetch_all(&mut *tx)
     .await
     .map_err(ApiError::Database)?;
 
     tx.commit().await.map_err(ApiError::Database)?;
 
-    let _ = state
-        .tx_session_revoked
-        .send(SessionRevocationEvent::UserSessionsExcept {
-            user_id: auth.user.id,
-            keep_session_id: auth.session_id,
-        });
+    if !revoked_session_ids.is_empty() {
+        let _ = state
+            .tx_session_revoked
+            .send(SessionRevocationEvent::from_ids(revoked_session_ids));
+    }
 
     Ok(Json(TwoFactorRecoveryCodesResponse { recovery_codes }))
 }
@@ -246,13 +259,10 @@ pub async fn verify_login(
 
     let mut tx = state.pool.begin().await.map_err(ApiError::Database)?;
 
-    let challenge = sqlx::query!(
-        r#"
-        SELECT id, user_id, attempts, expires_at
-        FROM mfa_challenges
-        WHERE token_hash = $1
-        FOR UPDATE
-        "#,
+    // Look up the challenge owner without locking first, then lock `users` before
+    // `mfa_challenges` so lock order matches `reset_password` and `disable` (avoiding deadlocks).
+    let challenge_user_id = sqlx::query_scalar!(
+        "SELECT user_id FROM mfa_challenges WHERE token_hash = $1",
         token_hash
     )
     .fetch_optional(&mut *tx)
@@ -267,11 +277,26 @@ pub async fn verify_login(
         WHERE id = $1
         FOR UPDATE
         "#,
-        challenge.user_id
+        challenge_user_id
     )
     .fetch_one(&mut *tx)
     .await
     .map_err(ApiError::Database)?;
+
+    let challenge = sqlx::query!(
+        r#"
+        SELECT id, user_id, attempts, expires_at
+        FROM mfa_challenges
+        WHERE token_hash = $1 AND user_id = $2
+        FOR UPDATE
+        "#,
+        token_hash,
+        user.id
+    )
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(ApiError::Database)?
+    .ok_or_else(|| ApiError::Unauthorized("invalid or expired 2FA challenge".into()))?;
 
     if challenge.expires_at <= Utc::now() {
         sqlx::query!("DELETE FROM mfa_challenges WHERE id = $1", challenge.id)
@@ -461,6 +486,18 @@ pub async fn disable(
     .await
     .map_err(ApiError::Database)?;
 
+    let session_active = sqlx::query_scalar!(
+        "SELECT id FROM sessions WHERE id = $1 AND user_id = $2 AND expires_at > NOW()",
+        auth.session_id,
+        auth.user.id
+    )
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(ApiError::Database)?;
+    if session_active.is_none() {
+        return Err(ApiError::Unauthorized("invalid or expired session".into()));
+    }
+
     let requiring_workspaces = sqlx::query_scalar!(
         r#"
         SELECT w.name
@@ -588,6 +625,18 @@ pub async fn regenerate_recovery_codes(
     .fetch_one(&mut *tx)
     .await
     .map_err(ApiError::Database)?;
+
+    let session_active = sqlx::query_scalar!(
+        "SELECT id FROM sessions WHERE id = $1 AND user_id = $2 AND expires_at > NOW()",
+        auth.session_id,
+        auth.user.id
+    )
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(ApiError::Database)?;
+    if session_active.is_none() {
+        return Err(ApiError::Unauthorized("invalid or expired session".into()));
+    }
 
     let secret_enc = match (row.totp_enabled, row.totp_secret_encrypted) {
         (true, Some(enc)) => enc,

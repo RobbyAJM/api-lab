@@ -8,28 +8,27 @@ use sqlx::PgPool;
 use tokio::sync::{broadcast, RwLock};
 use uuid::Uuid;
 
-/// Broadcast when authenticated sessions are revoked so established WebSockets
-/// can terminate immediately without waiting for the next workspace event.
+/// Broadcast when one or more authenticated sessions are deleted so established
+/// WebSockets bound to those exact session IDs terminate immediately without
+/// affecting sessions created after the commit.
 #[derive(Clone, Debug)]
-pub enum SessionRevocationEvent {
-    /// All sessions for `user_id` except `keep_session_id` were revoked (e.g., 2FA enrollment).
-    UserSessionsExcept { user_id: Uuid, keep_session_id: Uuid },
-    /// All sessions for `user_id` were revoked (e.g., password reset).
-    AllUserSessions { user_id: Uuid },
-    /// A single session was revoked (e.g., logout).
-    SingleSession { session_id: Uuid },
+pub struct SessionRevocationEvent {
+    pub session_ids: Vec<Uuid>,
 }
 
 impl SessionRevocationEvent {
-    pub fn affects(&self, user_id: Uuid, session_id: Uuid) -> bool {
-        match *self {
-            Self::UserSessionsExcept {
-                user_id: uid,
-                keep_session_id,
-            } => uid == user_id && session_id != keep_session_id,
-            Self::AllUserSessions { user_id: uid } => uid == user_id,
-            Self::SingleSession { session_id: sid } => sid == session_id,
+    pub fn single(session_id: Uuid) -> Self {
+        Self {
+            session_ids: vec![session_id],
         }
+    }
+
+    pub fn from_ids(session_ids: Vec<Uuid>) -> Self {
+        Self { session_ids }
+    }
+
+    pub fn affects(&self, session_id: Uuid) -> bool {
+        self.session_ids.contains(&session_id)
     }
 }
 
