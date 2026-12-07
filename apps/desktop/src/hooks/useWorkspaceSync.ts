@@ -4,6 +4,7 @@ import { useAppStore } from '../store/useAppStore';
 import { getWsBaseUrl } from '../api/client';
 import { computeCurrentLocation } from '../utils/presence';
 import { mergeNotificationEvent } from '../utils/notifications';
+import { needsTwoFactorForWorkspace } from '../utils/twoFactor';
 import type { WsSyncEvent, PresenceUser, NotificationItem } from '@api-lab/api-types';
 import { logger } from '../utils/logger.ts';
 
@@ -11,7 +12,15 @@ export function useWorkspaceSync() {
   const queryClient = useQueryClient();
   const token = useAppStore((s) => s.token);
   const workspaceId = useAppStore((s) => s.activeWorkspaceId);
+  const workspaces = useAppStore((s) => s.workspaces);
   const currentUser = useAppStore((s) => s.user);
+  const serverTwoFactor = useAppStore((s) => s.serverTwoFactor);
+  const activeWorkspace = workspaces.find((w) => w.id === workspaceId);
+  const blockedByTwoFactor = needsTwoFactorForWorkspace(
+    currentUser,
+    activeWorkspace,
+    serverTwoFactor
+  );
   const setOnlineUsers = useAppStore((s) => s.setOnlineUsers);
   const addOnlineUser = useAppStore((s) => s.addOnlineUser);
   const removeOnlineUser = useAppStore((s) => s.removeOnlineUser);
@@ -104,7 +113,7 @@ export function useWorkspaceSync() {
   ]);
 
   useEffect(() => {
-    if (!token || !workspaceId) {
+    if (!token || !workspaceId || blockedByTwoFactor) {
       if (wsRef.current) {
         wsRef.current.close();
         wsRef.current = null;
@@ -239,5 +248,5 @@ export function useWorkspaceSync() {
         wsRef.current = null;
       }
     };
-  }, [token, workspaceId, queryClient, currentUser?.id, setOnlineUsers, addOnlineUser, removeOnlineUser]);
+  }, [token, workspaceId, blockedByTwoFactor, queryClient, currentUser?.id, setOnlineUsers, addOnlineUser, removeOnlineUser]);
 }

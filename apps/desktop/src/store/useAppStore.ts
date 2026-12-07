@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import type {
   UserSummary,
   WorkspaceSummary,
+  ServerTwoFactorConfig,
   Endpoint,
   Workflow,
   WorkflowDefinition,
@@ -75,6 +76,8 @@ import {
   type SystemTabId,
 } from '../utils/systemTabs';
 
+import { DEFAULT_SERVER_TWO_FACTOR_CONFIG } from '../utils/twoFactor';
+
 export interface StreamMessageItem {
   id: string;
   timestamp: string;
@@ -87,6 +90,7 @@ export type WorkbenchTabKind = 'endpoint' | 'workflow' | 'system';
 export type { SystemTabId } from '../utils/systemTabs';
 export type AppSettingsTab =
   | 'profile'
+  | 'security'
   | 'appearance'
   | 'general'
   | 'shortcuts'
@@ -96,6 +100,7 @@ export type AppSettingsTab =
 interface AppState {
   token: string | null;
   user: UserSummary | null;
+  serverTwoFactor: ServerTwoFactorConfig;
   workspaces: WorkspaceSummary[];
   activeWorkspaceId: string | null;
   activeWorkspaceRole: 'admin' | 'developer' | null;
@@ -254,6 +259,8 @@ interface AppState {
   revealedFolderId: string | null;
 
   setAuth: (token: string, user: UserSummary, workspace?: WorkspaceSummary) => void;
+  setServerTwoFactor: (config: ServerTwoFactorConfig) => void;
+  setUserTotpEnabled: (enabled: boolean) => void;
   logout: () => void;
   setWorkspaces: (workspaces: WorkspaceSummary[]) => void;
   setActiveWorkspaceId: (id: string | null) => void;
@@ -374,6 +381,7 @@ function confirmFixDisconnects(endpointIds: string[], action: string): boolean {
 export const useAppStore = create<AppState>((set, get) => ({
   token: getAuthToken(),
   user: null,
+  serverTwoFactor: DEFAULT_SERVER_TWO_FACTOR_CONFIG,
   activeThemeId: initialTheme,
   onlineUsers: [],
   setOnlineUsers: (users) => set({ onlineUsers: users }),
@@ -387,7 +395,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     })),
   appSettingsTab:
     typeof window !== 'undefined' &&
-    ['profile', 'appearance', 'general', 'shortcuts', 'update', 'diagnostics'].includes(
+    ['profile', 'security', 'appearance', 'general', 'shortcuts', 'update', 'diagnostics'].includes(
       localStorage.getItem('api_lab_settings_section') || ''
     )
       ? (localStorage.getItem('api_lab_settings_section') as AppSettingsTab)
@@ -667,6 +675,13 @@ export const useAppStore = create<AppState>((set, get) => ({
       };
     });
   },
+
+  setServerTwoFactor: (config) => set({ serverTwoFactor: config }),
+
+  setUserTotpEnabled: (enabled) =>
+    set((state) => ({
+      user: state.user ? { ...state.user, totp_enabled: enabled } : state.user,
+    })),
 
   logout: () => {
     void disconnectAllFixSessions();

@@ -1,8 +1,9 @@
 use std::net::SocketAddr;
 use std::sync::Arc;
 use api_lab_server::config::{
-    is_truthy_flag, redact_database_url, resolve_encryption_key, ALLOW_INSECURE_DEV_KEY_VAR,
-    ENCRYPTION_KEY_VAR,
+    is_truthy_flag, redact_database_url, resolve_encryption_key, resolve_two_factor_config,
+    ALLOW_INSECURE_DEV_KEY_VAR, ENCRYPTION_KEY_VAR, TWO_FACTOR_ENABLED_VAR,
+    TWO_FACTOR_REQUIRED_VAR,
 };
 use api_lab_server::router::create_router;
 use api_lab_server::state::AppState;
@@ -46,6 +47,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
     }
 
+    let two_factor_config = match resolve_two_factor_config(
+        std::env::var(TWO_FACTOR_ENABLED_VAR).ok().as_deref(),
+        std::env::var(TWO_FACTOR_REQUIRED_VAR).ok().as_deref(),
+    ) {
+        Ok(cfg) => cfg,
+        Err(e) => {
+            eprintln!("Refusing to start: {e}");
+            std::process::exit(1);
+        }
+    };
+
     let port: u16 = std::env::var("PORT")
         .ok()
         .and_then(|p| p.parse().ok())
@@ -70,11 +82,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let state = Arc::new(AppState {
         pool,
         encryption_key: encryption_key.key_hex,
+        two_factor_config,
         tx_ws,
         tx_presence,
         presence,
         collab: Arc::new(api_lab_server::collab::CollabHub::new()),
     });
+
+    tracing::info!(
+        "Two-factor authentication: enabled={}, required={}",
+        two_factor_config.enabled,
+        two_factor_config.required
+    );
 
     let app = create_router(state);
     let addr = SocketAddr::from(([0, 0, 0, 0], port));

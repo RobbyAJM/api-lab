@@ -49,6 +49,8 @@ pub struct UserSummary {
     pub role: String,
     pub theme: String,
     pub avatar: String,
+    #[serde(default)]
+    pub totp_enabled: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -88,6 +90,8 @@ pub struct WorkspaceSummary {
     pub id: Uuid,
     pub name: String,
     pub role: Role,
+    #[serde(default)]
+    pub require_2fa: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -97,9 +101,85 @@ pub struct AuthResponse {
     pub workspace: Option<WorkspaceSummary>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServerTwoFactorConfig {
+    pub enabled: bool,
+    pub required: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MfaChallengeResponse {
+    pub mfa_required: bool,
+    pub challenge_token: String,
+    pub expires_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum LoginResponse {
+    Authenticated(AuthResponse),
+    MfaChallenge(MfaChallengeResponse),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VerifyLogin2faDto {
+    pub challenge_token: String,
+    pub code: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TwoFactorSetupDto {
+    pub current_password: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TwoFactorSetupResponse {
+    pub secret: String,
+    pub otpauth_uri: String,
+    pub qr_svg: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TwoFactorVerifySetupDto {
+    pub code: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TwoFactorDisableDto {
+    pub current_password: String,
+    pub code: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TwoFactorRegenerateCodesDto {
+    pub current_password: String,
+    pub code: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TwoFactorRecoveryCodesResponse {
+    pub recovery_codes: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TwoFactorStatusResponse {
+    pub server_enabled: bool,
+    pub server_required: bool,
+    pub enabled: bool,
+    pub enabled_at: Option<DateTime<Utc>>,
+    pub recovery_codes_remaining: i64,
+    pub required_by_workspaces: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CreateWorkspaceDto {
     pub name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdateWorkspaceDto {
+    pub name: Option<String>,
+    pub require_2fa: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -122,6 +202,8 @@ pub struct WorkspaceOverview {
     pub id: Uuid,
     pub name: String,
     pub role: Role,
+    #[serde(default)]
+    pub require_2fa: bool,
     pub created_at: DateTime<Utc>,
     /// When the requesting user joined this workspace.
     pub joined_at: DateTime<Utc>,
@@ -150,6 +232,8 @@ pub struct MemberResponse {
     /// DiceBear avatar spec (e.g. `bottts:seed`).
     #[serde(default)]
     pub avatar: String,
+    #[serde(default)]
+    pub totp_enabled: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

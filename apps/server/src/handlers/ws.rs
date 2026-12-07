@@ -25,7 +25,7 @@ pub async fn ws_handler(
     let presence_user = authenticate_ws_token(&state.pool, &query.token).await?;
 
     // Verify workspace membership
-    let _ = get_workspace_role(&state.pool, workspace_id, presence_user.user_id).await?;
+    let _ = get_workspace_role(&state, workspace_id, presence_user.user_id).await?;
 
     Ok(ws.on_upgrade(move |socket| handle_socket(socket, workspace_id, presence_user, state)))
 }

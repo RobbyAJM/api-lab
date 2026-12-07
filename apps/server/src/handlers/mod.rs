@@ -3,6 +3,7 @@ pub mod collections;
 pub mod environments;
 pub mod notifications;
 pub mod saved_responses;
+pub mod two_factor;
 pub mod workflow_collab;
 pub mod workflows;
 pub mod workspaces;

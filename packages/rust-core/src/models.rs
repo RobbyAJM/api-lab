@@ -129,6 +129,8 @@ pub struct User {
     pub role: String,
     pub theme: String,
     pub avatar: String,
+    #[serde(default)]
+    pub totp_enabled: bool,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -137,6 +139,8 @@ pub struct User {
 pub struct Workspace {
     pub id: Uuid,
     pub name: String,
+    #[serde(default)]
+    pub require_2fa: bool,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }

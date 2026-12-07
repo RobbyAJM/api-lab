@@ -7,8 +7,8 @@ use tower_http::cors::{Any, CorsLayer};
 use tower_http::trace::TraceLayer;
 
 use crate::handlers::{
-    auth, collections, environments, notifications, saved_responses, workflow_collab, workflows,
-    workspaces, ws,
+    auth, collections, environments, notifications, saved_responses, two_factor, workflow_collab,
+    workflows, workspaces, ws,
 };
 use crate::state::SharedState;
 
@@ -25,12 +25,23 @@ pub fn create_router(state: SharedState) -> Router {
         .route("/auth/register", post(auth::register))
         .route("/invitations/accept", post(auth::accept_invitation))
         .route("/auth/login", post(auth::login))
+        .route("/auth/login/2fa", post(two_factor::verify_login))
         .route("/auth/logout", post(auth::logout))
         .route("/auth/forgot-password", post(auth::forgot_password))
         .route("/auth/reset-password", post(auth::reset_password))
         .route("/auth/me", get(auth::get_me))
         .route("/auth/theme", patch(auth::update_theme))
         .route("/auth/profile", put(auth::update_profile).patch(auth::update_profile))
+        // Two-Factor Authentication
+        .route("/auth/2fa/config", get(two_factor::get_config))
+        .route("/auth/2fa/status", get(two_factor::get_status))
+        .route("/auth/2fa/setup", post(two_factor::setup))
+        .route("/auth/2fa/verify-setup", post(two_factor::verify_setup))
+        .route("/auth/2fa/disable", post(two_factor::disable))
+        .route(
+            "/auth/2fa/recovery-codes/regenerate",
+            post(two_factor::regenerate_recovery_codes),
+        )
         // Notifications
         .route("/notifications", get(notifications::list_notifications))
         .route("/notifications/{id}/read", patch(notifications::mark_notification_read))

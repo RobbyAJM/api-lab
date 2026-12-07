@@ -289,7 +289,7 @@ pub async fn list_workspace_endpoints(
     Path(workspace_id): Path<Uuid>,
     State(state): State<SharedState>,
 ) -> Result<Json<Vec<WorkspaceEndpointSummary>>, ApiError> {
-    let _ = get_workspace_role(&state.pool, workspace_id, auth.user.id).await?;
+    let _ = get_workspace_role(&state, workspace_id, auth.user.id).await?;
 
     let rows: Vec<WorkspaceEndpointRow> = sqlx::query_as(
         r#"
@@ -410,7 +410,7 @@ pub async fn list_workflows(
     Path(workspace_id): Path<Uuid>,
     State(state): State<SharedState>,
 ) -> Result<Json<Vec<WorkflowSummary>>, ApiError> {
-    let _ = get_workspace_role(&state.pool, workspace_id, auth.user.id).await?;
+    let _ = get_workspace_role(&state, workspace_id, auth.user.id).await?;
 
     let rows: Vec<WorkflowSummaryRow> = sqlx::query_as(
         r#"
@@ -488,7 +488,7 @@ pub async fn create_workflow(
     State(state): State<SharedState>,
     Json(dto): Json<CreateWorkflowDto>,
 ) -> Result<Json<WorkflowDetailResponse>, ApiError> {
-    let _ = get_workspace_role(&state.pool, workspace_id, auth.user.id).await?;
+    let _ = get_workspace_role(&state, workspace_id, auth.user.id).await?;
 
     let name = dto.name.trim();
     if name.is_empty() {
@@ -537,7 +537,7 @@ pub async fn get_workflow(
     State(state): State<SharedState>,
 ) -> Result<Json<WorkflowDetailResponse>, ApiError> {
     let ws_id = get_workspace_id_for_workflow(&state.pool, id).await?;
-    let _ = get_workspace_role(&state.pool, ws_id, auth.user.id).await?;
+    let _ = get_workspace_role(&state, ws_id, auth.user.id).await?;
 
     let row: WorkflowRow = sqlx::query_as(
         r#"
@@ -577,7 +577,7 @@ pub async fn update_workflow(
     Json(dto): Json<UpdateWorkflowDto>,
 ) -> Result<Json<WorkflowDetailResponse>, ApiError> {
     let ws_id = get_workspace_id_for_workflow(&state.pool, id).await?;
-    let _ = get_workspace_role(&state.pool, ws_id, auth.user.id).await?;
+    let _ = get_workspace_role(&state, ws_id, auth.user.id).await?;
 
     let current: WorkflowRow = sqlx::query_as(
         r#"
@@ -736,7 +736,7 @@ pub async fn delete_workflow(
     State(state): State<SharedState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let ws_id = get_workspace_id_for_workflow(&state.pool, id).await?;
-    let _ = get_workspace_role(&state.pool, ws_id, auth.user.id).await?;
+    let _ = get_workspace_role(&state, ws_id, auth.user.id).await?;
 
     sqlx::query("DELETE FROM workflows WHERE id = $1")
         .bind(id)
@@ -770,7 +770,7 @@ pub async fn duplicate_workflow(
     State(state): State<SharedState>,
 ) -> Result<Json<WorkflowDetailResponse>, ApiError> {
     let ws_id = get_workspace_id_for_workflow(&state.pool, id).await?;
-    let _ = get_workspace_role(&state.pool, ws_id, auth.user.id).await?;
+    let _ = get_workspace_role(&state, ws_id, auth.user.id).await?;
 
     let mut tx = state.pool.begin().await.map_err(ApiError::Database)?;
 
@@ -877,7 +877,7 @@ pub async fn list_workflow_files(
     State(state): State<SharedState>,
 ) -> Result<Json<Vec<WorkflowFileMeta>>, ApiError> {
     let ws_id = get_workspace_id_for_workflow(&state.pool, workflow_id).await?;
-    let _ = get_workspace_role(&state.pool, ws_id, auth.user.id).await?;
+    let _ = get_workspace_role(&state, ws_id, auth.user.id).await?;
 
     let rows: Vec<WorkflowFileMetaRow> = sqlx::query_as(
         r#"
@@ -902,7 +902,7 @@ pub async fn upload_workflow_file(
     mut multipart: Multipart,
 ) -> Result<Json<WorkflowFileMeta>, ApiError> {
     let ws_id = get_workspace_id_for_workflow(&state.pool, workflow_id).await?;
-    let _ = get_workspace_role(&state.pool, ws_id, auth.user.id).await?;
+    let _ = get_workspace_role(&state, ws_id, auth.user.id).await?;
 
     let (existing_count,): (i64,) = sqlx::query_as(
         "SELECT COUNT(*)::BIGINT FROM workflow_files WHERE workflow_id = $1",
@@ -1028,7 +1028,7 @@ pub async fn download_workflow_file(
     State(state): State<SharedState>,
 ) -> Result<Response, ApiError> {
     let ws_id = get_workspace_id_for_workflow(&state.pool, workflow_id).await?;
-    let _ = get_workspace_role(&state.pool, ws_id, auth.user.id).await?;
+    let _ = get_workspace_role(&state, ws_id, auth.user.id).await?;
 
     let row: WorkflowFileContentRow = sqlx::query_as(
         r#"
@@ -1080,7 +1080,7 @@ pub async fn delete_workflow_file(
     State(state): State<SharedState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let ws_id = get_workspace_id_for_workflow(&state.pool, workflow_id).await?;
-    let _ = get_workspace_role(&state.pool, ws_id, auth.user.id).await?;
+    let _ = get_workspace_role(&state, ws_id, auth.user.id).await?;
 
     let result = sqlx::query("DELETE FROM workflow_files WHERE id = $1 AND workflow_id = $2")
         .bind(file_id)
@@ -1111,7 +1111,7 @@ pub async fn list_workflow_runs(
     State(state): State<SharedState>,
 ) -> Result<Json<Vec<WorkflowRun>>, ApiError> {
     let ws_id = get_workspace_id_for_workflow(&state.pool, workflow_id).await?;
-    let _ = get_workspace_role(&state.pool, ws_id, auth.user.id).await?;
+    let _ = get_workspace_role(&state, ws_id, auth.user.id).await?;
 
     let rows: Vec<WorkflowRunRow> = sqlx::query_as(
         r#"
@@ -1147,7 +1147,7 @@ pub async fn create_workflow_run(
     Json(dto): Json<CreateWorkflowRunDto>,
 ) -> Result<Json<WorkflowRun>, ApiError> {
     let ws_id = get_workspace_id_for_workflow(&state.pool, workflow_id).await?;
-    let _ = get_workspace_role(&state.pool, ws_id, auth.user.id).await?;
+    let _ = get_workspace_role(&state, ws_id, auth.user.id).await?;
 
     if dto.mode != "test" && dto.mode != "live" {
         return Err(ApiError::BadRequest("mode must be 'test' or 'live'".into()));
@@ -1292,7 +1292,7 @@ pub async fn delete_workflow_run(
     State(state): State<SharedState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let ws_id = get_workspace_id_for_workflow(&state.pool, workflow_id).await?;
-    let _ = get_workspace_role(&state.pool, ws_id, auth.user.id).await?;
+    let _ = get_workspace_role(&state, ws_id, auth.user.id).await?;
 
     let result = sqlx::query(
         r#"
@@ -1330,7 +1330,7 @@ pub async fn clear_workflow_runs(
     State(state): State<SharedState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let ws_id = get_workspace_id_for_workflow(&state.pool, workflow_id).await?;
-    let _ = get_workspace_role(&state.pool, ws_id, auth.user.id).await?;
+    let _ = get_workspace_role(&state, ws_id, auth.user.id).await?;
 
     let result = sqlx::query(
         r#"

@@ -41,7 +41,7 @@ pub async fn get_saved_response(
     // Fallback: an unknown endpoint is still 404 and a non-member still 403, but an
     // endpoint without a saved response is a normal state: 200 with `null`.
     let ws_id = get_workspace_id_for_endpoint(&state.pool, endpoint_id).await?;
-    let _ = get_workspace_role(&state.pool, ws_id, auth.user.id).await?;
+    let _ = get_workspace_role(&state, ws_id, auth.user.id).await?;
 
     Ok(Json(None))
 }
@@ -53,7 +53,7 @@ pub async fn put_saved_response(
     Json(dto): Json<SaveResponseDto>,
 ) -> Result<Json<SavedResponse>, ApiError> {
     let ws_id = get_workspace_id_for_endpoint(&state.pool, endpoint_id).await?;
-    let _ = get_workspace_role(&state.pool, ws_id, auth.user.id).await?;
+    let _ = get_workspace_role(&state, ws_id, auth.user.id).await?;
 
     let response_id = Uuid::new_v4();
 
@@ -105,7 +105,7 @@ pub async fn delete_saved_response(
     State(state): State<SharedState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let ws_id = get_workspace_id_for_endpoint(&state.pool, endpoint_id).await?;
-    let _ = get_workspace_role(&state.pool, ws_id, auth.user.id).await?;
+    let _ = get_workspace_role(&state, ws_id, auth.user.id).await?;
 
     sqlx::query!("DELETE FROM saved_responses WHERE endpoint_id = $1", endpoint_id)
         .execute(&state.pool)

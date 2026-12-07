@@ -39,7 +39,7 @@ pub async fn workflow_collab_ws(
 ) -> Result<impl IntoResponse, ApiError> {
     let user = authenticate_ws_token(&state.pool, &query.token).await?;
     let workspace_id = get_workspace_id_for_workflow(&state.pool, workflow_id).await?;
-    let _ = get_workspace_role(&state.pool, workspace_id, user.user_id).await?;
+    let _ = get_workspace_role(&state, workspace_id, user.user_id).await?;
 
     Ok(ws
         .max_message_size(MAX_CLIENT_MESSAGE_BYTES)

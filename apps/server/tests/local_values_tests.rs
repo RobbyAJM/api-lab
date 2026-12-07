@@ -32,6 +32,10 @@ async fn setup() -> (axum::Router, sqlx::PgPool) {
     let state = Arc::new(AppState {
         pool: pool.clone(),
         encryption_key: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".into(),
+        two_factor_config: rust_core::dto::ServerTwoFactorConfig {
+            enabled: false,
+            required: false,
+        },
         tx_ws,
         tx_presence,
         presence: Arc::new(tokio::sync::RwLock::new(std::collections::HashMap::new())),

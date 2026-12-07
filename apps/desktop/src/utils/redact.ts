@@ -5,7 +5,7 @@
 
 export const REDACTED = '[redacted]';
 
-const SENSITIVE_EXACT = new Set(['key', 'sig', 'pwd', 'pass', 'jwt']);
+const SENSITIVE_EXACT = new Set(['key', 'sig', 'pwd', 'pass', 'jwt', 'otp', 'mfa']);
 const SENSITIVE_PARTS = [
   'token',
   'secret',
@@ -22,6 +22,12 @@ const SENSITIVE_PARTS = [
   'access-key',
   'private',
   'credential',
+  'totp',
+  'otpauth',
+  'recovery_code',
+  'recovery-code',
+  'backup_code',
+  'backup-code',
 ];
 
 /** True when a header, query parameter or field name carries a secret. */

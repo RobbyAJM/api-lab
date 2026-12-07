@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import {
   X,
   User as UserIcon,
+  Shield,
   Palette,
   Server,
   Keyboard,
@@ -15,6 +16,7 @@ import { useAppStore } from '../../store/useAppStore';
 import { useUpdateStore } from '../../store/useUpdateStore';
 import { apiRequest } from '../../api/client';
 import { AvatarPlayground } from './avatar/AvatarPlayground';
+import { SecuritySettingsTab } from './SecuritySettingsTab';
 import { UpdateSettingsTab } from './UpdateSettingsTab';
 import { DiagnosticsSettingsTab } from './DiagnosticsSettingsTab';
 import { THEMES } from '../../utils/theme';
@@ -38,6 +40,13 @@ const SECTIONS: Array<{
     title: 'Profile & Avatar',
     description: 'Your display name and generated avatar, visible to workspace members.',
     icon: UserIcon,
+  },
+  {
+    id: 'security',
+    label: 'Security',
+    title: 'Security & 2FA',
+    description: 'Two-factor authentication and recovery codes for your account.',
+    icon: Shield,
   },
   {
     id: 'appearance',
@@ -195,7 +204,10 @@ export const SettingsView: React.FC = () => {
   const contentWidth =
     appSettingsTab === 'general'
       ? 'max-w-xl'
-      : appSettingsTab === 'shortcuts' || appSettingsTab === 'update' || appSettingsTab === 'diagnostics'
+      : appSettingsTab === 'security' ||
+        appSettingsTab === 'shortcuts' ||
+        appSettingsTab === 'update' ||
+        appSettingsTab === 'diagnostics'
       ? 'max-w-3xl'
       : 'max-w-6xl';
 
@@ -260,6 +272,8 @@ export const SettingsView: React.FC = () => {
         ) : (
         <div className="flex-1 overflow-y-auto min-h-0 select-text">
           <div className={`${contentWidth} px-6 py-5`}>
+            {appSettingsTab === 'security' && <SecuritySettingsTab />}
+
             {/* Appearance & Themes Tab with verified swatch palette */}
             {appSettingsTab === 'appearance' && (
               <div className="space-y-4">

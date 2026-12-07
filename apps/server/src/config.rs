@@ -5,6 +5,7 @@
 
 use std::str::FromStr;
 
+use rust_core::dto::ServerTwoFactorConfig;
 use sqlx::postgres::PgConnectOptions;
 use thiserror::Error;
 
@@ -14,6 +15,12 @@ pub const ENCRYPTION_KEY_VAR: &str = "ENV_ENCRYPTION_KEY";
 /// Opt-in for local development: lets the server start with the public
 /// example key. Never set this on a server that stores real data.
 pub const ALLOW_INSECURE_DEV_KEY_VAR: &str = "API_LAB_ALLOW_INSECURE_DEV_KEY";
+
+/// Master switch for two-factor authentication on this server (default: false).
+pub const TWO_FACTOR_ENABLED_VAR: &str = "API_LAB_2FA_ENABLED";
+
+/// Enforces 2FA for every user on this server regardless of workspace policy (default: false).
+pub const TWO_FACTOR_REQUIRED_VAR: &str = "API_LAB_2FA_REQUIRED";
 
 /// The example key that shipped in `.env.example` and older builds. It is
 /// public, so anything encrypted with it is effectively plaintext.
@@ -93,6 +100,26 @@ pub fn resolve_encryption_key(
 pub fn is_truthy_flag(raw: Option<&str>) -> bool {
     raw.map(|v| v.trim().to_ascii_lowercase())
         .is_some_and(|v| matches!(v.as_str(), "1" | "true" | "yes" | "on"))
+}
+
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum TwoFactorConfigError {
+    #[error("API_LAB_2FA_REQUIRED is enabled, but API_LAB_2FA_ENABLED is not enabled. Set API_LAB_2FA_ENABLED=true to enforce 2FA server-wide.")]
+    RequiredWithoutEnabled,
+}
+
+/// Resolves server-wide two-factor authentication flags.
+/// Both flags default to `false` when unset.
+pub fn resolve_two_factor_config(
+    enabled_raw: Option<&str>,
+    required_raw: Option<&str>,
+) -> Result<ServerTwoFactorConfig, TwoFactorConfigError> {
+    let enabled = is_truthy_flag(enabled_raw);
+    let required = is_truthy_flag(required_raw);
+    if required && !enabled {
+        return Err(TwoFactorConfigError::RequiredWithoutEnabled);
+    }
+    Ok(ServerTwoFactorConfig { enabled, required })
 }
 
 /// Describes a PostgreSQL connection string for logs without credentials:
@@ -271,6 +298,36 @@ mod tests {
         assert_eq!(
             redact_database_url("POSTGRES://db.example.com"),
             "postgres://db.example.com:5432/<default>"
+        );
+    }
+
+    #[test]
+    fn two_factor_config_defaults_to_disabled() {
+        let cfg = resolve_two_factor_config(None, None).unwrap();
+        assert!(!cfg.enabled);
+        assert!(!cfg.required);
+    }
+
+    #[test]
+    fn two_factor_config_enabled_and_required() {
+        let opt_in = resolve_two_factor_config(Some("true"), None).unwrap();
+        assert!(opt_in.enabled);
+        assert!(!opt_in.required);
+
+        let enforced = resolve_two_factor_config(Some("1"), Some("true")).unwrap();
+        assert!(enforced.enabled);
+        assert!(enforced.required);
+    }
+
+    #[test]
+    fn two_factor_config_rejects_required_without_enabled() {
+        assert_eq!(
+            resolve_two_factor_config(None, Some("true")),
+            Err(TwoFactorConfigError::RequiredWithoutEnabled)
+        );
+        assert_eq!(
+            resolve_two_factor_config(Some("false"), Some("1")),
+            Err(TwoFactorConfigError::RequiredWithoutEnabled)
         );
     }
 }

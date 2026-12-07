@@ -6,7 +6,7 @@ use rust_core::models::{Role, User};
 use uuid::Uuid;
 
 use crate::error::ApiError;
-use crate::state::SharedState;
+use crate::state::{AppState, SharedState};
 
 pub struct AuthUser {
     pub user: User,
@@ -35,7 +35,7 @@ impl FromRequestParts<SharedState> for AuthUser {
 
         let row = sqlx::query!(
             r#"
-            SELECT u.id, u.email, u.name, u.password_hash, u.role, u.theme, u.avatar, u.created_at, u.updated_at
+            SELECT u.id, u.email, u.name, u.password_hash, u.role, u.theme, u.avatar, u.totp_enabled, u.created_at, u.updated_at
             FROM sessions s
             JOIN users u ON s.user_id = u.id
             WHERE s.token_hash = $1 AND s.expires_at > NOW()
@@ -55,6 +55,7 @@ impl FromRequestParts<SharedState> for AuthUser {
             role: row.role,
             theme: row.theme,
             avatar: row.avatar,
+            totp_enabled: row.totp_enabled,
             created_at: row.created_at,
             updated_at: row.updated_at,
         };
@@ -67,34 +68,50 @@ impl FromRequestParts<SharedState> for AuthUser {
 }
 
 pub async fn get_workspace_role(
-    pool: &sqlx::PgPool,
+    state: &AppState,
     workspace_id: Uuid,
     user_id: Uuid,
 ) -> Result<Role, ApiError> {
     let row = sqlx::query!(
         r#"
-        SELECT role FROM workspace_members
-        WHERE workspace_id = $1 AND user_id = $2
+        SELECT wm.role, w.require_2fa, u.totp_enabled
+        FROM workspace_members wm
+        JOIN workspaces w ON w.id = wm.workspace_id
+        JOIN users u ON u.id = wm.user_id
+        WHERE wm.workspace_id = $1 AND wm.user_id = $2
         "#,
         workspace_id,
         user_id
     )
-    .fetch_optional(pool)
+    .fetch_optional(&state.pool)
     .await
     .map_err(ApiError::Database)?
     .ok_or_else(|| ApiError::Forbidden("access to workspace denied".into()))?;
+
+    if state.two_factor_config.enabled && !row.totp_enabled {
+        if state.two_factor_config.required {
+            return Err(ApiError::TwoFactorRequired(
+                "two-factor authentication is required by this server".into(),
+            ));
+        }
+        if row.require_2fa {
+            return Err(ApiError::TwoFactorRequired(
+                "two-factor authentication is required for this workspace".into(),
+            ));
+        }
+    }
 
     Role::from_str_opt(&row.role)
         .ok_or_else(|| ApiError::Internal("corrupted role in database".into()))
 }
 
 pub async fn require_workspace_role(
-    pool: &sqlx::PgPool,
+    state: &AppState,
     workspace_id: Uuid,
     user_id: Uuid,
     minimum_role: Role,
 ) -> Result<Role, ApiError> {
-    let role = get_workspace_role(pool, workspace_id, user_id).await?;
+    let role = get_workspace_role(state, workspace_id, user_id).await?;
     match (minimum_role, role) {
         (Role::Admin, Role::Developer) => {
             Err(ApiError::Forbidden("admin privileges required".into()))

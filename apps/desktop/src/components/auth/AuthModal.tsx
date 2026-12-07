@@ -4,21 +4,32 @@ import { useAppStore } from '../../store/useAppStore';
 import {
   apiRequest,
   getServerUrl,
+  isApiError,
   setServerUrl,
   resetServerUrl,
   testServerConnection,
   type ServerConnectionTestResult,
 } from '../../api/client';
-import type { AuthResponse } from '@api-lab/api-types';
+import type { AuthResponse, LoginResponse } from '@api-lab/api-types';
+import {
+  isMfaChallengeResponse,
+  isValidRecoveryInput,
+  isValidTotpInput,
+  normalizeRecoveryInput,
+  normalizeTotpInput,
+} from '../../utils/twoFactor';
 
 export const AuthModal: React.FC = () => {
   const { authModalOpen, authModalTab, setAuth } = useAppStore();
-  const [tab, setTab] = useState<'login' | 'register_invite' | 'register_bootstrap' | 'forgot' | 'reset'>(
-    authModalTab === 'register' ? 'register_invite' : authModalTab
-  );
+  const [tab, setTab] = useState<
+    'login' | 'mfa_challenge' | 'register_invite' | 'register_bootstrap' | 'forgot' | 'reset'
+  >(authModalTab === 'register' ? 'register_invite' : authModalTab);
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [mfaChallengeToken, setMfaChallengeToken] = useState<string | null>(null);
+  const [mfaCode, setMfaCode] = useState('');
+  const [useRecoveryCode, setUseRecoveryCode] = useState(false);
   const [name, setName] = useState('');
   const [workspaceName, setWorkspaceName] = useState('');
   const [invitationToken, setInvitationToken] = useState('');
@@ -70,15 +81,62 @@ export const AuthModal: React.FC = () => {
   async function handleLogin(e: React.FormEvent) {
     e.preventDefault();
     setError(null);
+    setMessage(null);
     setLoading(true);
     try {
-      const res = await apiRequest<AuthResponse>('/auth/login', {
+      const res = await apiRequest<LoginResponse>('/auth/login', {
         method: 'POST',
         body: JSON.stringify({ email, password }),
       });
+      if (isMfaChallengeResponse(res)) {
+        setMfaChallengeToken(res.challenge_token);
+        setMfaCode('');
+        setUseRecoveryCode(false);
+        setTab('mfa_challenge');
+      } else {
+        setAuth(res.token, res.user, res.workspace);
+      }
+    } catch (err: any) {
+      setError(err.message);
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function handleVerifyMfa(e: React.FormEvent) {
+    e.preventDefault();
+    if (!mfaChallengeToken) {
+      setTab('login');
+      return;
+    }
+    setError(null);
+    setLoading(true);
+    try {
+      const code = useRecoveryCode
+        ? normalizeRecoveryInput(mfaCode)
+        : normalizeTotpInput(mfaCode);
+      const res = await apiRequest<AuthResponse>('/auth/login/2fa', {
+        method: 'POST',
+        body: JSON.stringify({
+          challenge_token: mfaChallengeToken,
+          code,
+        }),
+      });
+      setMfaChallengeToken(null);
+      setMfaCode('');
+      setUseRecoveryCode(false);
       setAuth(res.token, res.user, res.workspace);
     } catch (err: any) {
       setError(err.message);
+      if (
+        isApiError(err) &&
+        (err.status === 429 ||
+          (err.serverMessage && err.serverMessage.toLowerCase().includes('expired')))
+      ) {
+        setMfaChallengeToken(null);
+        setMfaCode('');
+        setTab('login');
+      }
     } finally {
       setLoading(false);
     }
@@ -371,6 +429,77 @@ export const AuthModal: React.FC = () => {
                   Create Workspace
                 </button>
               </div>
+            </div>
+          </form>
+        )}
+
+        {tab === 'mfa_challenge' && (
+          <form onSubmit={handleVerifyMfa} className="space-y-4">
+            <div className="space-y-1">
+              <h3 className="text-sm font-medium text-zinc-200">Two-Factor Authentication</h3>
+              <p className="text-xs text-zinc-400">
+                {useRecoveryCode
+                  ? 'Enter one of your single-use recovery codes (e.g. XXXX-XXXX-XXXX).'
+                  : 'Enter the 6-digit code from your authenticator app.'}
+              </p>
+            </div>
+            <div>
+              <label className="block text-xs text-zinc-400 mb-1">
+                {useRecoveryCode ? 'Recovery Code' : 'Authentication Code'}
+              </label>
+              <input
+                type="text"
+                inputMode={useRecoveryCode ? 'text' : 'numeric'}
+                autoComplete="one-time-code"
+                autoFocus
+                required
+                value={mfaCode}
+                onChange={(e) =>
+                  setMfaCode(
+                    useRecoveryCode ? e.target.value : normalizeTotpInput(e.target.value)
+                  )
+                }
+                className={`w-full px-3 py-2 bg-zinc-950 border border-zinc-800 rounded text-sm font-mono focus:outline-none focus:border-zinc-700 ${
+                  useRecoveryCode ? 'tracking-wider' : 'tracking-[0.3em] text-center'
+                }`}
+                placeholder={useRecoveryCode ? 'XXXX-XXXX-XXXX' : '000000'}
+              />
+            </div>
+            <button
+              type="submit"
+              disabled={
+                loading ||
+                (useRecoveryCode ? !isValidRecoveryInput(mfaCode) : !isValidTotpInput(mfaCode))
+              }
+              className="w-full py-2 bg-primary hover:bg-primary-hover font-medium rounded text-sm text-white transition disabled:opacity-50"
+            >
+              {loading ? 'Verifying...' : 'Verify & Sign In'}
+            </button>
+            <div className="flex items-center justify-between pt-1 text-xs">
+              <button
+                type="button"
+                onClick={() => {
+                  setUseRecoveryCode((v) => !v);
+                  setMfaCode('');
+                  setError(null);
+                }}
+                className="text-primary hover:underline"
+              >
+                {useRecoveryCode ? 'Use authenticator code' : 'Use a recovery code'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMfaChallengeToken(null);
+                  setMfaCode('');
+                  setUseRecoveryCode(false);
+                  setError(null);
+                  setTab('login');
+                }}
+                className="text-zinc-400 hover:text-zinc-200"
+              >
+                Back to Sign In
+              </button>
             </div>
           </form>
         )}

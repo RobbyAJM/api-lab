@@ -12,6 +12,7 @@ export interface UserSummary {
   role: string;
   theme?: string;
   avatar?: string;
+  totp_enabled?: boolean;
 }
 
 export interface UpdateProfileDto {
@@ -23,6 +24,7 @@ export interface WorkspaceSummary {
   id: string;
   name: string;
   role: Role;
+  require_2fa?: boolean;
 }
 
 export interface WorkspaceMemberPreview {
@@ -36,6 +38,7 @@ export interface WorkspaceOverview {
   id: string;
   name: string;
   role: Role;
+  require_2fa?: boolean;
   created_at: string;
   /** When the requesting user joined. */
   joined_at: string;
@@ -58,6 +61,43 @@ export interface AuthResponse {
   token: string;
   user: UserSummary;
   workspace?: WorkspaceSummary;
+}
+
+export interface ServerTwoFactorConfig {
+  enabled: boolean;
+  required: boolean;
+}
+
+export interface MfaChallengeResponse {
+  mfa_required: true;
+  challenge_token: string;
+  expires_at: string;
+}
+
+export type LoginResponse = AuthResponse | MfaChallengeResponse;
+
+export interface TwoFactorStatusResponse {
+  server_enabled: boolean;
+  server_required: boolean;
+  enabled: boolean;
+  enabled_at: string | null;
+  recovery_codes_remaining: number;
+  required_by_workspaces: string[];
+}
+
+export interface TwoFactorSetupResponse {
+  secret: string;
+  otpauth_uri: string;
+  qr_svg: string;
+}
+
+export interface TwoFactorRecoveryCodesResponse {
+  recovery_codes: string[];
+}
+
+export interface UpdateWorkspaceDto {
+  name?: string;
+  require_2fa?: boolean;
 }
 
 export type NotificationCategory = 'direct' | 'watching' | 'all';
@@ -111,6 +151,7 @@ export interface MemberResponse {
   created_at: string;
   /** DiceBear avatar spec; may be missing from older servers. */
   avatar?: string;
+  totp_enabled?: boolean;
 }
 
 export interface InvitationResponse {

@@ -11,7 +11,7 @@ use regex::Regex;
 pub const REDACTED: &str = "[redacted]";
 
 /// Exact (lowercased) names that are always sensitive.
-const SENSITIVE_EXACT: &[&str] = &["key", "sig", "pwd", "pass", "jwt"];
+const SENSITIVE_EXACT: &[&str] = &["key", "sig", "pwd", "pass", "jwt", "otp", "mfa"];
 
 /// Substrings that make a (lowercased) name sensitive.
 const SENSITIVE_PARTS: &[&str] = &[
@@ -30,6 +30,12 @@ const SENSITIVE_PARTS: &[&str] = &[
     "access-key",
     "private",
     "credential",
+    "totp",
+    "otpauth",
+    "recovery_code",
+    "recovery-code",
+    "backup_code",
+    "backup-code",
 ];
 
 /// Returns true when a header, query parameter or field name carries a secret.
