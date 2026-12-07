@@ -58,7 +58,7 @@ pub fn create_router(state: SharedState) -> Router {
         )
         .route(
             "/workspaces/{workspace_id}/invitations/{id}",
-            delete(workspaces::revoke_invitation),
+            patch(workspaces::update_invitation).delete(workspaces::revoke_invitation),
         )
         // Collections & Folders
         .route(

@@ -2222,7 +2222,14 @@ async fn test_invitation_codes_are_viewable_custom_and_expired_stay_listed() {
         .unwrap();
     assert_eq!(res.status(), StatusCode::OK);
 
-    // Used code leaves the list; revoking the expired one removes it too
+    // Codes are reusable: the used code stays listed and active, with its use count
+    let listed = list_invites(&app, &owner.token, ws_id).await;
+    let used = listed.iter().find(|i| i.id == custom_inv.id).expect("used code still listed");
+    assert_eq!(used.state, rust_core::models::InvitationState::Active);
+    assert_eq!(used.use_count, 1);
+    assert!(used.last_used_at.is_some());
+
+    // Revoking the expired one keeps it in the history as revoked
     let res = app
         .clone()
         .oneshot(
@@ -2237,5 +2244,206 @@ async fn test_invitation_codes_are_viewable_custom_and_expired_stay_listed() {
         .unwrap();
     assert_eq!(res.status(), StatusCode::OK);
     let listed = list_invites(&app, &owner.token, ws_id).await;
-    assert!(listed.iter().all(|i| i.id != generated.id && i.id != custom_inv.id));
+    let revoked = listed.iter().find(|i| i.id == generated.id).expect("revoked code still listed");
+    assert_eq!(revoked.state, rust_core::models::InvitationState::Revoked);
+    assert!(revoked.revoked_at.is_some());
+    assert_eq!(revoked.token.as_deref(), Some(generated_code.as_str()));
+    assert!(listed.iter().any(|i| i.id == custom_inv.id));
+}
+
+async fn send_json(
+    app: &axum::Router,
+    method: &str,
+    uri: &str,
+    token: Option<&str>,
+    body: Value,
+) -> (StatusCode, Value) {
+    let mut req = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header(header::CONTENT_TYPE, "application/json");
+    if let Some(t) = token {
+        req = req.header(header::AUTHORIZATION, format!("Bearer {t}"));
+    }
+    let res = app
+        .clone()
+        .oneshot(req.body(Body::from(body.to_string())).unwrap())
+        .await
+        .unwrap();
+    let status = res.status();
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+}
+
+async fn join_with_code(app: &axum::Router, token: &str, code: &str) -> (StatusCode, Value) {
+    send_json(app, "POST", "/api/v1/workspaces/join", Some(token), json!({ "token": code })).await
+}
+
+fn unique_code(prefix: &str) -> String {
+    format!("{prefix}-{}", &Uuid::new_v4().simple().to_string()[..12])
+}
+
+#[tokio::test]
+async fn test_invitation_code_is_reusable_and_safe() {
+    let app = setup_app().await;
+    let owner = register_for_test(&app, "reuse_owner", "Reuse Owner").await;
+    let ws_id = owner.workspace.unwrap().id;
+    let code = unique_code("reuse");
+
+    let res = post_invite(&app, &owner.token, ws_id, json!({ "role": "developer", "code": code })).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let inv: InvitationResponse = parse_body(res.into_body()).await;
+
+    // Two different existing users join with the same code.
+    let a = register_for_test(&app, "reuse_a", "Reuse A").await;
+    let b = register_for_test(&app, "reuse_b", "Reuse B").await;
+    assert_eq!(join_with_code(&app, &a.token, &code).await.0, StatusCode::OK);
+    assert_eq!(join_with_code(&app, &b.token, &code).await.0, StatusCode::OK);
+
+    // A third person registers with the same code.
+    let (status, body) = send_json(
+        &app,
+        "POST",
+        "/api/v1/invitations/accept",
+        None,
+        json!({
+            "email": format!("reuse_c_{}@example.com", Uuid::new_v4()),
+            "name": "Reuse C",
+            "password": "Password123!",
+            "invitation_token": code,
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let listed = list_invites(&app, &owner.token, ws_id).await;
+    let row = listed.iter().find(|i| i.id == inv.id).unwrap();
+    assert_eq!(row.use_count, 3);
+    assert_eq!(row.state, rust_core::models::InvitationState::Active);
+
+    // The owner (an admin) using a developer code is refused and keeps the admin role.
+    let (status, _) = join_with_code(&app, &owner.token, &code).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, ws_list) = send_json(&app, "GET", "/api/v1/workspaces", Some(&owner.token), Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+    let own = ws_list
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|w| w["id"] == json!(ws_id))
+        .expect("owner still in workspace");
+    assert_eq!(own["role"], "admin");
+
+    // Registering with an email that already has an account is refused
+    // (no session for an existing account without its password).
+    let (status, ws_owner_me) = send_json(&app, "GET", "/api/v1/auth/me", Some(&a.token), Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+    let a_email = ws_owner_me["email"].as_str().or(ws_owner_me["user"]["email"].as_str()).unwrap().to_string();
+    let (status, body) = send_json(
+        &app,
+        "POST",
+        "/api/v1/invitations/accept",
+        None,
+        json!({
+            "email": a_email,
+            "name": "Impostor",
+            "password": "WrongPassword!",
+            "invitation_token": code,
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(body.get("token").is_none());
+
+    // Revoked codes stop working.
+    let (status, _) = send_json(
+        &app,
+        "DELETE",
+        &format!("/api/v1/workspaces/{ws_id}/invitations/{}", inv.id),
+        Some(&owner.token),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let d = register_for_test(&app, "reuse_d", "Reuse D").await;
+    assert_eq!(join_with_code(&app, &d.token, &code).await.0, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn test_invitation_code_can_be_edited() {
+    let (app, pool) = setup_app_with_pool().await;
+    let owner = register_for_test(&app, "edit_owner", "Edit Owner").await;
+    let ws_id = owner.workspace.unwrap().id;
+    let old_code = unique_code("old");
+    let new_code = unique_code("new");
+    let taken_code = unique_code("taken");
+
+    let res = post_invite(&app, &owner.token, ws_id, json!({ "role": "developer", "code": old_code })).await;
+    let inv: InvitationResponse = parse_body(res.into_body()).await;
+    let res = post_invite(&app, &owner.token, ws_id, json!({ "role": "developer", "code": taken_code })).await;
+    let taken: InvitationResponse = parse_body(res.into_body()).await;
+    let uri = format!("/api/v1/workspaces/{ws_id}/invitations/{}", inv.id);
+
+    // Change the code text: old code stops working, new one works.
+    let (status, body) = send_json(&app, "PATCH", &uri, Some(&owner.token), json!({ "code": new_code })).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let edited: InvitationResponse = serde_json::from_value(body).unwrap();
+    assert_eq!(edited.token.as_deref(), Some(new_code.as_str()));
+    assert_eq!(edited.role, Role::Developer);
+    assert!(edited.updated_at.is_some());
+    let j1 = register_for_test(&app, "edit_j1", "Edit J1").await;
+    assert_eq!(join_with_code(&app, &j1.token, &old_code).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(join_with_code(&app, &j1.token, &new_code).await.0, StatusCode::OK);
+
+    // A code already used by another invitation is rejected.
+    let (status, _) = send_json(&app, "PATCH", &uri, Some(&owner.token), json!({ "code": taken_code })).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    // Invalid input / nothing to change / past date are rejected.
+    for bad in [json!({ "code": "bad code" }), json!({}), json!({ "expires_at": "2020-01-01T00:00:00Z" })] {
+        let (status, _) = send_json(&app, "PATCH", &uri, Some(&owner.token), bad).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+
+    // Expire it, then extend the expiry: it becomes active again.
+    sqlx::query!("UPDATE invitations SET expires_at = NOW() - INTERVAL '1 hour' WHERE id = $1", inv.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let j2 = register_for_test(&app, "edit_j2", "Edit J2").await;
+    assert_eq!(join_with_code(&app, &j2.token, &new_code).await.0, StatusCode::BAD_REQUEST);
+    let (status, body) =
+        send_json(&app, "PATCH", &uri, Some(&owner.token), json!({ "expires_at": "2099-01-01T00:00:00Z" })).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let edited: InvitationResponse = serde_json::from_value(body).unwrap();
+    assert_eq!(edited.state, rust_core::models::InvitationState::Active);
+    assert_eq!(join_with_code(&app, &j2.token, &new_code).await.0, StatusCode::OK);
+
+    // Never expires.
+    let (status, body) = send_json(&app, "PATCH", &uri, Some(&owner.token), json!({ "never_expires": true })).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body["expires_at"].is_null());
+    assert_eq!(body["use_count"], 2);
+
+    // Non-admins cannot edit.
+    let (status, _) = send_json(&app, "PATCH", &uri, Some(&j1.token), json!({ "never_expires": true })).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // Revoked codes are read-only.
+    let taken_uri = format!("/api/v1/workspaces/{ws_id}/invitations/{}", taken.id);
+    let (status, _) = send_json(&app, "DELETE", &taken_uri, Some(&owner.token), Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) =
+        send_json(&app, "PATCH", &taken_uri, Some(&owner.token), json!({ "code": unique_code("again") })).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    // Unknown invitation id.
+    let (status, _) = send_json(
+        &app,
+        "PATCH",
+        &format!("/api/v1/workspaces/{ws_id}/invitations/{}", Uuid::new_v4()),
+        Some(&owner.token),
+        json!({ "never_expires": true }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
 }

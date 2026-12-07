@@ -1,4 +1,9 @@
-import type { Role } from '@api-lab/api-types';
+import type {
+  InvitationResponse,
+  InvitationState,
+  Role,
+  UpdateInvitationPayload,
+} from '@api-lab/api-types';
 
 export interface CreateInvitationPayload {
   role: Role;
@@ -53,8 +58,8 @@ function buildExpiryPayload(params: {
     };
   }
 
-  if (expirationDate && /^\d{4}-\d{2}-\d{2}$/.test(expirationDate.trim())) {
-    const isoDate = `${expirationDate.trim()}T23:59:59.999Z`;
+  if (expirationDate && YMD_PATTERN.test(expirationDate.trim())) {
+    const isoDate = endOfDayIso(expirationDate.trim());
     return {
       role,
       expires_at: isoDate,
@@ -107,4 +112,84 @@ export function formatInvitationDateTime(iso: string | null | undefined): string
     hour: '2-digit',
     minute: '2-digit',
   });
+}
+
+const YMD_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+
+/** A date input value (YYYY-MM-DD) as the end-of-day UTC timestamp the server stores. */
+function endOfDayIso(ymd: string): string {
+  return `${ymd}T23:59:59.999Z`;
+}
+
+/** An invitation expiry as a date input value (UTC date, matching `endOfDayIso`). */
+export function expiresAtToDateInput(expiresAt: string | null | undefined): string {
+  if (!expiresAt) return '';
+  const t = Date.parse(expiresAt);
+  if (Number.isNaN(t)) return '';
+  return new Date(t).toISOString().slice(0, 10);
+}
+
+/**
+ * Current admin-facing state of a code. Expiry is re-checked against the local
+ * clock so a code that lapses while the modal is open shows as expired.
+ */
+export function getInvitationRowState(
+  inv: Pick<InvitationResponse, 'status' | 'state' | 'expires_at'>,
+  nowMs: number = Date.now()
+): InvitationState {
+  if (inv.state === 'revoked' || inv.status === 'revoked') return 'revoked';
+  if (inv.state === 'used' || inv.status === 'accepted') return 'used';
+  return getInvitationCodeState(inv.expires_at, nowMs) === 'expired' ? 'expired' : 'active';
+}
+
+/** Only active and expired codes can be edited; revoked and used ones are history. */
+export function isInvitationEditable(state: InvitationState): boolean {
+  return state === 'active' || state === 'expired';
+}
+
+export function countActiveInvitations(
+  invitations: Pick<InvitationResponse, 'status' | 'state' | 'expires_at'>[],
+  nowMs: number = Date.now()
+): number {
+  return invitations.filter((inv) => getInvitationRowState(inv, nowMs) === 'active').length;
+}
+
+/** "Unused", "1 use", "3 uses". */
+export function describeInvitationUsage(useCount: number | null | undefined): string {
+  const n = useCount ?? 0;
+  if (n <= 0) return 'Unused';
+  return n === 1 ? '1 use' : `${n} uses`;
+}
+
+/**
+ * The PATCH body for an inline edit, containing only what changed, or `null`
+ * when nothing did. Code validity is checked separately (validateInvitationToken).
+ */
+export function buildUpdateInvitationPayload(params: {
+  original: Pick<InvitationResponse, 'token' | 'expires_at'>;
+  code: string;
+  neverExpires: boolean;
+  expirationDate: string;
+}): UpdateInvitationPayload | null {
+  const { original, neverExpires } = params;
+  const payload: UpdateInvitationPayload = {};
+
+  const code = params.code.trim();
+  if (code && code !== (original.token ?? '')) {
+    payload.code = code;
+  }
+
+  if (neverExpires) {
+    if (original.expires_at) {
+      payload.never_expires = true;
+      payload.expires_at = null;
+    }
+  } else {
+    const date = params.expirationDate.trim();
+    if (YMD_PATTERN.test(date) && (!original.expires_at || expiresAtToDateInput(original.expires_at) !== date)) {
+      payload.expires_at = endOfDayIso(date);
+    }
+  }
+
+  return Object.keys(payload).length > 0 ? payload : null;
 }

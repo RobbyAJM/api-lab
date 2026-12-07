@@ -4,7 +4,9 @@ use serde::{Deserialize, Deserializer, Serialize};
 use uuid::Uuid;
 
 use crate::error::CoreError;
-use crate::models::{CollectionType, InvitationStatus, Protocol, Role, Workflow, WorkflowFileMeta};
+use crate::models::{
+    CollectionType, InvitationState, InvitationStatus, Protocol, Role, Workflow, WorkflowFileMeta,
+};
 
 fn deserialize_double_option<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
 where
@@ -231,6 +233,67 @@ pub struct InvitationResponse {
     /// Display name of the admin who created it (list endpoint only).
     #[serde(default)]
     pub inviter_name: Option<String>,
+    /// Admin-facing state derived from `status` and `expires_at`.
+    #[serde(default)]
+    pub state: InvitationState,
+    /// How many people have joined with this code.
+    #[serde(default)]
+    pub use_count: i64,
+    #[serde(default)]
+    pub last_used_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub revoked_at: Option<DateTime<Utc>>,
+    /// Last time the code text or expiry was edited.
+    #[serde(default)]
+    pub updated_at: Option<DateTime<Utc>>,
+}
+
+/// Edit an existing invitation code: its text and/or its expiry. Role is fixed.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct UpdateInvitationDto {
+    /// New code text; absent or blank leaves the code unchanged.
+    #[serde(default)]
+    pub code: Option<String>,
+    /// `Some(Some(t))` sets a new expiry, `Some(None)` (explicit null) clears it.
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub expires_at: Option<Option<DateTime<Utc>>>,
+    /// `true` clears the expiry (same as `expires_at: null`).
+    pub never_expires: Option<bool>,
+}
+
+/// A validated invitation edit; `None` fields are left unchanged.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InvitationEdit {
+    pub code: Option<String>,
+    /// `Some(None)` = never expires, `Some(Some(t))` = expires at `t`.
+    pub expires_at: Option<Option<DateTime<Utc>>>,
+}
+
+impl UpdateInvitationDto {
+    /// Validates the edit against `now`. Errors when nothing would change,
+    /// the code is malformed, or the new expiry is not in the future.
+    pub fn resolve(&self, now: DateTime<Utc>) -> Result<InvitationEdit, &'static str> {
+        let code = match self.code.as_deref().map(str::trim) {
+            None | Some("") => None,
+            Some(raw) => Some(normalize_invitation_code(raw)?),
+        };
+
+        let expires_at = if self.never_expires == Some(true) {
+            Some(None)
+        } else {
+            match self.expires_at {
+                None => None,
+                Some(None) => Some(None),
+                Some(Some(exp)) if exp <= now => return Err("expiration date must be in the future"),
+                Some(Some(exp)) => Some(Some(exp)),
+            }
+        };
+
+        if code.is_none() && expires_at.is_none() {
+            return Err("nothing to update: provide a new code or expiration");
+        }
+        Ok(InvitationEdit { code, expires_at })
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1526,5 +1589,72 @@ mod tests {
         let dto: CreateInvitationDto =
             serde_json::from_str(r#"{"role":"developer","code":"bad code"}"#).unwrap();
         assert!(dto.custom_code().is_err());
+    }
+
+    #[test]
+    fn update_invitation_resolve() {
+        let now = Utc::now();
+        let parse = |s: &str| serde_json::from_str::<UpdateInvitationDto>(s).unwrap();
+
+        // Nothing to change.
+        assert!(parse("{}").resolve(now).is_err());
+        assert!(parse(r#"{"code":"  "}"#).resolve(now).is_err());
+        assert!(parse(r#"{"never_expires":false}"#).resolve(now).is_err());
+
+        // Code only (trimmed + validated).
+        let edit = parse(r#"{"code":" team-2027 "}"#).resolve(now).unwrap();
+        assert_eq!(edit, InvitationEdit { code: Some("team-2027".into()), expires_at: None });
+        assert!(parse(r#"{"code":"bad code"}"#).resolve(now).is_err());
+        assert!(parse(r#"{"code":"short"}"#).resolve(now).is_err());
+
+        // Expiry only.
+        let edit = parse(r#"{"never_expires":true}"#).resolve(now).unwrap();
+        assert_eq!(edit.expires_at, Some(None));
+        let edit = parse(r#"{"expires_at":null}"#).resolve(now).unwrap();
+        assert_eq!(edit.expires_at, Some(None));
+        let edit = parse(r#"{"expires_at":"2099-01-01T00:00:00Z"}"#).resolve(now).unwrap();
+        assert!(matches!(edit.expires_at, Some(Some(_))));
+        assert!(parse(r#"{"expires_at":"2020-01-01T00:00:00Z"}"#).resolve(now).is_err());
+        // never_expires wins over a date.
+        let edit = parse(r#"{"never_expires":true,"expires_at":"2020-01-01T00:00:00Z"}"#)
+            .resolve(now)
+            .unwrap();
+        assert_eq!(edit.expires_at, Some(None));
+
+        // Both at once.
+        let edit = parse(r#"{"code":"team-2027","expires_at":"2099-01-01T00:00:00Z"}"#)
+            .resolve(now)
+            .unwrap();
+        assert!(edit.code.is_some() && edit.expires_at.is_some());
+    }
+
+    #[test]
+    fn invitation_state_derivation() {
+        let now = Utc::now();
+        let past = Some(now - Duration::days(1));
+        let future = Some(now + Duration::days(1));
+        use InvitationStatus as S;
+        assert_eq!(InvitationState::derive(S::Pending, None, now), InvitationState::Active);
+        assert_eq!(InvitationState::derive(S::Pending, future, now), InvitationState::Active);
+        assert_eq!(InvitationState::derive(S::Pending, past, now), InvitationState::Expired);
+        assert_eq!(InvitationState::derive(S::Pending, Some(now), now), InvitationState::Expired);
+        assert_eq!(InvitationState::derive(S::Revoked, future, now), InvitationState::Revoked);
+        assert_eq!(InvitationState::derive(S::Revoked, past, now), InvitationState::Revoked);
+        assert_eq!(InvitationState::derive(S::Accepted, None, now), InvitationState::Used);
+        assert!(InvitationState::Active.is_editable());
+        assert!(InvitationState::Expired.is_editable());
+        assert!(!InvitationState::Revoked.is_editable());
+        assert!(!InvitationState::Used.is_editable());
+        assert_eq!(InvitationStatus::from_str_opt("PENDING"), Some(S::Pending));
+        assert_eq!(InvitationStatus::from_str_opt("nope"), None);
+    }
+
+    #[test]
+    fn invitation_response_defaults_for_old_servers() {
+        let raw = r#"{"id":"00000000-0000-0000-0000-000000000001","workspace_id":"00000000-0000-0000-0000-000000000002","token":null,"role":"developer","inviter_id":"00000000-0000-0000-0000-000000000003","expires_at":null,"status":"pending","created_at":"2026-01-01T00:00:00Z"}"#;
+        let inv: InvitationResponse = serde_json::from_str(raw).unwrap();
+        assert_eq!(inv.state, InvitationState::Active);
+        assert_eq!(inv.use_count, 0);
+        assert!(inv.last_used_at.is_none());
     }
 }

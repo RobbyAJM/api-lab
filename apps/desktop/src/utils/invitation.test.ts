@@ -6,6 +6,12 @@ import {
   getMinExpirationDate,
   buildCreateInvitationPayload,
   formatInvitationExpiration,
+  expiresAtToDateInput,
+  getInvitationRowState,
+  isInvitationEditable,
+  countActiveInvitations,
+  describeInvitationUsage,
+  buildUpdateInvitationPayload,
 } from './invitation.ts';
 
 test('formatLocalDateToYmd: correctly formats Date to YYYY-MM-DD', () => {
@@ -85,4 +91,104 @@ test('getInvitationCodeState: never / active / expired', async () => {
   assert.equal(getInvitationCodeState('2026-12-06T00:00:00Z', now), 'active');
   assert.equal(getInvitationCodeState('2026-12-05T11:59:59Z', now), 'expired');
   assert.equal(getInvitationCodeState('garbage', now), 'expired');
+});
+
+const NOW = Date.parse('2026-12-07T12:00:00Z');
+
+test('expiresAtToDateInput: UTC date of the stored expiry, blank when missing/invalid', () => {
+  assert.equal(expiresAtToDateInput('2026-12-14T23:59:59.999Z'), '2026-12-14');
+  assert.equal(expiresAtToDateInput(null), '');
+  assert.equal(expiresAtToDateInput('garbage'), '');
+});
+
+test('getInvitationRowState: revoked/used win, otherwise expiry decides', () => {
+  assert.equal(getInvitationRowState({ status: 'revoked', expires_at: null }, NOW), 'revoked');
+  assert.equal(getInvitationRowState({ status: 'pending', state: 'revoked', expires_at: null }, NOW), 'revoked');
+  assert.equal(getInvitationRowState({ status: 'accepted', expires_at: null }, NOW), 'used');
+  assert.equal(getInvitationRowState({ status: 'pending', expires_at: null }, NOW), 'active');
+  assert.equal(getInvitationRowState({ status: 'pending', expires_at: '2026-12-08T00:00:00Z' }, NOW), 'active');
+  // Server said active, but it lapsed since: local clock wins.
+  assert.equal(
+    getInvitationRowState({ status: 'pending', state: 'active', expires_at: '2026-12-06T00:00:00Z' }, NOW),
+    'expired'
+  );
+});
+
+test('isInvitationEditable: only active and expired codes', () => {
+  assert.equal(isInvitationEditable('active'), true);
+  assert.equal(isInvitationEditable('expired'), true);
+  assert.equal(isInvitationEditable('revoked'), false);
+  assert.equal(isInvitationEditable('used'), false);
+});
+
+test('countActiveInvitations: counts only currently usable codes', () => {
+  const list = [
+    { status: 'pending' as const, expires_at: null },
+    { status: 'pending' as const, expires_at: '2026-12-01T00:00:00Z' },
+    { status: 'revoked' as const, expires_at: null },
+    { status: 'accepted' as const, expires_at: null },
+    { status: 'pending' as const, expires_at: '2027-01-01T00:00:00Z' },
+  ];
+  assert.equal(countActiveInvitations(list, NOW), 2);
+  assert.equal(countActiveInvitations([], NOW), 0);
+});
+
+test('describeInvitationUsage: pluralises use count', () => {
+  assert.equal(describeInvitationUsage(0), 'Unused');
+  assert.equal(describeInvitationUsage(undefined), 'Unused');
+  assert.equal(describeInvitationUsage(1), '1 use');
+  assert.equal(describeInvitationUsage(5), '5 uses');
+});
+
+test('buildUpdateInvitationPayload: null when nothing changed', () => {
+  const original = { token: 'team-2026-a', expires_at: '2026-12-14T23:59:59.999Z' };
+  assert.equal(
+    buildUpdateInvitationPayload({ original, code: ' team-2026-a ', neverExpires: false, expirationDate: '2026-12-14' }),
+    null
+  );
+  assert.equal(
+    buildUpdateInvitationPayload({
+      original: { token: 'team-2026-a', expires_at: null },
+      code: '',
+      neverExpires: true,
+      expirationDate: '',
+    }),
+    null
+  );
+});
+
+test('buildUpdateInvitationPayload: sends only the changed fields', () => {
+  const original = { token: 'team-2026-a', expires_at: '2026-12-14T23:59:59.999Z' };
+  assert.deepEqual(
+    buildUpdateInvitationPayload({ original, code: 'team-2026-b', neverExpires: false, expirationDate: '2026-12-14' }),
+    { code: 'team-2026-b' }
+  );
+  assert.deepEqual(
+    buildUpdateInvitationPayload({ original, code: 'team-2026-a', neverExpires: false, expirationDate: '2027-01-31' }),
+    { expires_at: '2027-01-31T23:59:59.999Z' }
+  );
+  assert.deepEqual(
+    buildUpdateInvitationPayload({ original, code: 'team-2026-a', neverExpires: true, expirationDate: '2026-12-14' }),
+    { never_expires: true, expires_at: null }
+  );
+  // Never-expiring code gets a date.
+  assert.deepEqual(
+    buildUpdateInvitationPayload({
+      original: { token: 'team-2026-a', expires_at: null },
+      code: 'team-2026-a',
+      neverExpires: false,
+      expirationDate: '2027-02-01',
+    }),
+    { expires_at: '2027-02-01T23:59:59.999Z' }
+  );
+  // Both, and a code from before codes were stored (token missing).
+  assert.deepEqual(
+    buildUpdateInvitationPayload({
+      original: { token: null as unknown as undefined, expires_at: null },
+      code: 'fresh-code-1',
+      neverExpires: false,
+      expirationDate: '2027-02-01',
+    }),
+    { code: 'fresh-code-1', expires_at: '2027-02-01T23:59:59.999Z' }
+  );
 });
