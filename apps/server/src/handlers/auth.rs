@@ -2,7 +2,7 @@ use axum::extract::State;
 use axum::Json;
 use chrono::{Duration, Utc};
 use rust_core::crypto::{
-    generate_token_hex, hash_password, hash_token_sha256, verify_password,
+    generate_default_avatar, generate_token_hex, hash_password, hash_token_sha256, verify_password,
 };
 use rust_core::dto::{
     AuthResponse, ForgotPasswordDto, LoginDto, NotificationItem, PresenceEvent, RegisterDto,
@@ -53,19 +53,21 @@ pub async fn register(
 
     let password_hash = hash_password(&dto.password)?;
     let user_id = Uuid::new_v4();
+    let avatar = generate_default_avatar();
 
     let mut tx = state.pool.begin().await.map_err(ApiError::Database)?;
 
     // Create user
     sqlx::query!(
         r#"
-        INSERT INTO users (id, email, name, password_hash, role)
-        VALUES ($1, $2, $3, $4, 'admin')
+        INSERT INTO users (id, email, name, password_hash, role, avatar)
+        VALUES ($1, $2, $3, $4, 'admin', $5)
         "#,
         user_id,
         email,
         dto.name.trim(),
-        password_hash
+        password_hash,
+        avatar
     )
     .execute(&mut *tx)
     .await
@@ -130,7 +132,7 @@ pub async fn register(
             name: dto.name.trim().to_string(),
             role: "admin".into(),
             theme: "api-lab".into(),
-            avatar: "bottts:api-lab".into(),
+            avatar,
         },
         workspace: Some(WorkspaceSummary {
             id: workspace_id,
@@ -198,16 +200,18 @@ pub async fn accept_invitation(
 
     let user_id = Uuid::new_v4();
     let password_hash = hash_password(&dto.password)?;
+    let avatar = generate_default_avatar();
     sqlx::query!(
         r#"
-        INSERT INTO users (id, email, name, password_hash, role)
-        VALUES ($1, $2, $3, $4, $5)
+        INSERT INTO users (id, email, name, password_hash, role, avatar)
+        VALUES ($1, $2, $3, $4, $5, $6)
         "#,
         user_id,
         email,
         dto.name.trim(),
         password_hash,
-        assigned_role.as_str()
+        assigned_role.as_str(),
+        avatar
     )
     .execute(&mut *tx)
     .await
@@ -297,7 +301,7 @@ pub async fn accept_invitation(
             name: dto.name.trim().to_string(),
             role: assigned_role.as_str().into(),
             theme: "api-lab".into(),
-            avatar: "bottts:api-lab".into(),
+            avatar,
         },
         workspace: Some(WorkspaceSummary {
             id: invite.workspace_id,

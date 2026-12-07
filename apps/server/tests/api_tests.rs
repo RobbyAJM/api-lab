@@ -972,8 +972,24 @@ async fn test_user_avatar_and_profile_update() {
     let res = app.clone().oneshot(reg_req).await.unwrap();
     assert_eq!(res.status(), StatusCode::OK);
     let auth: AuthResponse = parse_body(res.into_body()).await;
-    assert_eq!(auth.user.avatar, "bottts:api-lab");
+    // New accounts get a lorelei avatar with a random 8-character seed,
+    // stored as the JSON config and returned as-is.
+    let initial: Value = serde_json::from_str(&auth.user.avatar).unwrap();
+    assert_eq!(initial["style"], "lorelei");
+    let seed = initial["options"]["seed"].as_str().unwrap();
+    assert_eq!(seed.len(), 8);
+    assert!(seed.chars().all(|c| c.is_ascii_alphanumeric()));
     let token = auth.token;
+
+    let me_req = Request::builder()
+        .method("GET")
+        .uri("/api/v1/auth/me")
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .body(Body::empty())
+        .unwrap();
+    let res = app.clone().oneshot(me_req).await.unwrap();
+    let me: Value = parse_body(res.into_body()).await;
+    assert_eq!(me["user"]["avatar"].as_str().unwrap(), auth.user.avatar);
 
     // 2. Update profile name and avatar
     let update_req = Request::builder()
@@ -1038,6 +1054,44 @@ async fn test_user_avatar_and_profile_update() {
         .await
         .unwrap();
     assert_eq!(res.status(), StatusCode::PAYLOAD_TOO_LARGE);
+}
+
+fn assert_random_lorelei_avatar(avatar: &str) -> String {
+    let parsed: Value = serde_json::from_str(avatar).unwrap();
+    assert_eq!(parsed["v"], 1);
+    assert_eq!(parsed["style"], "lorelei");
+    let seed = parsed["options"]["seed"].as_str().unwrap().to_string();
+    assert_eq!(seed.len(), 8);
+    assert!(seed.chars().all(|c| c.is_ascii_alphanumeric()));
+    seed
+}
+
+#[tokio::test]
+async fn test_db_default_avatar_is_random_lorelei() {
+    let (_app, pool) = setup_app_with_pool().await;
+
+    // The SQL generator matches the server's format and draws a new seed per call.
+    let (a, b): (String, String) =
+        sqlx::query_as("SELECT generate_default_avatar(), generate_default_avatar()")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_ne!(assert_random_lorelei_avatar(&a), assert_random_lorelei_avatar(&b));
+
+    // An insert that omits `avatar` gets a random lorelei avatar, not the old shared one.
+    let id = Uuid::new_v4();
+    let avatar: String = sqlx::query_scalar(
+        "INSERT INTO users (id, email, name, password_hash, role) \
+         VALUES ($1, $2, 'Default Avatar', 'x', 'viewer') RETURNING avatar",
+    )
+    .bind(id)
+    .bind(format!("default_avatar_{id}@example.com"))
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_random_lorelei_avatar(&avatar);
+
+    sqlx::query("DELETE FROM users WHERE id = $1").bind(id).execute(&pool).await.unwrap();
 }
 
 #[tokio::test]
