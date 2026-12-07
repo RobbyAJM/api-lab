@@ -42,6 +42,7 @@ async fn setup_app_with_pool() -> (axum::Router, sqlx::PgPool) {
             enabled: false,
             required: false,
         },
+        totp_clock_override: None,
         tx_ws,
         tx_presence,
         presence,

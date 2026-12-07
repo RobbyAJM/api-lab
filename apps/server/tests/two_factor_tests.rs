@@ -2,18 +2,24 @@ use api_lab_server::router::create_router;
 use api_lab_server::state::AppState;
 use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
-use chrono::Utc;
+use futures::StreamExt;
 use http_body_util::BodyExt;
 use rust_core::dto::{AuthResponse, ServerTwoFactorConfig};
 use rust_core::totp::{compute_totp_for_step, decode_totp_secret_base32, TOTP_PERIOD_SECS};
 use serde_json::{json, Value};
 use sqlx::postgres::PgPoolOptions;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::sync::broadcast;
+use tokio_tungstenite::tungstenite::Message;
 use tower::ServiceExt;
 use uuid::Uuid;
 
-async fn setup(cfg: ServerTwoFactorConfig) -> (axum::Router, sqlx::PgPool) {
+/// Fixed mid-window timestamp (1_700_000_010 % 30 == 10) for deterministic TOTP testing.
+const INITIAL_TEST_UNIX_SECS: u64 = 1_700_000_010;
+
+async fn setup(cfg: ServerTwoFactorConfig) -> (axum::Router, sqlx::PgPool, Arc<AtomicU64>) {
     dotenvy::dotenv().ok();
     let db_url = std::env::var("DATABASE_URL")
         .unwrap_or_else(|_| "postgres://root:root@localhost:5432/api_lab?sslmode=disable".into());
@@ -27,18 +33,20 @@ async fn setup(cfg: ServerTwoFactorConfig) -> (axum::Router, sqlx::PgPool) {
         .await
         .expect("failed to run migrations");
 
+    let clock = Arc::new(AtomicU64::new(INITIAL_TEST_UNIX_SECS));
     let (tx_ws, _) = broadcast::channel(100);
     let (tx_presence, _) = broadcast::channel(100);
     let state = Arc::new(AppState {
         pool: pool.clone(),
         encryption_key: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".into(),
         two_factor_config: cfg,
+        totp_clock_override: Some(clock.clone()),
         tx_ws,
         tx_presence,
         presence: Arc::new(tokio::sync::RwLock::new(std::collections::HashMap::new())),
         collab: Arc::new(api_lab_server::collab::CollabHub::new()),
     });
-    (create_router(state), pool)
+    (create_router(state), pool, clock)
 }
 
 async fn call(
@@ -86,15 +94,19 @@ async fn register_user(app: &axum::Router, tag: &str) -> (AuthResponse, String) 
     (auth, email)
 }
 
-fn totp_at_offset(secret_b32: &str, step_offset: i64) -> String {
+fn totp_for_clock(secret_b32: &str, clock: &AtomicU64) -> String {
     let secret = decode_totp_secret_base32(secret_b32).unwrap();
-    let now_step = (Utc::now().timestamp() as u64 / TOTP_PERIOD_SECS) as i64;
-    compute_totp_for_step(&secret, (now_step + step_offset) as u64).unwrap()
+    let step = clock.load(Ordering::Relaxed) / TOTP_PERIOD_SECS;
+    compute_totp_for_step(&secret, step).unwrap()
+}
+
+fn advance_totp_step(clock: &AtomicU64) {
+    clock.fetch_add(TOTP_PERIOD_SECS, Ordering::Relaxed);
 }
 
 #[tokio::test]
 async fn test_totp_enroll_login_replay_recovery_lockout_and_disable() {
-    let (app, pool) = setup(ServerTwoFactorConfig {
+    let (app, pool, clock) = setup(ServerTwoFactorConfig {
         enabled: true,
         required: false,
     })
@@ -157,15 +169,14 @@ async fn test_totp_enroll_login_replay_recovery_lockout_and_disable() {
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
 
-    // 6. Valid verify code activates 2FA, returns 10 recovery codes, revokes other sessions
-    // Use step_offset = -1 so we still have step 0 and +1 available for subsequent TOTP checks!
-    let code_prev = totp_at_offset(&secret, -1);
+    // 6. Valid verify code at current deterministic step activates 2FA, returns 10 recovery codes, revokes other sessions
+    let enroll_code = totp_for_clock(&secret, &clock);
     let (status, verify_res) = call(
         &app,
         "POST",
         "/api/v1/auth/2fa/verify-setup",
         Some(&auth.token),
-        Some(json!({ "code": code_prev })),
+        Some(json!({ "code": enroll_code })),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "verify-setup failed: {verify_res}");
@@ -199,25 +210,26 @@ async fn test_totp_enroll_login_replay_recovery_lockout_and_disable() {
     assert!(login_res.get("token").is_none());
     let challenge = login_res["challenge_token"].as_str().unwrap().to_string();
 
-    // 8. Replaying code_prev (same step as verify-setup) is rejected
+    // 8. Replaying enroll_code at the exact same clock step (still in window) MUST be rejected by replay protection
     let (status, _) = call(
         &app,
         "POST",
         "/api/v1/auth/login/2fa",
         None,
-        Some(json!({ "challenge_token": challenge, "code": code_prev })),
+        Some(json!({ "challenge_token": challenge, "code": enroll_code })),
     )
     .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 
-    // 9. Fresh TOTP code (step 0) completes login
-    let code_now = totp_at_offset(&secret, 0);
+    // 9. Advance clock by one 30s step -> fresh TOTP code completes login
+    advance_totp_step(&clock);
+    let login_code = totp_for_clock(&secret, &clock);
     let (status, login_done) = call(
         &app,
         "POST",
         "/api/v1/auth/login/2fa",
         None,
-        Some(json!({ "challenge_token": challenge, "code": code_now })),
+        Some(json!({ "challenge_token": challenge, "code": login_code })),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "login/2fa failed: {login_done}");
@@ -250,7 +262,7 @@ async fn test_totp_enroll_login_replay_recovery_lockout_and_disable() {
     let (_, status_res) = call(&app, "GET", "/api/v1/auth/2fa/status", Some(&auth.token), None).await;
     assert_eq!(status_res["recovery_codes_remaining"], 9);
 
-    // Reusing the same recovery code must fail
+    // Reusing the same recovery code must fail and lock out after 5 attempts
     let (_, login_res3) = call(
         &app,
         "POST",
@@ -286,14 +298,15 @@ async fn test_totp_enroll_login_replay_recovery_lockout_and_disable() {
     .await;
     assert_eq!(st, StatusCode::UNAUTHORIZED);
 
-    // 11. Regenerate recovery codes with step +1
-    let code_next = totp_at_offset(&secret, 1);
+    // 11. Advance clock -> regenerate recovery codes with fresh step
+    advance_totp_step(&clock);
+    let regen_code = totp_for_clock(&secret, &clock);
     let (status, regen_res) = call(
         &app,
         "POST",
         "/api/v1/auth/2fa/recovery-codes/regenerate",
         Some(&auth.token),
-        Some(json!({ "current_password": "password123", "code": code_next })),
+        Some(json!({ "current_password": "password123", "code": regen_code })),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "regenerate failed: {regen_res}");
@@ -337,12 +350,20 @@ async fn test_totp_enroll_login_replay_recovery_lockout_and_disable() {
 }
 
 #[tokio::test]
-async fn test_workspace_require_2fa_policy_and_guardrails() {
-    let (app, pool) = setup(ServerTwoFactorConfig {
+async fn test_workspace_require_2fa_policy_overview_atomic_rename_and_live_ws_eviction() {
+    let (app, pool, clock) = setup(ServerTwoFactorConfig {
         enabled: true,
         required: false,
     })
     .await;
+
+    // Bind ephemeral TCP server so we can also test live WebSocket eviction
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let serve_app = app.clone();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, serve_app).await;
+    });
 
     let (admin, _) = register_user(&app, "ws-admin").await;
     let ws_id = admin.workspace.as_ref().unwrap().id;
@@ -387,6 +408,17 @@ async fn test_workspace_require_2fa_policy_and_guardrails() {
     assert_eq!(status, StatusCode::OK, "accept failed: {dev_res}");
     let dev: AuthResponse = serde_json::from_value(dev_res).unwrap();
 
+    // Open a live workspace WebSocket for the unenrolled dev BEFORE 2FA becomes required
+    let ws_url = format!("ws://{addr}/api/v1/workspaces/{ws_id}/ws?token={}", dev.token);
+    let (mut ws_stream, _) = tokio_tungstenite::connect_async(&ws_url)
+        .await
+        .expect("connect live ws");
+    // Drain initial presence_state message
+    let first = tokio::time::timeout(Duration::from_secs(2), ws_stream.next())
+        .await
+        .expect("initial ws message");
+    assert!(matches!(first, Some(Ok(Message::Text(_)))));
+
     // Admin enables 2FA on own account
     let (_, setup_res) = call(
         &app,
@@ -402,12 +434,12 @@ async fn test_workspace_require_2fa_policy_and_guardrails() {
         "POST",
         "/api/v1/auth/2fa/verify-setup",
         Some(&admin.token),
-        Some(json!({ "code": totp_at_offset(&admin_secret, -1) })),
+        Some(json!({ "code": totp_for_clock(&admin_secret, &clock) })),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
 
-    // Admin can now enable require_2fa on the workspace
+    // Admin enables require_2fa on the workspace
     let (status, ws_updated) = call(
         &app,
         "PATCH",
@@ -419,21 +451,62 @@ async fn test_workspace_require_2fa_policy_and_guardrails() {
     assert_eq!(status, StatusCode::OK, "update ws failed: {ws_updated}");
     assert_eq!(ws_updated["require_2fa"], true);
 
+    // Live WebSocket of unenrolled dev must be closed with code 4403
+    let mut saw_4403 = false;
+    for _ in 0..5 {
+        match tokio::time::timeout(Duration::from_secs(2), ws_stream.next()).await {
+            Ok(Some(Ok(Message::Close(Some(frame))))) => {
+                assert_eq!(u16::from(frame.code), 4403);
+                saw_4403 = true;
+                break;
+            }
+            Ok(Some(Ok(_))) => continue,
+            _ => break,
+        }
+    }
+    assert!(saw_4403, "expected live WS to close with 4403 when require_2fa enabled");
+
+    // Rename-only PATCH must preserve require_2fa = true
+    let (status, ws_renamed) = call(
+        &app,
+        "PATCH",
+        &format!("/api/v1/workspaces/{ws_id}"),
+        Some(&admin.token),
+        Some(json!({ "name": "WS Renamed" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(ws_renamed["name"], "WS Renamed");
+    assert_eq!(ws_renamed["require_2fa"], true);
+
     // Admin cannot disable their own 2FA while workspace requires it
+    advance_totp_step(&clock);
     let (status, _) = call(
         &app,
         "POST",
         "/api/v1/auth/2fa/disable",
         Some(&admin.token),
-        Some(json!({ "current_password": "password123", "code": totp_at_offset(&admin_secret, 0) })),
+        Some(json!({ "current_password": "password123", "code": totp_for_clock(&admin_secret, &clock) })),
     )
     .await;
     assert_eq!(status, StatusCode::CONFLICT);
 
-    // Dev without 2FA can still list workspaces and /auth/me, seeing require_2fa = true
+    // Dev without 2FA can still list workspaces (discovery), seeing require_2fa = true
     let (status, ws_list) = call(&app, "GET", "/api/v1/workspaces", Some(&dev.token), None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(ws_list[0]["require_2fa"], true);
+
+    // Workspace overview MUST omit the 2FA-required workspace for unenrolled dev (no member/activity leak)
+    let (status, overviews) = call(
+        &app,
+        "GET",
+        "/api/v1/workspaces/overview",
+        Some(&dev.token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(overviews.as_array().unwrap().len(), 0);
 
     // Dev without 2FA is blocked from workspace resources with 403 TWO_FACTOR_REQUIRED
     let (status, blocked) = call(
@@ -465,7 +538,7 @@ async fn test_workspace_require_2fa_policy_and_guardrails() {
         .unwrap();
     assert_eq!(dev_member["totp_enabled"], false);
 
-    // Dev enrolls 2FA -> immediately unblocked
+    // Dev enrolls 2FA -> immediately unblocked on collections AND overview
     let (_, dev_setup) = call(
         &app,
         "POST",
@@ -480,7 +553,7 @@ async fn test_workspace_require_2fa_policy_and_guardrails() {
         "POST",
         "/api/v1/auth/2fa/verify-setup",
         Some(&dev.token),
-        Some(json!({ "code": totp_at_offset(&dev_secret, 0) })),
+        Some(json!({ "code": totp_for_clock(&dev_secret, &clock) })),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
@@ -494,6 +567,17 @@ async fn test_workspace_require_2fa_policy_and_guardrails() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
+
+    let (status, overviews_after) = call(
+        &app,
+        "GET",
+        "/api/v1/workspaces/overview",
+        Some(&dev.token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(overviews_after.as_array().unwrap().len(), 1);
 
     // Cleanup
     sqlx::query!("DELETE FROM workspaces WHERE id = $1", ws_id)
@@ -509,7 +593,7 @@ async fn test_workspace_require_2fa_policy_and_guardrails() {
 #[tokio::test]
 async fn test_server_2fa_disabled_and_server_2fa_required_modes() {
     // Mode A: API_LAB_2FA_ENABLED=false
-    let (app_off, pool) = setup(ServerTwoFactorConfig {
+    let (app_off, pool, _) = setup(ServerTwoFactorConfig {
         enabled: false,
         required: false,
     })
@@ -538,7 +622,7 @@ async fn test_server_2fa_disabled_and_server_2fa_required_modes() {
     assert_eq!(status, StatusCode::FORBIDDEN);
 
     // Mode B: API_LAB_2FA_ENABLED=true, API_LAB_2FA_REQUIRED=true
-    let (app_req, _) = setup(ServerTwoFactorConfig {
+    let (app_req, _, clock_req) = setup(ServerTwoFactorConfig {
         enabled: true,
         required: true,
     })
@@ -546,7 +630,7 @@ async fn test_server_2fa_disabled_and_server_2fa_required_modes() {
     let (user_b, _) = register_user(&app_req, "srv-req").await;
     let ws_b = user_b.workspace.as_ref().unwrap().id;
 
-    // Even though workspace.require_2fa is false, server policy blocks access
+    // Even though workspace.require_2fa is false, server policy blocks access & hides overview
     let (status, blocked) = call(
         &app_req,
         "GET",
@@ -557,6 +641,17 @@ async fn test_server_2fa_disabled_and_server_2fa_required_modes() {
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert_eq!(blocked["code"], "TWO_FACTOR_REQUIRED");
+
+    let (status, ov_blocked) = call(
+        &app_req,
+        "GET",
+        "/api/v1/workspaces/overview",
+        Some(&user_b.token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(ov_blocked.as_array().unwrap().len(), 0);
 
     // User can still enroll 2FA and then access the workspace
     let (_, setup_b) = call(
@@ -573,7 +668,7 @@ async fn test_server_2fa_disabled_and_server_2fa_required_modes() {
         "POST",
         "/api/v1/auth/2fa/verify-setup",
         Some(&user_b.token),
-        Some(json!({ "code": totp_at_offset(&secret_b, -1) })),
+        Some(json!({ "code": totp_for_clock(&secret_b, &clock_req) })),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
@@ -589,12 +684,13 @@ async fn test_server_2fa_disabled_and_server_2fa_required_modes() {
     assert_eq!(status, StatusCode::OK);
 
     // Cannot disable 2FA when server requires it
+    advance_totp_step(&clock_req);
     let (status, _) = call(
         &app_req,
         "POST",
         "/api/v1/auth/2fa/disable",
         Some(&user_b.token),
-        Some(json!({ "current_password": "password123", "code": totp_at_offset(&secret_b, 0) })),
+        Some(json!({ "current_password": "password123", "code": totp_for_clock(&secret_b, &clock_req) })),
     )
     .await;
     assert_eq!(status, StatusCode::CONFLICT);

@@ -58,7 +58,13 @@ export const SecuritySettingsTab: React.FC = () => {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
-  const { data: status, isLoading } = useQuery<TwoFactorStatusResponse>({
+  const {
+    data: status,
+    isLoading,
+    isError,
+    error: statusError,
+    refetch,
+  } = useQuery<TwoFactorStatusResponse>({
     queryKey: ['two_factor_status', token],
     queryFn: async () => {
       const res = await apiRequest<TwoFactorStatusResponse>('/auth/2fa/status');
@@ -69,6 +75,7 @@ export const SecuritySettingsTab: React.FC = () => {
       return res;
     },
     enabled: !!token,
+    meta: { errorToast: false },
   });
 
   const invalidateAfter2faChange = () => {
@@ -158,18 +165,30 @@ export const SecuritySettingsTab: React.FC = () => {
     meta: { errorToast: false },
   });
 
-  const handleCopySecret = () => {
+  const handleCopySecret = async () => {
     if (!setupData) return;
-    void navigator.clipboard.writeText(setupData.secret);
-    setCopiedSecret(true);
-    setTimeout(() => setCopiedSecret(false), 2000);
+    try {
+      await navigator.clipboard.writeText(setupData.secret);
+      setErrorMsg(null);
+      setCopiedSecret(true);
+      setTimeout(() => setCopiedSecret(false), 2000);
+    } catch {
+      setCopiedSecret(false);
+      setErrorMsg('Failed to copy setup key to clipboard. Please copy it manually.');
+    }
   };
 
-  const handleCopyCodes = () => {
+  const handleCopyCodes = async () => {
     if (!freshCodes) return;
-    void navigator.clipboard.writeText(freshCodes.join('\n'));
-    setCopiedCodes(true);
-    setTimeout(() => setCopiedCodes(false), 2000);
+    try {
+      await navigator.clipboard.writeText(freshCodes.join('\n'));
+      setErrorMsg(null);
+      setCopiedCodes(true);
+      setTimeout(() => setCopiedCodes(false), 2000);
+    } catch {
+      setCopiedCodes(false);
+      setErrorMsg('Failed to copy recovery codes to clipboard. Please download or copy them manually.');
+    }
   };
 
   const handleDownloadCodes = () => {
@@ -183,6 +202,27 @@ export const SecuritySettingsTab: React.FC = () => {
     a.click();
     URL.revokeObjectURL(url);
   };
+
+  if (isError) {
+    return (
+      <div className="p-4 border border-red-900/70 bg-red-950/20 rounded space-y-2.5">
+        <div className="text-xs font-semibold text-red-200">
+          Failed to load two-factor authentication status
+        </div>
+        <p className="text-xs text-zinc-400">
+          {(statusError as Error | null)?.message || 'Unable to reach the server.'}
+        </p>
+        <button
+          type="button"
+          onClick={() => void refetch()}
+          className="px-3 py-1.5 bg-zinc-800 hover:bg-zinc-700 text-zinc-200 rounded text-xs font-medium inline-flex items-center gap-1.5 transition"
+        >
+          <RefreshCw size={12} />
+          <span>Retry</span>
+        </button>
+      </div>
+    );
+  }
 
   if (isLoading || !status) {
     return (

@@ -83,6 +83,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         pool,
         encryption_key: encryption_key.key_hex,
         two_factor_config,
+        totp_clock_override: None,
         tx_ws,
         tx_presence,
         presence,

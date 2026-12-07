@@ -344,8 +344,30 @@ pub async fn login(
         return Err(ApiError::Unauthorized("invalid email or password".into()));
     }
 
+    // Serialize session/challenge issuance against concurrent 2FA enrollment and password resets.
+    let mut tx = state.pool.begin().await.map_err(ApiError::Database)?;
+
+    let locked_user = sqlx::query_as!(
+        User,
+        r#"
+        SELECT id, email, name, password_hash, role, theme, avatar, totp_enabled, created_at, updated_at
+        FROM users
+        WHERE id = $1
+        FOR UPDATE
+        "#,
+        user.id
+    )
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(ApiError::Database)?
+    .ok_or_else(|| ApiError::Unauthorized("invalid email or password".into()))?;
+
+    if locked_user.password_hash != user.password_hash {
+        return Err(ApiError::Unauthorized("invalid email or password".into()));
+    }
+
     // If 2FA is enabled on the server and active on the account, issue a short-lived MFA challenge.
-    if state.two_factor_config.enabled && user.totp_enabled {
+    if state.two_factor_config.enabled && locked_user.totp_enabled {
         let challenge_token = generate_token_hex();
         let challenge_hash = hash_token_sha256(&challenge_token);
         let expires_at = Utc::now() + Duration::minutes(MFA_CHALLENGE_TTL_MINUTES);
@@ -355,13 +377,15 @@ pub async fn login(
             INSERT INTO mfa_challenges (user_id, token_hash, expires_at)
             VALUES ($1, $2, $3)
             "#,
-            user.id,
+            locked_user.id,
             challenge_hash,
             expires_at
         )
-        .execute(&state.pool)
+        .execute(&mut *tx)
         .await
         .map_err(ApiError::Database)?;
+
+        tx.commit().await.map_err(ApiError::Database)?;
 
         return Ok(Json(LoginResponse::MfaChallenge(MfaChallengeResponse {
             mfa_required: true,
@@ -380,9 +404,9 @@ pub async fn login(
         ORDER BY wm.created_at ASC
         LIMIT 1
         "#,
-        user.id
+        locked_user.id
     )
-    .fetch_optional(&state.pool)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(ApiError::Database)?;
 
@@ -404,24 +428,26 @@ pub async fn login(
         INSERT INTO sessions (user_id, token_hash, expires_at)
         VALUES ($1, $2, $3)
         "#,
-        user.id,
+        locked_user.id,
         token_hash,
         expires_at
     )
-    .execute(&state.pool)
+    .execute(&mut *tx)
     .await
     .map_err(ApiError::Database)?;
+
+    tx.commit().await.map_err(ApiError::Database)?;
 
     Ok(Json(LoginResponse::Authenticated(AuthResponse {
         token: session_token,
         user: UserSummary {
-            id: user.id,
-            email: user.email,
-            name: user.name,
-            role: user.role,
-            theme: user.theme,
-            avatar: user.avatar,
-            totp_enabled: user.totp_enabled,
+            id: locked_user.id,
+            email: locked_user.email,
+            name: locked_user.name,
+            role: locked_user.role,
+            theme: locked_user.theme,
+            avatar: locked_user.avatar,
+            totp_enabled: locked_user.totp_enabled,
         },
         workspace: workspace_summary,
     })))

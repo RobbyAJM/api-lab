@@ -63,10 +63,17 @@ fn group_member_previews(
 
 /// Workspaces the user belongs to, with member avatars, content counts and
 /// last activity. Two queries total regardless of how many workspaces.
+/// Workspaces gated by 2FA policy are omitted for unenrolled users so member
+/// lists, counts, and activity timestamps are never disclosed before enrollment.
 pub async fn list_workspace_overviews(
     auth: AuthUser,
     State(state): State<SharedState>,
 ) -> Result<Json<Vec<WorkspaceOverview>>, ApiError> {
+    let enforce_2fa = state.two_factor_config.enabled && !auth.user.totp_enabled;
+    if enforce_2fa && state.two_factor_config.required {
+        return Ok(Json(Vec::new()));
+    }
+
     let rows = sqlx::query!(
         r#"
         SELECT
@@ -92,10 +99,11 @@ pub async fn list_workspace_overviews(
             ) AS "last_activity_at!"
         FROM workspace_members wm
         JOIN workspaces w ON wm.workspace_id = w.id
-        WHERE wm.user_id = $1
+        WHERE wm.user_id = $1 AND (NOT $2 OR w.require_2fa = FALSE)
         ORDER BY w.name ASC
         "#,
-        auth.user.id
+        auth.user.id,
+        enforce_2fa
     )
     .fetch_all(&state.pool)
     .await
@@ -109,13 +117,19 @@ pub async fn list_workspace_overviews(
                    ROW_NUMBER() OVER (PARTITION BY wm.workspace_id ORDER BY wm.created_at ASC) AS rn
             FROM workspace_members wm
             JOIN users u ON u.id = wm.user_id
-            WHERE wm.workspace_id IN (SELECT workspace_id FROM workspace_members WHERE user_id = $1)
+            WHERE wm.workspace_id IN (
+                SELECT m.workspace_id
+                FROM workspace_members m
+                JOIN workspaces w ON w.id = m.workspace_id
+                WHERE m.user_id = $1 AND (NOT $3 OR w.require_2fa = FALSE)
+            )
         ) t
         WHERE t.rn <= $2
         ORDER BY t.workspace_id, t.rn
         "#,
         auth.user.id,
-        WORKSPACE_MEMBER_PREVIEW_LIMIT
+        WORKSPACE_MEMBER_PREVIEW_LIMIT,
+        enforce_2fa
     )
     .fetch_all(&state.pool)
     .await
@@ -701,49 +715,62 @@ pub async fn update_workspace(
 ) -> Result<Json<WorkspaceSummary>, ApiError> {
     let role = require_workspace_role(&state, workspace_id, auth.user.id, Role::Admin).await?;
 
-    if dto.require_2fa == Some(true) {
-        if !state.two_factor_config.enabled {
-            return Err(ApiError::Forbidden(
-                "two-factor authentication is disabled on this server".into(),
-            ));
+    if dto.require_2fa == Some(true) && !state.two_factor_config.enabled {
+        return Err(ApiError::Forbidden(
+            "two-factor authentication is disabled on this server".into(),
+        ));
+    }
+
+    let next_name: Option<String> = match dto.name {
+        Some(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return Err(ApiError::BadRequest("workspace name cannot be empty".into()));
+            }
+            Some(trimmed.to_string())
         }
-        if !auth.user.totp_enabled {
+        None => None,
+    };
+
+    let mut tx = state.pool.begin().await.map_err(ApiError::Database)?;
+
+    // Serialize enabling `require_2fa` against the admin concurrently disabling their own 2FA
+    // by locking the same user row before checking `totp_enabled` and writing the policy.
+    if dto.require_2fa == Some(true) {
+        let admin_totp_enabled = sqlx::query_scalar!(
+            "SELECT totp_enabled FROM users WHERE id = $1 FOR UPDATE",
+            auth.user.id
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(ApiError::Database)?;
+
+        if !admin_totp_enabled {
             return Err(ApiError::BadRequest(
                 "enable 2FA on your own account before requiring it for this workspace".into(),
             ));
         }
     }
 
-    let existing = sqlx::query!(
-        "SELECT name, require_2fa FROM workspaces WHERE id = $1",
+    let updated = sqlx::query!(
+        r#"
+        UPDATE workspaces
+        SET name = COALESCE($1, name),
+            require_2fa = COALESCE($2, require_2fa),
+            updated_at = NOW()
+        WHERE id = $3
+        RETURNING name, require_2fa
+        "#,
+        next_name,
+        dto.require_2fa,
         workspace_id
     )
-    .fetch_optional(&state.pool)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(ApiError::Database)?
     .ok_or_else(|| ApiError::NotFound("workspace not found".into()))?;
 
-    let new_name = match dto.name {
-        Some(raw) => {
-            let trimmed = raw.trim();
-            if trimmed.is_empty() {
-                return Err(ApiError::BadRequest("workspace name cannot be empty".into()));
-            }
-            trimmed.to_string()
-        }
-        None => existing.name,
-    };
-    let new_require_2fa = dto.require_2fa.unwrap_or(existing.require_2fa);
-
-    sqlx::query!(
-        "UPDATE workspaces SET name = $1, require_2fa = $2, updated_at = NOW() WHERE id = $3",
-        new_name,
-        new_require_2fa,
-        workspace_id
-    )
-    .execute(&state.pool)
-    .await
-    .map_err(ApiError::Database)?;
+    tx.commit().await.map_err(ApiError::Database)?;
 
     let _ = state.tx_ws.send(WsSyncEvent {
         workspace_id,
@@ -754,9 +781,9 @@ pub async fn update_workspace(
 
     Ok(Json(WorkspaceSummary {
         id: workspace_id,
-        name: new_name,
+        name: updated.name,
         role,
-        require_2fa: new_require_2fa,
+        require_2fa: updated.require_2fa,
     }))
 }
 

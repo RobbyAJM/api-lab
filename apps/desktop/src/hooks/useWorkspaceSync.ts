@@ -112,6 +112,24 @@ export function useWorkspaceSync() {
     addOnlineUser,
   ]);
 
+  // While gated by 2FA, the workspace socket is closed so remote policy changes
+  // (e.g. an admin turning off `require_2fa`) would otherwise go unnoticed.
+  // Periodically refresh auth/workspace metadata and also refresh on window focus.
+  useEffect(() => {
+    if (!token || !blockedByTwoFactor) return;
+    const refreshPolicy = () => {
+      queryClient.invalidateQueries({ queryKey: ['auth_me'] });
+      queryClient.invalidateQueries({ queryKey: ['workspaces'] });
+      queryClient.invalidateQueries({ queryKey: ['workspace_overviews'] });
+    };
+    const interval = setInterval(refreshPolicy, 15_000);
+    window.addEventListener('focus', refreshPolicy);
+    return () => {
+      clearInterval(interval);
+      window.removeEventListener('focus', refreshPolicy);
+    };
+  }, [token, blockedByTwoFactor, queryClient]);
+
   useEffect(() => {
     if (!token || !workspaceId || blockedByTwoFactor) {
       if (wsRef.current) {
@@ -223,6 +241,12 @@ export function useWorkspaceSync() {
 
       ws.onclose = (event) => {
         if (isMounted) {
+          if (event.code === 4403 || event.code === 4401) {
+            queryClient.invalidateQueries({ queryKey: ['auth_me'] });
+            queryClient.invalidateQueries({ queryKey: ['workspaces'] });
+            queryClient.invalidateQueries({ queryKey: ['workspace_overviews'] });
+            return;
+          }
           logger.warn('sync', 'workspace sync socket closed, reconnecting in 3s', {
             code: event.code,
             reason: event.reason || undefined,

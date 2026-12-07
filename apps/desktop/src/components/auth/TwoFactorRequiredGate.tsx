@@ -1,5 +1,6 @@
 import React from 'react';
-import { ShieldAlert, ArrowRight, Layers } from 'lucide-react';
+import { useQueryClient } from '@tanstack/react-query';
+import { ShieldAlert, ArrowRight, Layers, RefreshCw } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
 import type { TwoFactorRequirementReason } from '../../utils/twoFactor';
 
@@ -12,8 +13,15 @@ export const TwoFactorRequiredGate: React.FC<TwoFactorRequiredGateProps> = ({
   reason,
   workspaceName,
 }) => {
+  const queryClient = useQueryClient();
   const { openSystemTab, workspaces } = useAppStore();
   const hasOtherWorkspaces = workspaces.length > 1;
+
+  const handleRefresh = () => {
+    queryClient.invalidateQueries({ queryKey: ['auth_me'] });
+    queryClient.invalidateQueries({ queryKey: ['workspaces'] });
+    queryClient.invalidateQueries({ queryKey: ['workspace_overviews'] });
+  };
 
   return (
     <div className="flex-1 flex items-center justify-center p-8 bg-zinc-950 text-zinc-100">
@@ -58,6 +66,15 @@ export const TwoFactorRequiredGate: React.FC<TwoFactorRequiredGateProps> = ({
               <span>Switch workspace</span>
             </button>
           )}
+          <button
+            type="button"
+            onClick={handleRefresh}
+            className="px-3 py-1.5 bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-300 rounded text-xs font-medium flex items-center gap-1.5 transition"
+            title="Re-check workspace 2FA requirement"
+          >
+            <RefreshCw size={12} />
+            <span>Refresh</span>
+          </button>
         </div>
       </div>
     </div>

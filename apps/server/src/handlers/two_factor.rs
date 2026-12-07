@@ -33,10 +33,6 @@ fn ensure_server_2fa_enabled(state: &SharedState) -> Result<(), ApiError> {
     Ok(())
 }
 
-fn unix_now_secs() -> u64 {
-    Utc::now().timestamp().max(0) as u64
-}
-
 pub async fn get_config(
     State(state): State<SharedState>,
 ) -> Json<ServerTwoFactorConfig> {
@@ -171,7 +167,7 @@ pub async fn verify_setup(
     })?;
     let secret = decrypt_aes_gcm(&encrypted, &state.encryption_key)?;
 
-    let matched_step = verify_totp_code(&secret, &dto.code, unix_now_secs(), None)?
+    let matched_step = verify_totp_code(&secret, &dto.code, state.unix_now_secs(), None)?
         .ok_or_else(|| ApiError::BadRequest("invalid verification code".into()))?;
 
     sqlx::query!(
@@ -257,17 +253,6 @@ pub async fn verify_login(
     .map_err(ApiError::Database)?
     .ok_or_else(|| ApiError::Unauthorized("invalid or expired 2FA challenge".into()))?;
 
-    if challenge.expires_at <= Utc::now() {
-        sqlx::query!("DELETE FROM mfa_challenges WHERE id = $1", challenge.id)
-            .execute(&mut *tx)
-            .await
-            .map_err(ApiError::Database)?;
-        tx.commit().await.map_err(ApiError::Database)?;
-        return Err(ApiError::Unauthorized(
-            "2FA challenge has expired; please sign in again".into(),
-        ));
-    }
-
     let user = sqlx::query!(
         r#"
         SELECT id, email, name, role, theme, avatar, totp_enabled, totp_secret_encrypted, totp_last_used_step
@@ -280,6 +265,17 @@ pub async fn verify_login(
     .fetch_one(&mut *tx)
     .await
     .map_err(ApiError::Database)?;
+
+    if challenge.expires_at <= Utc::now() {
+        sqlx::query!("DELETE FROM mfa_challenges WHERE id = $1", challenge.id)
+            .execute(&mut *tx)
+            .await
+            .map_err(ApiError::Database)?;
+        tx.commit().await.map_err(ApiError::Database)?;
+        return Err(ApiError::Unauthorized(
+            "2FA challenge has expired; please sign in again".into(),
+        ));
+    }
 
     let secret_enc = match (user.totp_enabled, user.totp_secret_encrypted) {
         (true, Some(enc)) => enc,
@@ -299,7 +295,7 @@ pub async fn verify_login(
     let mut verified = false;
 
     if let Some(matched_step) =
-        verify_totp_code(&secret, &dto.code, unix_now_secs(), user.totp_last_used_step)?
+        verify_totp_code(&secret, &dto.code, state.unix_now_secs(), user.totp_last_used_step)?
     {
         sqlx::query!(
             "UPDATE users SET totp_last_used_step = $1, updated_at = NOW() WHERE id = $2",
@@ -441,27 +437,8 @@ pub async fn disable(
         ));
     }
 
-    let requiring_workspaces = sqlx::query_scalar!(
-        r#"
-        SELECT w.name
-        FROM workspace_members wm
-        JOIN workspaces w ON w.id = wm.workspace_id
-        WHERE wm.user_id = $1 AND w.require_2fa = TRUE
-        ORDER BY w.name ASC
-        "#,
-        auth.user.id
-    )
-    .fetch_all(&state.pool)
-    .await
-    .map_err(ApiError::Database)?;
-
-    if !requiring_workspaces.is_empty() {
-        return Err(ApiError::Conflict(format!(
-            "cannot disable 2FA while you belong to workspace(s) that require it: {}",
-            requiring_workspaces.join(", ")
-        )));
-    }
-
+    // Lock the user row before checking workspace 2FA requirements so this serializes
+    // against an admin concurrently enabling `workspaces.require_2fa`.
     let mut tx = state.pool.begin().await.map_err(ApiError::Database)?;
 
     let row = sqlx::query!(
@@ -477,6 +454,27 @@ pub async fn disable(
     .await
     .map_err(ApiError::Database)?;
 
+    let requiring_workspaces = sqlx::query_scalar!(
+        r#"
+        SELECT w.name
+        FROM workspace_members wm
+        JOIN workspaces w ON w.id = wm.workspace_id
+        WHERE wm.user_id = $1 AND w.require_2fa = TRUE
+        ORDER BY w.name ASC
+        "#,
+        auth.user.id
+    )
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(ApiError::Database)?;
+
+    if !requiring_workspaces.is_empty() {
+        return Err(ApiError::Conflict(format!(
+            "cannot disable 2FA while you belong to workspace(s) that require it: {}",
+            requiring_workspaces.join(", ")
+        )));
+    }
+
     let secret_enc = match (row.totp_enabled, row.totp_secret_encrypted) {
         (true, Some(enc)) => enc,
         _ => {
@@ -487,8 +485,13 @@ pub async fn disable(
     };
 
     let secret = decrypt_aes_gcm(&secret_enc, &state.encryption_key)?;
-    let mut verified =
-        verify_totp_code(&secret, &dto.code, unix_now_secs(), row.totp_last_used_step)?.is_some();
+    let mut verified = verify_totp_code(
+        &secret,
+        &dto.code,
+        state.unix_now_secs(),
+        row.totp_last_used_step,
+    )?
+    .is_some();
 
     if !verified {
         let norm = normalize_recovery_code(&dto.code);
@@ -590,7 +593,7 @@ pub async fn regenerate_recovery_codes(
 
     let secret = decrypt_aes_gcm(&secret_enc, &state.encryption_key)?;
     let matched_step =
-        verify_totp_code(&secret, &dto.code, unix_now_secs(), row.totp_last_used_step)?
+        verify_totp_code(&secret, &dto.code, state.unix_now_secs(), row.totp_last_used_step)?
             .ok_or_else(|| ApiError::Unauthorized("invalid authentication code".into()))?;
 
     sqlx::query!(

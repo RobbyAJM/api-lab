@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import appLogo from '../../assets/api-lab-logo.png';
 import { useAppStore } from '../../store/useAppStore';
 import {
@@ -46,6 +46,17 @@ export const AuthModal: React.FC = () => {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (authModalOpen) {
+      setTab(authModalTab === 'register' ? 'register_invite' : authModalTab);
+      setMfaChallengeToken(null);
+      setMfaCode('');
+      setUseRecoveryCode(false);
+      setError(null);
+      setMessage(null);
+    }
+  }, [authModalOpen, authModalTab]);
 
   if (!authModalOpen) return null;
 
@@ -125,6 +136,7 @@ export const AuthModal: React.FC = () => {
       setMfaChallengeToken(null);
       setMfaCode('');
       setUseRecoveryCode(false);
+      setTab('login');
       setAuth(res.token, res.user, res.workspace);
     } catch (err: any) {
       setError(err.message);

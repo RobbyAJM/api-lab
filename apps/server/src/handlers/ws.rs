@@ -1,4 +1,4 @@
-use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, Query, State};
 use axum::response::IntoResponse;
 use futures::{SinkExt, StreamExt};
@@ -93,16 +93,48 @@ async fn handle_socket(
     });
 
     // 4. Send task forwarding sync and presence events
+    let state_send = state.clone();
     let mut send_task = tokio::spawn(async move {
         loop {
             tokio::select! {
-                Ok(event) = rx_sync.recv() => {
-                    if event.workspace_id == workspace_id {
-                        if let Ok(msg_text) = serde_json::to_string(&event) {
-                            if sender.send(Message::Text(msg_text.into())).await.is_err() {
+                sync_res = rx_sync.recv() => {
+                    match sync_res {
+                        Ok(event) => {
+                            if event.workspace_id == workspace_id {
+                                if event.entity == "workspace" || event.entity == "member" {
+                                    if let Err(err) = get_workspace_role(&state_send, workspace_id, presence_user.user_id).await {
+                                        let (code, reason) = match err {
+                                            ApiError::TwoFactorRequired(_) => (4403, "two_factor_required"),
+                                            _ => (4401, "access_revoked"),
+                                        };
+                                        let _ = sender.send(Message::Close(Some(CloseFrame {
+                                            code,
+                                            reason: reason.into(),
+                                        }))).await;
+                                        break;
+                                    }
+                                }
+                                if let Ok(msg_text) = serde_json::to_string(&event) {
+                                    if sender.send(Message::Text(msg_text.into())).await.is_err() {
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                            if let Err(err) = get_workspace_role(&state_send, workspace_id, presence_user.user_id).await {
+                                let (code, reason) = match err {
+                                    ApiError::TwoFactorRequired(_) => (4403, "two_factor_required"),
+                                    _ => (4401, "access_revoked"),
+                                };
+                                let _ = sender.send(Message::Close(Some(CloseFrame {
+                                    code,
+                                    reason: reason.into(),
+                                }))).await;
                                 break;
                             }
                         }
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                     }
                 }
                 Ok(pres) = rx_presence.recv() => {
