@@ -21,7 +21,7 @@ export interface AvatarConfig {
 }
 
 export const AVATAR_CONFIG_VERSION = 1;
-export const DEFAULT_AVATAR_STYLE = 'lorelei';
+export const DEFAULT_AVATAR_STYLE = 'bottts';
 export const DEFAULT_AVATAR_SEED = 'api-lab';
 /** Matches the server-side cap on `users.avatar`. */
 export const MAX_AVATAR_CONFIG_BYTES = 8 * 1024;

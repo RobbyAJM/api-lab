@@ -972,10 +972,10 @@ async fn test_user_avatar_and_profile_update() {
     let res = app.clone().oneshot(reg_req).await.unwrap();
     assert_eq!(res.status(), StatusCode::OK);
     let auth: AuthResponse = parse_body(res.into_body()).await;
-    // New accounts get a lorelei avatar with a random 8-character seed,
+    // New accounts get a bottts avatar with a random 8-character seed,
     // stored as the JSON config and returned as-is.
     let initial: Value = serde_json::from_str(&auth.user.avatar).unwrap();
-    assert_eq!(initial["style"], "lorelei");
+    assert_eq!(initial["style"], "bottts");
     let seed = initial["options"]["seed"].as_str().unwrap();
     assert_eq!(seed.len(), 8);
     assert!(seed.chars().all(|c| c.is_ascii_alphanumeric()));
@@ -1056,10 +1056,10 @@ async fn test_user_avatar_and_profile_update() {
     assert_eq!(res.status(), StatusCode::PAYLOAD_TOO_LARGE);
 }
 
-fn assert_random_lorelei_avatar(avatar: &str) -> String {
+fn assert_random_bottts_avatar(avatar: &str) -> String {
     let parsed: Value = serde_json::from_str(avatar).unwrap();
     assert_eq!(parsed["v"], 1);
-    assert_eq!(parsed["style"], "lorelei");
+    assert_eq!(parsed["style"], "bottts");
     let seed = parsed["options"]["seed"].as_str().unwrap().to_string();
     assert_eq!(seed.len(), 8);
     assert!(seed.chars().all(|c| c.is_ascii_alphanumeric()));
@@ -1067,7 +1067,7 @@ fn assert_random_lorelei_avatar(avatar: &str) -> String {
 }
 
 #[tokio::test]
-async fn test_db_default_avatar_is_random_lorelei() {
+async fn test_db_default_avatar_is_random_bottts() {
     let (_app, pool) = setup_app_with_pool().await;
 
     // The SQL generator matches the server's format and draws a new seed per call.
@@ -1076,9 +1076,9 @@ async fn test_db_default_avatar_is_random_lorelei() {
             .fetch_one(&pool)
             .await
             .unwrap();
-    assert_ne!(assert_random_lorelei_avatar(&a), assert_random_lorelei_avatar(&b));
+    assert_ne!(assert_random_bottts_avatar(&a), assert_random_bottts_avatar(&b));
 
-    // An insert that omits `avatar` gets a random lorelei avatar, not the old shared one.
+    // An insert that omits `avatar` gets a random-seed bottts avatar, not the old shared one.
     let id = Uuid::new_v4();
     let avatar: String = sqlx::query_scalar(
         "INSERT INTO users (id, email, name, password_hash, role) \
@@ -1089,9 +1089,57 @@ async fn test_db_default_avatar_is_random_lorelei() {
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_random_lorelei_avatar(&avatar);
+    assert_random_bottts_avatar(&avatar);
 
     sqlx::query("DELETE FROM users WHERE id = $1").bind(id).execute(&pool).await.unwrap();
+}
+
+#[tokio::test]
+async fn test_migration_switches_generated_lorelei_avatars_to_bottts() {
+    let (_app, pool) = setup_app_with_pool().await;
+
+    let generated = r#"{"v":1,"style":"lorelei","options":{"seed":"Ab3dEf9h"}}"#;
+    let customised = r#"{"v":1,"style":"lorelei","options":{"seed":"Ab3dEf9h","hairColor":["b5552b"]}}"#;
+    let picked_name = r#"{"v":1,"style":"lorelei","options":{"seed":"Felix"}}"#;
+    let mut ids = Vec::new();
+    for avatar in [generated, customised, picked_name] {
+        let id = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO users (id, email, name, password_hash, role, avatar)              VALUES ($1, $2, 'Lorelei', 'x', 'viewer', $3)",
+        )
+        .bind(id)
+        .bind(format!("lorelei_{id}@example.com"))
+        .bind(avatar)
+        .execute(&pool)
+        .await
+        .unwrap();
+        ids.push(id);
+    }
+
+    // The migration is idempotent; run it again over the rows inserted above.
+    sqlx::raw_sql(include_str!("../../../migrations/20261207030000_random_bottts_avatars.sql"))
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let mut after = Vec::new();
+    for id in &ids {
+        let avatar: String = sqlx::query_scalar("SELECT avatar FROM users WHERE id = $1")
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        after.push(avatar);
+    }
+    // Auto-generated: style switches, seed kept.
+    assert_eq!(after[0], r#"{"v":1,"style":"bottts","options":{"seed":"Ab3dEf9h"}}"#);
+    // Customised or editor-picked avatars are left alone.
+    assert_eq!(after[1], customised);
+    assert_eq!(after[2], picked_name);
+
+    for id in ids {
+        sqlx::query("DELETE FROM users WHERE id = $1").bind(id).execute(&pool).await.unwrap();
+    }
 }
 
 #[tokio::test]
