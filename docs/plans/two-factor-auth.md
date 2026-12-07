@@ -89,7 +89,7 @@ Startup validation in `config.rs`:
 
 ## 3. Server
 
-### 3.1 Migration `migrations/20261207030000_user_two_factor.sql`
+### 3.1 Migration `migrations/20261207042512_user_two_factor.sql`
 
 ```sql
 -- User 2FA state

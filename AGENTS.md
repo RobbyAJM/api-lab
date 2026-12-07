@@ -57,6 +57,19 @@ Vendored skills live under `.opencode/skills/`:
 
 ---
 
+## Database Migrations
+
+Migrations live in the root `migrations/` directory and are embedded by `sqlx::migrate!("../../migrations")`.
+
+- **File name:** `YYYYMMDDHHMMSS_snake_case_description.sql` (14-digit UTC timestamp: year, month, day, hour, minute, second), e.g. `20261207042512_user_two_factor.sql`.
+- **Version must be unique.** sqlx tracks applied migrations by the numeric prefix only: two files sharing a prefix make one of them silently look "already applied", which breaks compile-time `sqlx::query!` checks and server startup (checksum mismatch).
+- **Pick the version from the current time** (`date -u +%Y%m%d%H%M%S`), never by incrementing the last file by hand, and make sure it is greater than every existing version. After rebasing or merging `main`, run `ls migrations` again and rename yours if another branch took the same or a later version.
+- **Never rename or edit a migration that is already on `main`**; it may already be recorded in deployed databases. Add a new migration instead. The only exception is fixing a duplicate version, and then you rename the newer file.
+- Write migrations idempotently where possible (`IF NOT EXISTS`, `CREATE OR REPLACE`).
+- Verify with `cargo test -p api-lab-server --test migration_versions_tests` before committing a new migration.
+
+---
+
 ## Development & Verification Commands
 
 ```bash
