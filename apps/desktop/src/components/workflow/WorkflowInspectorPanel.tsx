@@ -1324,7 +1324,7 @@ export const WorkflowInspectorPanel: React.FC<WorkflowInspectorPanelProps> = ({
                     <JavaScriptEditor
                       value={data.script || ''}
                       onChange={(val) => onUpdateNodeData(node.id, { script: val })}
-                      placeholder="// const body = pm.response.json();\n// pm.variables.set('price_idr', Number(body.bid) * 16000);"
+                      placeholder={"// const body = pm.response.json();\n// pm.variables.set('price_idr', Number(body.bid) * 16000);"}
                     />
                   </div>
                 )}
