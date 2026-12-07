@@ -4,11 +4,12 @@ use chrono::Utc;
 use rust_core::crypto::{decrypt_aes_gcm, encrypt_aes_gcm, generate_token_hex, hash_token_sha256};
 use rust_core::dto::{
     CreateInvitationDto, CreateWorkspaceDto, InvitationResponse, JoinWorkspaceDto, MemberResponse,
-    normalize_invitation_code, NotificationItem, PresenceEvent, UpdateMemberRoleDto, WorkspaceMemberPreview,
+    normalize_invitation_code, NotificationItem, PresenceEvent, UpdateInvitationDto, UpdateMemberRoleDto,
+    WorkspaceMemberPreview,
     WorkspaceOverview, WorkspaceSummary, WsSyncEvent, WORKSPACE_MEMBER_PREVIEW_LIMIT,
 };
 use std::collections::HashMap;
-use rust_core::models::{InvitationStatus, Role};
+use rust_core::models::{InvitationState, InvitationStatus, Role};
 use serde_json::json;
 use uuid::Uuid;
 
@@ -253,13 +254,8 @@ pub async fn join_workspace(
     .await
     .map_err(ApiError::Database)?;
 
-    sqlx::query!(
-        "UPDATE invitations SET status = 'accepted' WHERE id = $1",
-        invite.id
-    )
-    .execute(&mut *tx)
-    .await
-    .map_err(ApiError::Database)?;
+    // Codes are reusable: record who joined instead of closing the code.
+    record_invitation_redemption(&mut tx, invite.id, auth.user.id).await?;
 
     let ws = sqlx::query!("SELECT name FROM workspaces WHERE id = $1", invite.workspace_id)
         .fetch_one(&mut *tx)
@@ -476,9 +472,7 @@ pub async fn create_invitation(
     .fetch_optional(&state.pool)
     .await
     .map_err(ApiError::Database)?
-    .ok_or_else(|| {
-        ApiError::BadRequest("this invitation code is already in use; choose a different one".into())
-    })?;
+    .ok_or_else(code_in_use)?;
 
     Ok(Json(InvitationResponse {
         id: inv_id,
@@ -490,41 +484,85 @@ pub async fn create_invitation(
         status: InvitationStatus::Pending,
         created_at,
         inviter_name: Some(auth.user.name.clone()),
+        state: InvitationState::Active,
+        use_count: 0,
+        last_used_at: None,
+        revoked_at: None,
+        updated_at: None,
     }))
 }
 
-pub async fn list_invitations(
-    auth: AuthUser,
-    Path(workspace_id): Path<Uuid>,
-    State(state): State<SharedState>,
-) -> Result<Json<Vec<InvitationResponse>>, ApiError> {
-    require_workspace_role(&state.pool, workspace_id, auth.user.id, Role::Admin).await?;
+fn code_in_use() -> ApiError {
+    ApiError::BadRequest("this invitation code is already in use; choose a different one".into())
+}
 
+/// Records that `user_id` joined through `invitation_id`. Codes are reusable,
+/// so this replaces the old "mark accepted" step; a repeat join by the same
+/// user (e.g. after being removed) just refreshes the timestamp.
+pub(crate) async fn record_invitation_redemption(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    invitation_id: Uuid,
+    user_id: Uuid,
+) -> Result<(), ApiError> {
+    sqlx::query!(
+        r#"
+        INSERT INTO invitation_redemptions (invitation_id, user_id)
+        VALUES ($1, $2)
+        ON CONFLICT (invitation_id, user_id) DO UPDATE SET redeemed_at = NOW()
+        "#,
+        invitation_id,
+        user_id
+    )
+    .execute(&mut **tx)
+    .await
+    .map_err(ApiError::Database)?;
+    Ok(())
+}
+
+/// Loads every invitation code of a workspace (newest first), or just `only_id`.
+async fn fetch_invitations(
+    state: &SharedState,
+    workspace_id: Uuid,
+    only_id: Option<Uuid>,
+) -> Result<Vec<InvitationResponse>, ApiError> {
     let rows = sqlx::query!(
         r#"
-        SELECT i.id, i.workspace_id, i.role, i.inviter_id, i.expires_at, i.created_at,
-               i.token_encrypted, u.name AS "inviter_name?"
+        SELECT i.id, i.workspace_id, i.role, i.inviter_id, i.expires_at, i.created_at, i.status,
+               i.token_encrypted, i.revoked_at, i.updated_at,
+               u.name AS "inviter_name?",
+               COUNT(r.id) AS "use_count!",
+               MAX(r.redeemed_at) AS "last_used_at?"
         FROM invitations i
         LEFT JOIN users u ON u.id = i.inviter_id
-        WHERE i.workspace_id = $1 AND i.status = 'pending'
+        LEFT JOIN invitation_redemptions r ON r.invitation_id = i.id
+        WHERE i.workspace_id = $1 AND ($2::uuid IS NULL OR i.id = $2)
+        GROUP BY i.id, u.name
         ORDER BY i.created_at DESC
         "#,
-        workspace_id
+        workspace_id,
+        only_id
     )
     .fetch_all(&state.pool)
     .await
     .map_err(ApiError::Database)?;
 
-    let invitations = rows
+    let now = Utc::now();
+    Ok(rows
         .into_iter()
         .filter_map(|r| {
             let role = Role::from_str_opt(&r.role)?;
-            // Expired codes stay listed (until revoked) so admins can see what lapsed.
+            let status = InvitationStatus::from_str_opt(&r.status)?;
             // Codes from before encrypted storage existed come back as None.
             let token = r
                 .token_encrypted
                 .as_deref()
                 .and_then(|enc| decrypt_aes_gcm(enc, &state.encryption_key).ok());
+            // Legacy single-use codes were redeemed once before redemptions were recorded.
+            let use_count = if status == InvitationStatus::Accepted {
+                r.use_count.max(1)
+            } else {
+                r.use_count
+            };
             Some(InvitationResponse {
                 id: r.id,
                 workspace_id: r.workspace_id,
@@ -532,14 +570,98 @@ pub async fn list_invitations(
                 role,
                 inviter_id: r.inviter_id,
                 expires_at: r.expires_at,
-                status: InvitationStatus::Pending,
+                status,
                 created_at: r.created_at,
                 inviter_name: r.inviter_name,
+                state: InvitationState::derive(status, r.expires_at, now),
+                use_count,
+                last_used_at: r.last_used_at,
+                revoked_at: r.revoked_at,
+                updated_at: r.updated_at,
             })
         })
-        .collect();
+        .collect())
+}
 
-    Ok(Json(invitations))
+/// Every invitation code ever generated for the workspace, including expired,
+/// revoked and used ones, so admins keep a full history.
+pub async fn list_invitations(
+    auth: AuthUser,
+    Path(workspace_id): Path<Uuid>,
+    State(state): State<SharedState>,
+) -> Result<Json<Vec<InvitationResponse>>, ApiError> {
+    require_workspace_role(&state.pool, workspace_id, auth.user.id, Role::Admin).await?;
+    Ok(Json(fetch_invitations(&state, workspace_id, None).await?))
+}
+
+/// Edits an existing code's text and/or expiry. Revoked and used codes are read-only.
+pub async fn update_invitation(
+    auth: AuthUser,
+    Path((workspace_id, id)): Path<(Uuid, Uuid)>,
+    State(state): State<SharedState>,
+    Json(dto): Json<UpdateInvitationDto>,
+) -> Result<Json<InvitationResponse>, ApiError> {
+    require_workspace_role(&state.pool, workspace_id, auth.user.id, Role::Admin).await?;
+
+    let now = Utc::now();
+    let edit = dto.resolve(now).map_err(|e| ApiError::BadRequest(e.into()))?;
+
+    let mut tx = state.pool.begin().await.map_err(ApiError::Database)?;
+
+    let row = sqlx::query!(
+        "SELECT status, expires_at FROM invitations WHERE id = $1 AND workspace_id = $2 FOR UPDATE",
+        id,
+        workspace_id
+    )
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(ApiError::Database)?
+    .ok_or_else(|| ApiError::NotFound("invitation not found".into()))?;
+
+    let status = InvitationStatus::from_str_opt(&row.status)
+        .ok_or_else(|| ApiError::Internal("corrupted invitation status".into()))?;
+    if !InvitationState::derive(status, row.expires_at, now).is_editable() {
+        return Err(ApiError::Conflict(
+            "revoked or used invitation codes cannot be edited".into(),
+        ));
+    }
+
+    if let Some(code) = &edit.code {
+        let token_hash = hash_token_sha256(code);
+        let token_encrypted = encrypt_aes_gcm(code, &state.encryption_key)?;
+        sqlx::query!(
+            "UPDATE invitations SET token_hash = $1, token_encrypted = $2, updated_at = NOW() WHERE id = $3",
+            token_hash,
+            token_encrypted,
+            id
+        )
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| match &e {
+            sqlx::Error::Database(db) if db.is_unique_violation() => code_in_use(),
+            _ => ApiError::Database(e),
+        })?;
+    }
+
+    if let Some(expires_at) = edit.expires_at {
+        sqlx::query!(
+            "UPDATE invitations SET expires_at = $1, updated_at = NOW() WHERE id = $2",
+            expires_at,
+            id
+        )
+        .execute(&mut *tx)
+        .await
+        .map_err(ApiError::Database)?;
+    }
+
+    tx.commit().await.map_err(ApiError::Database)?;
+
+    fetch_invitations(&state, workspace_id, Some(id))
+        .await?
+        .into_iter()
+        .next()
+        .map(Json)
+        .ok_or_else(|| ApiError::NotFound("invitation not found".into()))
 }
 
 pub async fn revoke_invitation(
@@ -550,7 +672,10 @@ pub async fn revoke_invitation(
     require_workspace_role(&state.pool, workspace_id, auth.user.id, Role::Admin).await?;
 
     let rows_affected = sqlx::query!(
-        "UPDATE invitations SET status = 'revoked' WHERE id = $1 AND workspace_id = $2 AND status = 'pending'",
+        r#"
+        UPDATE invitations SET status = 'revoked', revoked_at = NOW()
+        WHERE id = $1 AND workspace_id = $2 AND status = 'pending'
+        "#,
         id,
         workspace_id
     )

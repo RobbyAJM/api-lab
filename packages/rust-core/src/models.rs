@@ -69,6 +69,55 @@ impl InvitationStatus {
             InvitationStatus::Revoked => "revoked",
         }
     }
+
+    pub fn from_str_opt(s: &str) -> Option<Self> {
+        match s.to_lowercase().as_str() {
+            "pending" => Some(InvitationStatus::Pending),
+            "accepted" => Some(InvitationStatus::Accepted),
+            "revoked" => Some(InvitationStatus::Revoked),
+            _ => None,
+        }
+    }
+}
+
+/// What an invitation code means to an admin right now (derived, not stored).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum InvitationState {
+    /// Can be redeemed (by any number of people).
+    #[default]
+    Active,
+    /// Still open but past its expiry date; editing the expiry reactivates it.
+    Expired,
+    /// Closed by an admin.
+    Revoked,
+    /// Legacy single-use code that was already redeemed.
+    Used,
+}
+
+impl InvitationState {
+    /// Derives the admin-facing state from the stored status and expiry.
+    #[must_use]
+    pub fn derive(
+        status: InvitationStatus,
+        expires_at: Option<DateTime<Utc>>,
+        now: DateTime<Utc>,
+    ) -> Self {
+        match status {
+            InvitationStatus::Revoked => InvitationState::Revoked,
+            InvitationStatus::Accepted => InvitationState::Used,
+            InvitationStatus::Pending if expires_at.is_some_and(|exp| exp <= now) => {
+                InvitationState::Expired
+            }
+            InvitationStatus::Pending => InvitationState::Active,
+        }
+    }
+
+    /// Whether the code may be edited (code text / expiry).
+    #[must_use]
+    pub fn is_editable(self) -> bool {
+        matches!(self, InvitationState::Active | InvitationState::Expired)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

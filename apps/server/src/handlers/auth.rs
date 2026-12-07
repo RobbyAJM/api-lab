@@ -183,40 +183,41 @@ pub async fn accept_invitation(
     let assigned_role = Role::from_str_opt(&invite.role)
         .ok_or_else(|| ApiError::Internal("corrupted invitation role".into()))?;
 
-    // Create or find user
-    let existing_user = sqlx::query!("SELECT id, name, role FROM users WHERE email = $1", email)
+    // This endpoint registers a new account. An existing account must sign in
+    // first and join with the code; otherwise anyone holding a (reusable) code
+    // could open a session for any registered email without its password.
+    let existing_user = sqlx::query_scalar!("SELECT id FROM users WHERE email = $1", email)
         .fetch_optional(&mut *tx)
         .await
         .map_err(ApiError::Database)?;
+    if existing_user.is_some() {
+        return Err(ApiError::Conflict(
+            "an account with this email already exists; sign in, then join the workspace with this code".into(),
+        ));
+    }
 
-    let user_id = if let Some(u) = existing_user {
-        u.id
-    } else {
-        let new_user_id = Uuid::new_v4();
-        let password_hash = hash_password(&dto.password)?;
-        sqlx::query!(
-            r#"
-            INSERT INTO users (id, email, name, password_hash, role)
-            VALUES ($1, $2, $3, $4, $5)
-            "#,
-            new_user_id,
-            email,
-            dto.name.trim(),
-            password_hash,
-            assigned_role.as_str()
-        )
-        .execute(&mut *tx)
-        .await
-        .map_err(ApiError::Database)?;
-        new_user_id
-    };
+    let user_id = Uuid::new_v4();
+    let password_hash = hash_password(&dto.password)?;
+    sqlx::query!(
+        r#"
+        INSERT INTO users (id, email, name, password_hash, role)
+        VALUES ($1, $2, $3, $4, $5)
+        "#,
+        user_id,
+        email,
+        dto.name.trim(),
+        password_hash,
+        assigned_role.as_str()
+    )
+    .execute(&mut *tx)
+    .await
+    .map_err(ApiError::Database)?;
 
     // Add user to workspace
     sqlx::query!(
         r#"
         INSERT INTO workspace_members (workspace_id, user_id, role)
         VALUES ($1, $2, $3)
-        ON CONFLICT (workspace_id, user_id) DO UPDATE SET role = EXCLUDED.role
         "#,
         invite.workspace_id,
         user_id,
@@ -226,14 +227,8 @@ pub async fn accept_invitation(
     .await
     .map_err(ApiError::Database)?;
 
-    // Mark invitation accepted
-    sqlx::query!(
-        "UPDATE invitations SET status = 'accepted' WHERE id = $1",
-        invite.id
-    )
-    .execute(&mut *tx)
-    .await
-    .map_err(ApiError::Database)?;
+    // Codes are reusable: record who joined instead of closing the code.
+    crate::handlers::workspaces::record_invitation_redemption(&mut tx, invite.id, user_id).await?;
 
     // Fetch workspace name
     let ws = sqlx::query!("SELECT name FROM workspaces WHERE id = $1", invite.workspace_id)

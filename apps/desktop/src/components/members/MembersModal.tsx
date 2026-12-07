@@ -4,21 +4,43 @@ import { useAppStore } from '../../store/useAppStore';
 import { apiRequest } from '../../api/client';
 import type {
   InvitationResponse,
+  InvitationState,
   MemberResponse,
   Role,
+  UpdateInvitationPayload,
   WorkspaceSummary,
 } from '@api-lab/api-types';
-import { X, UserPlus, Trash2, Copy, Check, Settings, Users, Save, KeyRound } from 'lucide-react';
+import { X, UserPlus, Trash2, Copy, Check, Settings, Users, Save, KeyRound, Pencil } from 'lucide-react';
 import { Select } from '../common/Select';
 import {
   getDefaultExpirationDate,
   getMinExpirationDate,
   buildCreateInvitationPayload,
   formatInvitationDateTime,
-  getInvitationCodeState,
+  getInvitationRowState,
+  isInvitationEditable,
+  countActiveInvitations,
+  describeInvitationUsage,
+  buildUpdateInvitationPayload,
+  expiresAtToDateInput,
 } from '../../utils/invitation';
 import { validateInvitationToken, INVITATION_CODE_MAX_LENGTH } from '../../utils/workspaceJoin';
 import { Avatar } from '../common/Avatar';
+
+const INVITATION_STATE_LABEL: Record<InvitationState, string> = {
+  active: 'Active',
+  expired: 'Expired',
+  revoked: 'Revoked',
+  used: 'Used',
+};
+
+/** Inline edit of an existing code: its text and expiry (role is fixed). */
+interface InvitationDraft {
+  id: string;
+  code: string;
+  neverExpires: boolean;
+  expirationDate: string;
+}
 
 export const MembersModal: React.FC = () => {
   const queryClient = useQueryClient();
@@ -72,6 +94,7 @@ export const MembersModal: React.FC = () => {
   const [copiedInviteId, setCopiedInviteId] = useState<string | null>(null);
   const [highlightInviteId, setHighlightInviteId] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [inviteDraft, setInviteDraft] = useState<InvitationDraft | null>(null);
 
   // Fetch members
   const { data: members = [] } = useQuery<MemberResponse[]>({
@@ -83,7 +106,7 @@ export const MembersModal: React.FC = () => {
     enabled: !!activeWorkspaceId && membersModalOpen,
   });
 
-  // Fetch pending invitations (Admin only)
+  // Fetch every invitation code ever generated, including inactive ones (Admin only)
   const { data: invitations = [] } = useQuery<InvitationResponse[]>({
     queryKey: ['invitations', activeWorkspaceId],
     queryFn: () =>
@@ -154,11 +177,71 @@ export const MembersModal: React.FC = () => {
     onError: (err: any) => setErrorMsg(err.message),
   });
 
+  // Edit an existing invitation code (text and/or expiry)
+  const updateInviteMutation = useMutation({
+    mutationFn: (payload: { id: string; body: UpdateInvitationPayload }) =>
+      apiRequest<InvitationResponse>(`/workspaces/${activeWorkspaceId}/invitations/${payload.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify(payload.body),
+      }),
+    onSuccess: (data) => {
+      queryClient.invalidateQueries({ queryKey: ['invitations', activeWorkspaceId] });
+      setErrorMsg(null);
+      setInviteDraft(null);
+      setHighlightInviteId(data.id);
+      setTimeout(() => setHighlightInviteId(null), 2500);
+    },
+    onError: (err: any) => setErrorMsg(err.message),
+  });
+
   if (!membersModalOpen) return null;
 
   const customCodeCheck = customCode.trim() ? validateInvitationToken(customCode) : null;
   const customCodeError = customCodeCheck && !customCodeCheck.valid ? customCodeCheck.error : null;
   const nowMs = Date.now();
+  const activeInviteCount = countActiveInvitations(invitations, nowMs);
+
+  const draftOriginal = inviteDraft ? invitations.find((i) => i.id === inviteDraft.id) : undefined;
+  const draftCodeCheck = inviteDraft?.code.trim() ? validateInvitationToken(inviteDraft.code) : null;
+  const draftCodeError = draftCodeCheck && !draftCodeCheck.valid ? draftCodeCheck.error : null;
+  const draftPayload =
+    inviteDraft && draftOriginal
+      ? buildUpdateInvitationPayload({
+          original: draftOriginal,
+          code: inviteDraft.code,
+          neverExpires: inviteDraft.neverExpires,
+          expirationDate: inviteDraft.expirationDate,
+        })
+      : null;
+  const draftDateMissing = !!inviteDraft && !inviteDraft.neverExpires && !inviteDraft.expirationDate;
+  const canSaveDraft = !!draftPayload && !draftCodeError && !draftDateMissing && !updateInviteMutation.isPending;
+
+  function startEditInvite(inv: InvitationResponse) {
+    setErrorMsg(null);
+    setInviteDraft({
+      id: inv.id,
+      code: inv.token ?? '',
+      neverExpires: !inv.expires_at,
+      expirationDate: expiresAtToDateInput(inv.expires_at) || getDefaultExpirationDate(7),
+    });
+  }
+
+  function saveInviteDraft() {
+    if (!inviteDraft || !draftPayload || !canSaveDraft) return;
+    updateInviteMutation.mutate({ id: inviteDraft.id, body: draftPayload });
+  }
+
+  function onDraftKeyDown(e: React.KeyboardEvent) {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      saveInviteDraft();
+    } else if (e.key === 'Escape') {
+      // Cancel the edit without closing the modal.
+      e.preventDefault();
+      e.stopPropagation();
+      setInviteDraft(null);
+    }
+  }
 
   function copyInviteCode(id: string, code: string) {
     void navigator.clipboard.writeText(code);
@@ -314,9 +397,11 @@ export const MembersModal: React.FC = () => {
                   <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400 flex items-center gap-1.5">
                     <KeyRound size={12} /> Invitation codes
                   </span>
-                  <span className="font-mono text-[11px] text-zinc-600">{invitations.length}</span>
+                  <span className="font-mono text-[11px] text-zinc-600">
+                    {activeInviteCount} active · {invitations.length} total
+                  </span>
                   <span className="text-[11px] text-zinc-500 truncate">
-                    Each code works once. Share it with the person joining.
+                    A code can be used by any number of people until it expires or is revoked.
                   </span>
                 </div>
 
@@ -396,31 +481,62 @@ export const MembersModal: React.FC = () => {
                     <thead>
                       <tr className="text-[10px] uppercase tracking-wider text-zinc-500">
                         <th className="text-left font-semibold py-1.5 pl-5 pr-3 border-b border-zinc-800/80">Code</th>
-                        <th className="text-left font-semibold py-1.5 px-3 border-b border-zinc-800/80 w-24">Role</th>
-                        <th className="text-left font-semibold py-1.5 px-3 border-b border-zinc-800/80 w-44">Generated</th>
-                        <th className="text-left font-semibold py-1.5 px-3 border-b border-zinc-800/80 w-40">Active until</th>
-                        <th className="text-left font-semibold py-1.5 px-3 border-b border-zinc-800/80 w-20">Status</th>
-                        <th className="border-b border-zinc-800/80 w-20 pr-5" />
+                        <th className="text-left font-semibold py-1.5 px-3 border-b border-zinc-800/80 w-20">Role</th>
+                        <th className="text-left font-semibold py-1.5 px-3 border-b border-zinc-800/80 w-32">Generated</th>
+                        <th className="text-left font-semibold py-1.5 px-3 border-b border-zinc-800/80 w-36">Active until</th>
+                        <th className="text-left font-semibold py-1.5 px-3 border-b border-zinc-800/80 w-24">Status</th>
+                        <th className="border-b border-zinc-800/80 w-24 pr-5" />
                       </tr>
                     </thead>
                     <tbody>
                       {invitations.map((inv) => {
-                        const state = getInvitationCodeState(inv.expires_at, nowMs);
-                        const expired = state === 'expired';
+                        const state = getInvitationRowState(inv, nowMs);
+                        const inactive = state !== 'active';
                         const copied = copiedInviteId === inv.id;
+                        const editing = inviteDraft?.id === inv.id ? inviteDraft : null;
+                        const usage = describeInvitationUsage(inv.use_count);
                         return (
                           <tr
                             key={inv.id}
-                            className={`border-b border-zinc-800/50 transition-colors ${
-                              highlightInviteId === inv.id ? 'bg-primary/10' : 'hover:bg-zinc-900/40'
+                            className={`border-b border-zinc-800/50 align-top transition-colors ${
+                              highlightInviteId === inv.id
+                                ? 'bg-primary/10'
+                                : editing
+                                  ? 'bg-zinc-900/60'
+                                  : 'hover:bg-zinc-900/40'
                             }`}
                           >
                             <td className="py-1.5 pl-5 pr-3">
-                              {inv.token ? (
+                              {editing ? (
+                                <div className="space-y-1">
+                                  <input
+                                    type="text"
+                                    autoFocus
+                                    value={editing.code}
+                                    onChange={(e) => setInviteDraft({ ...editing, code: e.target.value })}
+                                    onKeyDown={onDraftKeyDown}
+                                    maxLength={INVITATION_CODE_MAX_LENGTH}
+                                    spellCheck={false}
+                                    autoComplete="off"
+                                    placeholder={inv.token ? undefined : 'New code (current one not stored)'}
+                                    aria-label="Invitation code"
+                                    aria-invalid={!!draftCodeError}
+                                    title="8–64 letters, numbers, '-' or '_'. Case-sensitive. The old code stops working when saved."
+                                    className={`w-full px-1.5 py-0.5 bg-zinc-900 border rounded font-mono text-[11px] text-zinc-100 placeholder:font-sans placeholder-zinc-500 focus:outline-none ${
+                                      draftCodeError ? 'border-red-700 focus:border-red-600' : 'border-zinc-700 focus:border-primary'
+                                    }`}
+                                  />
+                                  {draftCodeError && <p className="text-[10px] text-red-400">{draftCodeError}</p>}
+                                </div>
+                              ) : inv.token ? (
                                 <div className="flex items-center gap-1.5 min-w-0">
                                   <span
                                     className={`font-mono text-[11px] truncate select-all ${
-                                      expired ? 'text-zinc-500 line-through decoration-zinc-600' : 'text-zinc-100'
+                                      state === 'expired' || state === 'revoked'
+                                        ? 'text-zinc-500 line-through decoration-zinc-600'
+                                        : state === 'used'
+                                          ? 'text-zinc-500'
+                                          : 'text-zinc-100'
                                     }`}
                                     title={inv.token}
                                   >
@@ -438,43 +554,113 @@ export const MembersModal: React.FC = () => {
                               ) : (
                                 <span
                                   className="text-[11px] text-zinc-500 italic"
-                                  title="This code was generated before codes were stored. Revoke it and generate a new one if you need to share it."
+                                  title="This code was generated before codes were stored. Edit it to set a new code you can share."
                                 >
                                   Code not available
                                 </span>
                               )}
                             </td>
-                            <td className="py-1.5 px-3 text-zinc-300 capitalize">{inv.role}</td>
+                            <td className={`py-1.5 px-3 capitalize ${inactive ? 'text-zinc-500' : 'text-zinc-300'}`}>
+                              {inv.role}
+                            </td>
                             <td className="py-1.5 px-3 text-zinc-400">
                               <div className="truncate tabular-nums">{formatInvitationDateTime(inv.created_at)}</div>
                               {inv.inviter_name && (
                                 <div className="text-[10px] text-zinc-500 truncate">by {inv.inviter_name}</div>
                               )}
                             </td>
-                            <td className="py-1.5 px-3 text-zinc-400 tabular-nums">
-                              {inv.expires_at ? formatInvitationDateTime(inv.expires_at) : 'Never'}
+                            <td className="py-1.5 px-3 text-zinc-400 tabular-nums truncate">
+                              {editing ? (
+                                <div className="space-y-1">
+                                  <input
+                                    type="date"
+                                    value={editing.expirationDate}
+                                    onChange={(e) => setInviteDraft({ ...editing, expirationDate: e.target.value })}
+                                    onKeyDown={onDraftKeyDown}
+                                    disabled={editing.neverExpires}
+                                    min={getMinExpirationDate()}
+                                    aria-label="Active until"
+                                    className="w-full px-1.5 py-0.5 bg-zinc-900 border border-zinc-700 rounded text-[11px] text-zinc-200 focus:outline-none focus:border-primary disabled:opacity-40 disabled:cursor-not-allowed"
+                                  />
+                                  <label className="flex items-center gap-1.5 text-[10px] text-zinc-400 select-none cursor-pointer">
+                                    <input
+                                      type="checkbox"
+                                      checked={editing.neverExpires}
+                                      onChange={(e) => setInviteDraft({ ...editing, neverExpires: e.target.checked })}
+                                      onKeyDown={onDraftKeyDown}
+                                      className="rounded border-zinc-700 bg-zinc-900 text-primary focus:ring-0 cursor-pointer"
+                                    />
+                                    <span>Never expires</span>
+                                  </label>
+                                </div>
+                              ) : inv.expires_at ? (
+                                formatInvitationDateTime(inv.expires_at)
+                              ) : (
+                                'Never'
+                              )}
                             </td>
                             <td className="py-1.5 px-3">
                               <span
                                 className={`inline-flex items-center gap-1.5 text-[11px] ${
-                                  expired ? 'text-zinc-500' : 'text-emerald-400'
+                                  inactive ? 'text-zinc-500' : 'text-emerald-400'
                                 }`}
                               >
                                 <span
-                                  className={`w-1.5 h-1.5 rounded-full ${expired ? 'bg-zinc-600' : 'bg-emerald-400'}`}
+                                  className={`w-1.5 h-1.5 rounded-full ${inactive ? 'bg-zinc-600' : 'bg-emerald-400'}`}
                                 />
-                                {expired ? 'Expired' : 'Active'}
+                                {INVITATION_STATE_LABEL[state]}
                               </span>
-                            </td>
-                            <td className="py-1.5 pr-5 text-right">
-                              <button
-                                type="button"
-                                onClick={() => revokeInviteMutation.mutate(inv.id)}
-                                disabled={revokeInviteMutation.isPending}
-                                className="text-xs text-red-400 hover:text-red-300 disabled:opacity-50"
+                              <div
+                                className="text-[10px] text-zinc-500 tabular-nums"
+                                title={
+                                  inv.last_used_at ? `Last used ${formatInvitationDateTime(inv.last_used_at)}` : undefined
+                                }
                               >
-                                {expired ? 'Delete' : 'Revoke'}
-                              </button>
+                                {usage}
+                              </div>
+                            </td>
+                            <td className="py-1.5 pr-5 text-right whitespace-nowrap">
+                              {editing ? (
+                                <div className="inline-flex items-center gap-1">
+                                  <button
+                                    type="button"
+                                    onClick={saveInviteDraft}
+                                    disabled={!canSaveDraft}
+                                    title="Save changes (Enter)"
+                                    className="px-2 py-0.5 bg-primary hover:bg-primary-hover disabled:opacity-50 text-white rounded text-[11px] font-medium"
+                                  >
+                                    {updateInviteMutation.isPending ? 'Saving...' : 'Save'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setInviteDraft(null)}
+                                    title="Cancel (Esc)"
+                                    className="p-1 rounded text-zinc-500 hover:text-zinc-200 hover:bg-zinc-800"
+                                  >
+                                    <X size={12} />
+                                  </button>
+                                </div>
+                              ) : isInvitationEditable(state) ? (
+                                <div className="inline-flex items-center gap-2">
+                                  <button
+                                    type="button"
+                                    onClick={() => startEditInvite(inv)}
+                                    title="Edit code or expiration"
+                                    aria-label="Edit invitation code"
+                                    className="p-1 rounded text-zinc-500 hover:text-zinc-200 hover:bg-zinc-800"
+                                  >
+                                    <Pencil size={12} />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => revokeInviteMutation.mutate(inv.id)}
+                                    disabled={revokeInviteMutation.isPending}
+                                    className="text-xs text-red-400 hover:text-red-300 disabled:opacity-50"
+                                  >
+                                    Revoke
+                                  </button>
+                                </div>
+                              ) : null}
                             </td>
                           </tr>
                         );

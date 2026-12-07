@@ -2,6 +2,8 @@ export type Role = 'admin' | 'developer';
 export type Protocol = 'http' | 'grpc' | 'fix';
 export type CollectionType = 'normal' | 'grpc' | 'swagger';
 export type InvitationStatus = 'pending' | 'accepted' | 'revoked';
+/** Admin-facing state of an invitation code, derived by the server from status + expiry. */
+export type InvitationState = 'active' | 'expired' | 'revoked' | 'used';
 
 export interface UserSummary {
   id: string;
@@ -122,6 +124,21 @@ export interface InvitationResponse {
   created_at: string;
   /** Display name of the admin who created it (list endpoint). */
   inviter_name?: string | null;
+  /** Missing from servers older than reusable codes. */
+  state?: InvitationState;
+  /** How many people have joined with this code. */
+  use_count?: number;
+  last_used_at?: string | null;
+  revoked_at?: string | null;
+  /** Last time the code text or expiry was edited. */
+  updated_at?: string | null;
+}
+
+/** PATCH /workspaces/:id/invitations/:invitationId. Only changed fields are sent. */
+export interface UpdateInvitationPayload {
+  code?: string;
+  expires_at?: string | null;
+  never_expires?: boolean;
 }
 
 export interface CollectionAuthSettings {
