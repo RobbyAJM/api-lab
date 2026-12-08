@@ -211,7 +211,28 @@ export function getAuthHeaderRow(
   };
 }
 
+/** Settings without `scripts`: global scripts chain via `resolveScriptChain`, never via merged settings. */
+function withoutScripts(settings: CollectionSettings | undefined): CollectionSettings | undefined {
+  if (!settings || !('scripts' in settings)) return settings;
+  const rest = { ...settings };
+  delete rest.scripts;
+  return rest;
+}
+
+/**
+ * Effective settings for a request in `folderId` (collection overridden by folders, root → leaf).
+ * `scripts` is always left out: global scripts run as a chain (see `utils/scriptChain.ts`), so a
+ * folder's scripts must not also surface here, where they would shadow the others or run twice.
+ */
 export function mergeFolderSettings(
+  collectionSettings: CollectionSettings | undefined,
+  folders: CollectionFolder[],
+  folderId: string | null | undefined
+): CollectionSettings | undefined {
+  return withoutScripts(mergeFolderSettingsInner(collectionSettings, folders, folderId));
+}
+
+function mergeFolderSettingsInner(
   collectionSettings: CollectionSettings | undefined,
   folders: CollectionFolder[],
   folderId: string | null | undefined

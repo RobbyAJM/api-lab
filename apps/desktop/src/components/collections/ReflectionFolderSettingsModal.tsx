@@ -14,7 +14,14 @@ import type {
 } from '@api-lab/api-types';
 import { resolveInheritedAuth } from '../../utils/folderSettings';
 import { authFormFromSettings, withFolderAuth, type AuthFormState } from '../../utils/folderAuth';
-import { FolderAuthPanel, FolderSettingsTabs } from './FolderAuthPanel';
+import { FolderAuthPanel, FolderSettingsTabs, type FolderSettingsTab } from './FolderAuthPanel';
+import { ScriptSettingsPanel } from './ScriptSettingsPanel';
+import {
+  countConfiguredScripts,
+  scriptFormFromSettings,
+  withScriptSettings,
+  type ScriptFormState,
+} from '../../utils/scriptChain';
 import { X, Settings, Save, Info } from 'lucide-react';
 
 export const ReflectionFolderSettingsModal: React.FC = () => {
@@ -66,7 +73,8 @@ export const ReflectionFolderSettingsModal: React.FC = () => {
   const [folderName, setFolderName] = useState('');
   const [serverAddress, setServerAddress] = useState('');
   const [error, setError] = useState<string | null>(null);
-  const [activeTab, setActiveTab] = useState<'general' | 'auth'>('general');
+  const [activeTab, setActiveTab] = useState<FolderSettingsTab>('general');
+  const [scriptForm, setScriptForm] = useState<ScriptFormState>(() => scriptFormFromSettings(undefined));
   const [authForm, setAuthForm] = useState<AuthFormState>(() => authFormFromSettings(undefined));
 
   useEffect(() => {
@@ -79,6 +87,7 @@ export const ReflectionFolderSettingsModal: React.FC = () => {
       const addr = getFolderGrpcUrl(folder, collection?.settings) || '';
       setServerAddress(addr);
       setAuthForm(authFormFromSettings(folder.settings?.auth as CollectionAuthSettings | undefined));
+      setScriptForm(scriptFormFromSettings(folder.settings));
       setError(null);
     }
   }, [folder, collection]);
@@ -106,7 +115,10 @@ export const ReflectionFolderSettingsModal: React.FC = () => {
         body: JSON.stringify({
           name: trimmedName,
           grpc_url: trimmedAddr,
-          settings: withFolderAuth(folder?.settings as Record<string, any> | undefined, authForm),
+          settings: withScriptSettings(
+            withFolderAuth(folder?.settings as Record<string, any> | undefined, authForm),
+            scriptForm
+          ),
         }),
       });
 
@@ -175,7 +187,7 @@ export const ReflectionFolderSettingsModal: React.FC = () => {
       }}
     >
       <div
-        className="w-full max-w-md bg-zinc-950 border border-zinc-800 rounded-md shadow-2xl overflow-hidden flex flex-col text-zinc-100 overlay-modal-enter"
+        className={`w-full bg-zinc-950 border border-zinc-800 rounded-md shadow-2xl overflow-hidden flex flex-col text-zinc-100 overlay-modal-enter ${activeTab === 'scripts' ? 'max-w-2xl' : 'max-w-md'}`}
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
@@ -201,6 +213,7 @@ export const ReflectionFolderSettingsModal: React.FC = () => {
           onChange={setActiveTab}
           authType={authForm.authType}
           generalIcon={<Settings size={12} />}
+          scriptCount={countConfiguredScripts(scriptForm)}
         />
 
         {/* Form Body */}
@@ -209,6 +222,16 @@ export const ReflectionFolderSettingsModal: React.FC = () => {
             <div className="p-2.5 rounded bg-rose-950/50 border border-rose-800/60 text-rose-300 text-[11px]">
               {error}
             </div>
+          )}
+
+          {activeTab === 'scripts' && (
+            <ScriptSettingsPanel
+              value={scriptForm}
+              onChange={setScriptForm}
+              level={{ type: 'folder', folderId: folder.id }}
+              collection={collection}
+              folders={folders}
+            />
           )}
 
           {activeTab === 'auth' && (

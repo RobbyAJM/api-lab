@@ -249,12 +249,12 @@ interface AppState {
     isOpen: boolean;
     folderId: string;
     collectionId: string;
-    initialTab?: 'general' | 'auth';
+    initialTab?: 'general' | 'auth' | 'scripts';
   } | null;
   collectionSettingsModal: {
     isOpen: boolean;
     collectionId: string;
-    initialTab?: 'general' | 'auth' | 'headers';
+    initialTab?: 'general' | 'auth' | 'headers' | 'scripts';
   } | null;
   revealedFolderId: string | null;
 
@@ -295,9 +295,9 @@ interface AppState {
   closeReflectionSettingsModal: () => void;
   openSwaggerSettingsModal: (folderId: string, collectionId: string) => void;
   closeSwaggerSettingsModal: () => void;
-  openFolderSettingsModal: (folderId: string, collectionId: string, initialTab?: 'general' | 'auth') => void;
+  openFolderSettingsModal: (folderId: string, collectionId: string, initialTab?: 'general' | 'auth' | 'scripts') => void;
   closeFolderSettingsModal: () => void;
-  openCollectionSettingsModal: (collectionId: string, initialTab?: 'general' | 'auth' | 'headers') => void;
+  openCollectionSettingsModal: (collectionId: string, initialTab?: 'general' | 'auth' | 'headers' | 'scripts') => void;
   closeCollectionSettingsModal: () => void;
   revealFolder: (folderId: string) => void;
   clearRevealedFolder: () => void;
@@ -1392,7 +1392,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     }),
   closeSwaggerSettingsModal: () => set({ swaggerSettingsModal: null }),
   folderSettingsModal: null,
-  openFolderSettingsModal: (folderId: string, collectionId: string, initialTab?: 'general' | 'auth') =>
+  openFolderSettingsModal: (folderId: string, collectionId: string, initialTab?: 'general' | 'auth' | 'scripts') =>
     set({
       folderSettingsModal: {
         isOpen: true,
@@ -1403,7 +1403,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     }),
   closeFolderSettingsModal: () => set({ folderSettingsModal: null }),
   collectionSettingsModal: null,
-  openCollectionSettingsModal: (collectionId: string, initialTab?: 'general' | 'auth' | 'headers') =>
+  openCollectionSettingsModal: (collectionId: string, initialTab?: 'general' | 'auth' | 'headers' | 'scripts') =>
     set({
       collectionSettingsModal: {
         isOpen: true,

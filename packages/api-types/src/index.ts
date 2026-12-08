@@ -198,11 +198,33 @@ export interface CollectionHeaderSetting {
   description?: string;
 }
 
+/** The three script hooks a request goes through. */
+export type ScriptPhase = 'pre_request' | 'before_response' | 'post_response';
+
+/** One global script on a collection or folder. */
+export interface ScriptSetting {
+  code: string;
+  /** Higher runs first. Equal priority: collection → outer folder → inner folder → request. Default 0. */
+  priority?: number;
+}
+
+/** Global scripts on a collection or folder; they chain with every ancestor and the request. */
+export interface ScriptSettings {
+  pre_request?: ScriptSetting;
+  before_response?: ScriptSetting;
+  post_response?: ScriptSetting;
+}
+
+/** Per-phase priority of a request's own scripts (`endpoint.config.script_priorities`). */
+export type ScriptPriorities = Partial<Record<ScriptPhase, number>>;
+
 export interface CollectionSettings {
   auth?: CollectionAuthSettings;
   headers?: CollectionHeaderSetting[];
   timeout_ms?: number;
   description?: string;
+  /** Global scripts (also used for folder `settings`). */
+  scripts?: ScriptSettings;
 }
 
 export interface Collection {

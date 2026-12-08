@@ -1,5 +1,5 @@
 import React from 'react';
-import { Shield } from 'lucide-react';
+import { Shield, FileCode } from 'lucide-react';
 import { VariableInput } from '../common/VariableInput';
 import { Select } from '../common/Select';
 import type { VariableSource } from '../../utils/variableHighlight';
@@ -139,16 +139,20 @@ export const FolderAuthPanel: React.FC<FolderAuthPanelProps> = ({
   );
 };
 
+export type FolderSettingsTab = 'general' | 'auth' | 'scripts';
+
 interface FolderSettingsTabsProps {
-  active: 'general' | 'auth';
-  onChange: (tab: 'general' | 'auth') => void;
+  active: FolderSettingsTab;
+  onChange: (tab: FolderSettingsTab) => void;
   authType: AuthType;
   generalIcon: React.ReactNode;
+  /** Number of script phases with code; shows the Scripts tab when provided. */
+  scriptCount?: number;
 }
 
-/** Flush General / Authorization tab strip used by the folder settings dialogs. */
-export const FolderSettingsTabs: React.FC<FolderSettingsTabsProps> = ({ active, onChange, authType, generalIcon }) => {
-  const tabClass = (tab: 'general' | 'auth') =>
+/** Flush General / Authorization / Scripts tab strip used by the folder settings dialogs. */
+export const FolderSettingsTabs: React.FC<FolderSettingsTabsProps> = ({ active, onChange, authType, generalIcon, scriptCount }) => {
+  const tabClass = (tab: FolderSettingsTab) =>
     `py-2 px-3 font-medium border-b-2 transition flex items-center gap-1.5 ${
       active === tab ? 'border-primary text-zinc-100' : 'border-transparent text-zinc-400 hover:text-zinc-200'
     }`;
@@ -163,6 +167,13 @@ export const FolderSettingsTabs: React.FC<FolderSettingsTabsProps> = ({ active, 
         <span>Authorization</span>
         {authType !== 'inherit' && authType !== 'none' && <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />}
       </button>
+      {scriptCount !== undefined && (
+        <button type="button" role="tab" aria-selected={active === 'scripts'} onClick={() => onChange('scripts')} className={tabClass('scripts')}>
+          <FileCode size={12} />
+          <span>Scripts</span>
+          {scriptCount > 0 && <span className="text-[10px] font-mono text-zinc-500">{scriptCount}</span>}
+        </button>
+      )}
     </div>
   );
 };

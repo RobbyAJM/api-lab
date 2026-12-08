@@ -23,7 +23,14 @@ import type {
 } from '@api-lab/api-types';
 import { resolveInheritedAuth } from '../../utils/folderSettings';
 import { authFormFromSettings, withFolderAuth, type AuthFormState } from '../../utils/folderAuth';
-import { FolderAuthPanel, FolderSettingsTabs } from './FolderAuthPanel';
+import { FolderAuthPanel, FolderSettingsTabs, type FolderSettingsTab } from './FolderAuthPanel';
+import { ScriptSettingsPanel } from './ScriptSettingsPanel';
+import {
+  countConfiguredScripts,
+  scriptFormFromSettings,
+  withScriptSettings,
+  type ScriptFormState,
+} from '../../utils/scriptChain';
 import { X, Settings, Save, Info } from 'lucide-react';
 import { effectiveValue } from '../../utils/variableResolution';
 
@@ -86,7 +93,8 @@ export const SwaggerFolderSettingsModal: React.FC = () => {
   const [baseUrl, setBaseUrl] = useState('');
   const [swaggerPath, setSwaggerPath] = useState('');
   const [error, setError] = useState<string | null>(null);
-  const [activeTab, setActiveTab] = useState<'general' | 'auth'>('general');
+  const [activeTab, setActiveTab] = useState<FolderSettingsTab>('general');
+  const [scriptForm, setScriptForm] = useState<ScriptFormState>(() => scriptFormFromSettings(undefined));
   const [authForm, setAuthForm] = useState<AuthFormState>(() => authFormFromSettings(undefined));
 
   useEffect(() => {
@@ -100,6 +108,7 @@ export const SwaggerFolderSettingsModal: React.FC = () => {
       setBaseUrl(cfg?.baseUrl || '');
       setSwaggerPath(cfg?.swaggerPath || '');
       setAuthForm(authFormFromSettings(folder.settings?.auth as CollectionAuthSettings | undefined));
+      setScriptForm(scriptFormFromSettings(folder.settings));
       setError(null);
     }
   }, [folder, collection]);
@@ -138,7 +147,7 @@ export const SwaggerFolderSettingsModal: React.FC = () => {
           name: trimmedName,
           swagger_url: combinedUrl,
           settings: {
-            ...withFolderAuth(existingSettings, authForm),
+            ...withScriptSettings(withFolderAuth(existingSettings, authForm), scriptForm),
             swagger_base_url: trimmedBaseUrl,
             swagger_path: trimmedPath,
           },
@@ -210,7 +219,7 @@ export const SwaggerFolderSettingsModal: React.FC = () => {
       onClick={closeSwaggerSettingsModal}
     >
       <div
-        className="bg-zinc-900 border border-zinc-800 rounded-md max-w-md w-full overflow-hidden shadow-2xl overlay-modal-enter"
+        className={`bg-zinc-900 border border-zinc-800 rounded-md w-full overflow-hidden shadow-2xl overlay-modal-enter ${activeTab === 'scripts' ? 'max-w-2xl' : 'max-w-md'}`}
         onClick={(e) => e.stopPropagation()}
       >
         {/* Modal Header */}
@@ -234,6 +243,7 @@ export const SwaggerFolderSettingsModal: React.FC = () => {
           onChange={setActiveTab}
           authType={authForm.authType}
           generalIcon={<Settings size={12} />}
+          scriptCount={countConfiguredScripts(scriptForm)}
         />
 
         {/* Modal Body */}
@@ -242,6 +252,16 @@ export const SwaggerFolderSettingsModal: React.FC = () => {
             <div className="p-2.5 bg-red-950/40 border border-red-800/60 rounded text-xs text-red-200">
               {error}
             </div>
+          )}
+
+          {activeTab === 'scripts' && (
+            <ScriptSettingsPanel
+              value={scriptForm}
+              onChange={setScriptForm}
+              level={{ type: 'folder', folderId: folder.id }}
+              collection={collection}
+              folders={folders}
+            />
           )}
 
           {activeTab === 'auth' && (
