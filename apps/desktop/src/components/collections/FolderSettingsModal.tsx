@@ -27,7 +27,14 @@ import type {
   Endpoint,
   VariableResponse,
 } from '@api-lab/api-types';
-import { X, Settings, Shield, Save, Folder } from 'lucide-react';
+import { X, Settings, Shield, Save, Folder, FileCode } from 'lucide-react';
+import { ScriptSettingsPanel } from './ScriptSettingsPanel';
+import {
+  countConfiguredScripts,
+  scriptFormFromSettings,
+  withScriptSettings,
+  type ScriptFormState,
+} from '../../utils/scriptChain';
 import { effectiveValue } from '../../utils/variableResolution';
 
 export const FolderSettingsModal: React.FC = () => {
@@ -85,7 +92,8 @@ export const FolderSettingsModal: React.FC = () => {
 
   const folder = folders.find((f) => f.id === folderId);
 
-  const [activeTab, setActiveTab] = useState<'general' | 'auth'>('general');
+  const [activeTab, setActiveTab] = useState<'general' | 'auth' | 'scripts'>('general');
+  const [scriptForm, setScriptForm] = useState<ScriptFormState>(() => scriptFormFromSettings(undefined));
   const [folderName, setFolderName] = useState('');
   const [serverAddress, setServerAddress] = useState('');
   const [swaggerBaseUrl, setSwaggerBaseUrl] = useState('');
@@ -126,6 +134,7 @@ export const FolderSettingsModal: React.FC = () => {
       setPassword(existingAuth?.password || '');
       setHeaderName(existingAuth?.header_name || 'Authorization');
       setHeaderValue(existingAuth?.header_value || '');
+      setScriptForm(scriptFormFromSettings(folder.settings));
       setError(null);
     }
   }, [folder, collection]);
@@ -165,10 +174,10 @@ export const FolderSettingsModal: React.FC = () => {
       };
 
       const existingSettings = (folder?.settings as Record<string, any>) || {};
-      const newSettings: Record<string, any> = {
-        ...existingSettings,
-        auth: authPayload,
-      };
+      const newSettings: Record<string, any> = withScriptSettings(
+        { ...existingSettings, auth: authPayload },
+        scriptForm
+      );
       if (isSwagger) {
         newSettings.swagger_base_url = swaggerBaseUrl.trim();
         newSettings.swagger_path = swaggerPath.trim();
@@ -307,7 +316,7 @@ export const FolderSettingsModal: React.FC = () => {
       }}
     >
       <div
-        className="w-full max-w-md bg-zinc-950 border border-zinc-800 rounded-md shadow-2xl overflow-hidden flex flex-col text-zinc-100 overlay-modal-enter"
+        className={`w-full bg-zinc-950 border border-zinc-800 rounded-md shadow-2xl overflow-hidden flex flex-col text-zinc-100 overlay-modal-enter ${activeTab === 'scripts' ? 'max-w-2xl' : 'max-w-md'}`}
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
@@ -355,6 +364,21 @@ export const FolderSettingsModal: React.FC = () => {
             <span>Authorization</span>
             {authType !== 'inherit' && authType !== 'none' && (
               <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('scripts')}
+            className={`py-2 px-3 font-medium border-b-2 transition flex items-center gap-1.5 ${
+              activeTab === 'scripts'
+                ? 'border-primary text-zinc-100'
+                : 'border-transparent text-zinc-400 hover:text-zinc-200'
+            }`}
+          >
+            <FileCode size={12} />
+            <span>Scripts</span>
+            {countConfiguredScripts(scriptForm) > 0 && (
+              <span className="text-[10px] font-mono text-zinc-500">{countConfiguredScripts(scriptForm)}</span>
             )}
           </button>
         </div>
@@ -435,6 +459,16 @@ export const FolderSettingsModal: React.FC = () => {
                 </>
               )}
             </div>
+          )}
+
+          {activeTab === 'scripts' && (
+            <ScriptSettingsPanel
+              value={scriptForm}
+              onChange={setScriptForm}
+              level={{ type: 'folder', folderId: folder.id }}
+              collection={collection}
+              folders={folders}
+            />
           )}
 
           {activeTab === 'auth' && (

@@ -10,7 +10,14 @@ import type {
 } from '@api-lab/api-types';
 import { VariableInput } from '../common/VariableInput';
 import { Select } from '../common/Select';
-import { X, Shield, Settings, Sliders, Plus, Trash2, Save, Check } from 'lucide-react';
+import { X, Shield, Settings, Sliders, Plus, Trash2, Save, Check, FileCode } from 'lucide-react';
+import { ScriptSettingsPanel } from './ScriptSettingsPanel';
+import {
+  countConfiguredScripts,
+  scriptFormFromSettings,
+  withScriptSettings,
+  type ScriptFormState,
+} from '../../utils/scriptChain';
 import { effectiveValue } from '../../utils/variableResolution';
 
 interface CollectionSettingsModalProps {
@@ -20,7 +27,7 @@ interface CollectionSettingsModalProps {
   activeVariables?: Record<string, string>;
 }
 
-type SettingsTab = 'general' | 'auth' | 'headers';
+type SettingsTab = 'general' | 'auth' | 'headers' | 'scripts';
 
 export const CollectionSettingsModal: React.FC<CollectionSettingsModalProps> = ({
   collection: propCollection,
@@ -98,6 +105,9 @@ export const CollectionSettingsModal: React.FC<CollectionSettingsModalProps> = (
   // Shared Headers state
   const [headers, setHeaders] = useState<CollectionHeaderSetting[]>([]);
 
+  // Global scripts state
+  const [scriptForm, setScriptForm] = useState<ScriptFormState>(() => scriptFormFromSettings(undefined));
+
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
   // Synchronize state when collection changes
@@ -119,6 +129,7 @@ export const CollectionSettingsModal: React.FC<CollectionSettingsModalProps> = (
         ? collection.settings.headers.map((h) => ({ ...h, enabled: h.enabled !== false }))
         : []
     );
+    setScriptForm(scriptFormFromSettings(collection.settings));
   }, [collection?.id, collection?.name, collection?.settings]);
 
   // Handle Escape key to close modal
@@ -169,12 +180,17 @@ export const CollectionSettingsModal: React.FC<CollectionSettingsModalProps> = (
         method: 'PATCH',
         body: JSON.stringify({
           name: trimmedName,
-          settings: {
-            auth: authSettings,
-            headers: validHeaders,
-            timeout_ms: !isNaN(parsedTimeout as number) && (parsedTimeout as number) > 0 ? parsedTimeout : undefined,
-            description: description.trim() || undefined,
-          },
+          // Keep keys this dialog does not edit (swagger_sources, grpc_sources, ...): the server replaces settings wholesale.
+          settings: withScriptSettings(
+            {
+              ...((collection.settings as Record<string, any> | undefined) || {}),
+              auth: authSettings,
+              headers: validHeaders,
+              timeout_ms: !isNaN(parsedTimeout as number) && (parsedTimeout as number) > 0 ? parsedTimeout : undefined,
+              description: description.trim() || undefined,
+            },
+            scriptForm
+          ),
         }),
       });
     },
@@ -218,7 +234,7 @@ export const CollectionSettingsModal: React.FC<CollectionSettingsModalProps> = (
       onClick={handleClose}
     >
       <div
-        className="bg-zinc-900 border border-zinc-800 rounded-md max-w-xl w-full overflow-hidden shadow-2xl flex flex-col max-h-[85vh] overlay-modal-enter"
+        className={`bg-zinc-900 border border-zinc-800 rounded-md w-full overflow-hidden shadow-2xl flex flex-col max-h-[85vh] overlay-modal-enter ${activeTab === 'scripts' ? 'max-w-2xl' : 'max-w-xl'}`}
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
@@ -289,6 +305,21 @@ export const CollectionSettingsModal: React.FC<CollectionSettingsModalProps> = (
               <span className="text-[10px] font-mono px-1.5 py-0.2 rounded-full bg-zinc-800 text-zinc-400 border border-zinc-700">
                 {headers.filter((h) => h.key.trim()).length}
               </span>
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('scripts')}
+            className={`py-2.5 flex items-center gap-1.5 font-medium border-b-2 transition ${
+              activeTab === 'scripts'
+                ? 'border-primary text-zinc-100'
+                : 'border-transparent text-zinc-400 hover:text-zinc-200'
+            }`}
+          >
+            <FileCode size={13} />
+            <span>Scripts</span>
+            {countConfiguredScripts(scriptForm) > 0 && (
+              <span className="text-[10px] font-mono text-zinc-500">{countConfiguredScripts(scriptForm)}</span>
             )}
           </button>
         </div>
@@ -446,6 +477,17 @@ export const CollectionSettingsModal: React.FC<CollectionSettingsModalProps> = (
                 </div>
               )}
             </div>
+          )}
+
+          {/* TAB 4: Scripts */}
+          {activeTab === 'scripts' && (
+            <ScriptSettingsPanel
+              value={scriptForm}
+              onChange={setScriptForm}
+              level={{ type: 'collection' }}
+              collection={collection}
+              editorHeight={260}
+            />
           )}
 
           {/* TAB 3: Shared Headers */}
