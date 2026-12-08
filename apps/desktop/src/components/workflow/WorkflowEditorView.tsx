@@ -167,6 +167,7 @@ import { WorkflowCollectionImportModal } from './WorkflowCollectionImportModal';
 import { WorkflowFilesDrawer } from './WorkflowFilesDrawer';
 import { WorkflowInspectorPanel } from './WorkflowInspectorPanel';
 import { WorkflowResizablePanel } from './WorkflowResizablePanel';
+import { shouldShowWorkflowMinimap } from '../../utils/workflowPanelWidth';
 import { WorkflowExecutionConsole } from './WorkflowExecutionConsole';
 import { WorkflowCollabCursors } from './WorkflowCollabCursors';
 import { EndpointConflictAlert } from '../request/EndpointConflictAlert';
@@ -249,15 +250,19 @@ function isEditableKeyboardTarget(target: EventTarget | null): boolean {
   );
 }
 
-const MinimapZoomOverlay: React.FC<{ locked: boolean; onToggleLock: () => void }> = ({
-  locked,
-  onToggleLock,
-}) => {
+const MinimapZoomOverlay: React.FC<{
+  locked: boolean;
+  onToggleLock: () => void;
+  /** Narrow canvas: the minimap is hidden, so sit above the bottom toolbar instead. */
+  raised?: boolean;
+}> = ({ locked, onToggleLock, raised = false }) => {
   const { zoomIn, zoomOut } = useReactFlow();
   const { zoom } = useViewport();
 
   return (
-    <div className="absolute bottom-[16px] right-[16px] z-20 flex items-center gap-0.5 px-1 py-0.5 rounded-[4px] bg-zinc-950/90 border border-zinc-800/90 text-[10px] font-mono text-zinc-400 select-none">
+    <div
+      className={`absolute ${raised ? 'bottom-[56px]' : 'bottom-[16px]'} right-[16px] z-20 flex items-center gap-0.5 px-1 py-0.5 rounded-[4px] bg-zinc-950/90 border border-zinc-800/90 text-[10px] font-mono text-zinc-400 select-none`}
+    >
       <button
         type="button"
         onClick={() => void zoomOut({ duration: 150 })}
@@ -315,6 +320,18 @@ const WorkflowEditorInner: React.FC<{ workflow: Workflow }> = ({ workflow }) => 
   const openEndpoint = useAppStore((s) => s.openEndpoint);
   const sidebarCollapsed = useAppStore((s) => s.sidebarCollapsed);
   const setSidebarCollapsed = useAppStore((s) => s.setSidebarCollapsed);
+  // Hide the minimap when the canvas is too narrow for it to clear the bottom toolbar.
+  const canvasContainerRef = useRef<HTMLDivElement>(null);
+  const [showMinimap, setShowMinimap] = useState(true);
+  useEffect(() => {
+    const el = canvasContainerRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const update = () => setShowMinimap(shouldShowWorkflowMinimap(el.clientWidth));
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
   const isMac = useMemo(
     () => isMacPlatform(typeof navigator !== 'undefined' ? navigator.platform : undefined),
     []
@@ -1985,6 +2002,7 @@ const WorkflowEditorInner: React.FC<{ workflow: Workflow }> = ({ workflow }) => 
         {/* Main Split: Full-Viewport Dotted Canvas + Optional Contextual Slide-Over Right Drawer */}
         <div className="flex-1 flex min-h-0 overflow-hidden">
           <div
+            ref={canvasContainerRef}
             onDragOver={handleCanvasDragOver}
             onDragLeave={handleCanvasDragLeave}
             onDrop={handleCanvasDrop}
@@ -2031,13 +2049,15 @@ const WorkflowEditorInner: React.FC<{ workflow: Workflow }> = ({ workflow }) => 
                 size={1.2}
                 color="rgb(var(--color-zinc-750))"
               />
-              <MiniMap
-                nodeColor={minimapNodeColor}
-                maskColor="rgb(var(--color-zinc-950) / 0.72)"
-                style={MINIMAP_STYLE}
-                pannable
-                zoomable
-              />
+              {showMinimap && (
+                <MiniMap
+                  nodeColor={minimapNodeColor}
+                  maskColor="rgb(var(--color-zinc-950) / 0.72)"
+                  style={MINIMAP_STYLE}
+                  pannable
+                  zoomable
+                />
+              )}
             </ReactFlow>
 
             <WorkflowCollabCursors
@@ -2325,7 +2345,11 @@ const WorkflowEditorInner: React.FC<{ workflow: Workflow }> = ({ workflow }) => 
             </FloatingPortal>
 
             {/* Integrated Zoom Controls over Minimap Corner */}
-            <MinimapZoomOverlay locked={canvasLocked} onToggleLock={handleToggleLock} />
+            <MinimapZoomOverlay
+              locked={canvasLocked}
+              onToggleLock={handleToggleLock}
+              raised={!showMinimap}
+            />
           </div>
 
           {/* Contextual Right Slide-Over Drawer (Hidden by default) */}
