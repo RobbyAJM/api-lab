@@ -46,6 +46,7 @@ import { JavaScriptEditor } from '../common/JavaScriptEditor';
 import { JsonEditor } from '../common/JsonEditor';
 import { ResponsePathCombobox } from './ResponsePathCombobox';
 import { SCRIPT_SUB_TABS, getScriptSnippets } from '../request/ScriptEditorPane';
+import { ScriptDictionaryButton } from '../request/ScriptDictionary';
 import {
   createWorkflowId,
   formatEndpointSummaryTarget,
@@ -2199,6 +2200,10 @@ const WorkflowInspectorPanelBody: React.FC<
                   </button>
                 );
               })}
+              <ScriptDictionaryButton
+                protocol={node.type === 'http_request' ? 'http' : 'grpc'}
+                className="ml-auto"
+              />
             </div>
 
             {(() => {

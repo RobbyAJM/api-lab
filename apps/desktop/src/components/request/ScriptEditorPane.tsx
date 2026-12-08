@@ -7,6 +7,7 @@ import {
   SIGN_QUERY_SNIPPET_CODE,
 } from '../../utils/scriptCryptoSnippets';
 import { CheckCircle, XCircle, AlertTriangle, Terminal, Check } from 'lucide-react';
+import { ScriptDictionaryButton } from './ScriptDictionary';
 
 export interface ScriptSnippet {
   title: string;
@@ -308,6 +309,7 @@ export const ScriptEditorPane: React.FC<ScriptEditorPaneProps> = ({
             {tab.label}
           </button>
         ))}
+        <ScriptDictionaryButton protocol={protocol} className="ml-auto" />
       </div>
 
       {/* Main Split: Left Editor, Right Snippets */}
