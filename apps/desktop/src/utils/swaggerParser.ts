@@ -1197,15 +1197,23 @@ export function findMatchingSwaggerEndpoint(
   });
   if (pathMatch) return pathMatch;
 
-  // 4. Parameterized path template match. Try the template's full URL pathname
-  //    first: unlike `ep.path` it carries the spec base path (`/api/users/:id`).
   const sameMethodEndpoints = allEndpoints.filter((ep) => ep.method.toUpperCase() === upperMethod);
+
+  // 4. Exact full URL pathname (carries the spec base path), so a static route such
+  //    as `/api/users/me` wins over a `{id}` template declared before it.
+  const fullPathMatch = sameMethodEndpoints.find(
+    (ep) => (extractUrlPathname(ep.fullUrl).replace(/\/+$/, '') || '/') === pathname
+  );
+  if (fullPathMatch) return fullPathMatch;
+
+  // 5. Parameterized path template match. Try the template's full URL pathname
+  //    first: unlike `ep.path` it carries the spec base path (`/api/users/:id`).
   const templateMatch =
     sameMethodEndpoints.find((ep) => matchPathSegments(extractUrlPathname(ep.fullUrl), pathname)) ||
     sameMethodEndpoints.find((ep) => matchPathSegments(ep.path, pathname));
   if (templateMatch) return templateMatch;
 
-  // 5. Fallback name-only match
+  // 6. Fallback name-only match
   const nameOnly = uniqueByName(allEndpoints);
   if (nameOnly) return nameOnly;
 

@@ -1121,3 +1121,20 @@ test('findMatchingSwaggerEndpoint: template fallback includes the spec base path
   // Unknown route + ambiguous name: no guess.
   assert.equal(findMatchingSwaggerEndpoint(parsed, 'GET', 'https://h/api/orgs/1', 'Get'), null);
 });
+
+test('findMatchingSwaggerEndpoint: exact full pathname beats an earlier {id} template', () => {
+  const doc = {
+    swagger: '2.0',
+    host: 'h',
+    basePath: '/api',
+    schemes: ['https'],
+    paths: {
+      '/users/{id}': { get: { operationId: 'getUser', tags: ['U'], parameters: [{ name: 'id', in: 'path', required: true, type: 'string' }], responses: { 200: { description: 'ok' } } } },
+      '/users/me': { get: { operationId: 'me', tags: ['U'], responses: { 200: { description: 'ok' } } } },
+    },
+  };
+  const parsed = parseSwaggerSpec(doc as any, 'https://h/swagger.json');
+  assert.equal(findMatchingSwaggerEndpoint(parsed, 'GET', 'https://other/api/users/me', 'Saved request')?.path, '/users/me');
+  // Concrete ids still resolve through the template pass.
+  assert.equal(findMatchingSwaggerEndpoint(parsed, 'GET', 'https://other/api/users/42', 'Saved request')?.path, '/users/:id');
+});
