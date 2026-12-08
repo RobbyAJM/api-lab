@@ -30,6 +30,8 @@ import {
   stepEditorHeight,
 } from '../../utils/editorResize';
 import { VariableHoverCard } from './VariableHoverCard';
+import { useWorkflowVariableContext } from './WorkflowVariableContext';
+import { withExtraVariableKeys } from '../../utils/variableResolution';
 import { CompletionMenu } from './CompletionMenu';
 import { ChevronDown, ChevronRight } from 'lucide-react';
 import type { Environment, VariableResponse } from '@api-lab/api-types';
@@ -152,7 +154,16 @@ export const JsonEditor: React.FC<JsonEditorProps> = ({
   });
 
   const activeEnv = environments.find((e) => e.id === activeEnvironmentId);
-  const effectiveVars = variables !== undefined ? variables : envVars;
+  const workflowVars = useWorkflowVariableContext();
+  // Workflow variables (incl. values extracted by nodes that have not run yet) count as defined.
+  const effectiveVars = useMemo(
+    () =>
+      withExtraVariableKeys(
+        variables !== undefined ? variables : envVars,
+        workflowVars?.keys
+      ) as VariableSource,
+    [variables, envVars, workflowVars?.keys]
+  );
 
   function scheduleClear() {
     hoverTimer.schedule(() => {

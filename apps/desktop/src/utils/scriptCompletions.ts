@@ -74,6 +74,8 @@ const GRPC_REQUEST: readonly ScriptContext[] = ['grpc-pre', 'grpc-post'];
 const HOOK_RESPONSE: readonly ScriptContext[] = ['http-post', 'grpc-post', 'workflow-script'];
 const ANY_RESPONSE: readonly ScriptContext[] = [...HOOK_RESPONSE, 'workflow-evaluate'];
 const EVALUATE: readonly ScriptContext[] = ['workflow-evaluate'];
+/** Scripts run by the workflow runner (`pm.workflow` exists, see `workflowScriptApi.ts`). */
+const WORKFLOW: readonly ScriptContext[] = ['workflow-script', 'workflow-evaluate'];
 
 function variableStore(root: 'pm.variables' | 'pm.environment', scope: string): ScriptCompletionEntry[] {
   return [
@@ -175,6 +177,12 @@ export const BUILTIN_SCRIPT_COMPLETIONS: readonly ScriptCompletionEntry[] = [
   ...variableStore('pm.variables', 'local variables'),
   { path: 'pm.environment', kind: 'namespace', signature: 'pm.environment', doc: 'Active environment variables.' },
   ...variableStore('pm.environment', 'active environment'),
+  { path: 'pm.workflow', kind: 'namespace', signature: 'pm.workflow', doc: 'Workflow runtime API (workflow scripts only).', contexts: WORKFLOW },
+  { path: 'pm.workflow.variables', kind: 'namespace', signature: 'pm.workflow.variables', doc: 'Workflow variables. Persistent ones set here are saved into the workflow after the run.', contexts: WORKFLOW },
+  { path: 'pm.workflow.variables.get', kind: 'method', signature: 'get(key: string): string | undefined', doc: 'Current in-run value of a workflow variable.', contexts: WORKFLOW },
+  { path: 'pm.workflow.variables.set', kind: 'method', signature: 'set(key: string, value: any): void', doc: 'Sets a workflow variable for the rest of the run. Persistent variables keep the value for the next run; a script write wins over the per-run rule.', contexts: WORKFLOW },
+  { path: 'pm.workflow.variables.has', kind: 'method', signature: 'has(key: string): boolean', doc: 'True when the variable is defined in this run.', contexts: WORKFLOW },
+  { path: 'pm.workflow.variables.toObject', kind: 'method', signature: 'toObject(): Record<string, string>', doc: 'Copy of every in-run variable as a plain object.', contexts: WORKFLOW },
   { path: 'pm.test', kind: 'method', signature: 'test(name: string, fn: () => void | Promise<void>): void', doc: 'Registers a named test; it passes when every pm.expect inside succeeds.' },
   { path: 'pm.expect', kind: 'method', signature: 'expect(value: any)', doc: 'Starts an assertion chain, e.g. pm.expect(x).to.equal(1).' },
   ...chaiExpectEntries(),
@@ -500,7 +508,7 @@ export function readMemberChain(text: string, dotOffset: number): string | null 
 }
 
 const DECLARATION_BEFORE = /(?:^|[^A-Za-z0-9_$.])(?:const|let|var|function|class)\s+$/;
-const VARIABLE_ARG_CALL = /\b(?:pm\s*\.\s*(?:environment|variables)\s*\.\s*(?:get|set|has))\s*\(\s*$/;
+const VARIABLE_ARG_CALL = /\b(?:pm\s*\.\s*(?:environment|variables|workflow\s*\.\s*variables)\s*\.\s*(?:get|set|has))\s*\(\s*$/;
 
 /**
  * Suggestions at `cursor`, or null when nothing applies. `items` is already ranked

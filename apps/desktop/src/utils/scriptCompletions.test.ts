@@ -93,16 +93,24 @@ test('signatureType', () => {
 
 test('registerScriptCompletions: adds and removes entries', () => {
   const remove = registerScriptCompletions([
-    { path: 'pm.workflow', kind: 'namespace', signature: 'pm.workflow', doc: 'Workflow API.', contexts: ['workflow-evaluate'] },
-    { path: 'pm.workflow.display', kind: 'namespace', signature: 'display', doc: 'Display.', contexts: ['workflow-evaluate'] },
+    { path: 'pm.sandbox', kind: 'namespace', signature: 'pm.sandbox', doc: 'Test API.', contexts: ['workflow-evaluate'] },
+    { path: 'pm.sandbox.display', kind: 'namespace', signature: 'display', doc: 'Display.', contexts: ['workflow-evaluate'] },
   ]);
   try {
-    assert.deepEqual(labels('pm.workflow.|', 'workflow-evaluate'), ['display']);
-    assert.ok(!labels('pm.|', 'http-pre')!.includes('workflow'));
+    assert.deepEqual(labels('pm.sandbox.|', 'workflow-evaluate'), ['display']);
+    assert.ok(!labels('pm.|', 'http-pre')!.includes('sandbox'));
   } finally {
     remove();
   }
-  assert.equal(labels('pm.workflow.|', 'workflow-evaluate'), null);
+  assert.equal(labels('pm.sandbox.|', 'workflow-evaluate'), null);
+});
+
+test('pm.workflow.variables: workflow contexts only, with variable-name arguments', () => {
+  assert.deepEqual(labels('pm.workflow.|', 'workflow-script'), ['variables']);
+  assert.deepEqual(labels('pm.workflow.variables.|', 'workflow-evaluate'), ['get', 'set', 'has', 'toObject']);
+  assert.deepEqual(labels("pm.workflow.variables.set('|", 'workflow-script', ['counter']), ['counter']);
+  assert.ok(!labels('pm.|', 'http-pre')!.includes('workflow'));
+  assert.ok(labels('pm.|', 'workflow-script')!.includes('workflow'));
 });
 
 test('scanScriptState: strings, templates and comments', () => {

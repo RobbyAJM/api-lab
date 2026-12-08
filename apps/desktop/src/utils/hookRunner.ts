@@ -1,3 +1,5 @@
+import { createPmWorkflowApi } from './workflowScriptApi.ts';
+
 export interface HookTestResult {
   name: string;
   passed: boolean;
@@ -51,6 +53,8 @@ export interface HookExecutionResult<TReq> {
   variables: Record<string, string>;
   environmentUpdates?: Record<string, string>;
   localUpdates?: Record<string, string>;
+  /** `pm.workflow.variables.set` writes (only when run with `{ workflow: true }`). */
+  workflowUpdates?: Record<string, string>;
   tests: HookTestResult[];
   logs: string[];
   error?: string;
@@ -70,6 +74,11 @@ function collectLocalDirectUpdates(
   }
 }
 
+export interface HookRunOptions {
+  /** Expose `pm.workflow` (workflow runner scripts only). */
+  workflow?: boolean;
+}
+
 function isGrpcResponse(res: any): res is GrpcResponseContext {
   return 'status_message' in res || ('metadata' in res && !('headers' in res));
 }
@@ -81,7 +90,8 @@ function isGrpcResponse(res: any): res is GrpcResponseContext {
 export async function runBeforeHook<TReq extends HookRequestContext>(
   script: string,
   request: TReq,
-  variables: Record<string, string>
+  variables: Record<string, string>,
+  options?: HookRunOptions
 ): Promise<HookExecutionResult<TReq>> {
   if (!script || !script.trim()) {
     return {
@@ -99,6 +109,7 @@ export async function runBeforeHook<TReq extends HookRequestContext>(
   const varMap = { ...variables };
   const environmentUpdates: Record<string, string> = {};
   const localUpdates: Record<string, string> = {};
+  const workflowUpdates: Record<string, string> | undefined = options?.workflow ? {} : undefined;
   const tests: HookTestResult[] = [];
   const logs: string[] = [];
   const pendingPromises: Promise<void>[] = [];
@@ -110,7 +121,8 @@ export async function runBeforeHook<TReq extends HookRequestContext>(
     tests,
     pendingPromises,
     environmentUpdates,
-    localUpdates
+    localUpdates,
+    workflowUpdates
   );
 
   try {
@@ -141,6 +153,7 @@ export async function runBeforeHook<TReq extends HookRequestContext>(
       variables: varMap,
       environmentUpdates,
       localUpdates,
+      workflowUpdates,
       tests,
       logs,
     };
@@ -151,6 +164,7 @@ export async function runBeforeHook<TReq extends HookRequestContext>(
       variables: varMap,
       environmentUpdates,
       localUpdates,
+      workflowUpdates,
       tests,
       logs,
       error: `Pre-request Script Error: ${err.message}`,
@@ -169,7 +183,8 @@ export async function runAfterHook<
   script: string,
   request: TReq,
   response: TRes,
-  variables: Record<string, string>
+  variables: Record<string, string>,
+  options?: HookRunOptions
 ): Promise<HookExecutionResult<TReq>> {
   if (!script || !script.trim()) {
     return {
@@ -186,6 +201,7 @@ export async function runAfterHook<
   const varMap = { ...variables };
   const environmentUpdates: Record<string, string> = {};
   const localUpdates: Record<string, string> = {};
+  const workflowUpdates: Record<string, string> | undefined = options?.workflow ? {} : undefined;
   const tests: HookTestResult[] = [];
   const logs: string[] = [];
   const pendingPromises: Promise<void>[] = [];
@@ -197,7 +213,8 @@ export async function runAfterHook<
     tests,
     pendingPromises,
     environmentUpdates,
-    localUpdates
+    localUpdates,
+    workflowUpdates
   );
 
   try {
@@ -229,6 +246,7 @@ export async function runAfterHook<
       variables: varMap,
       environmentUpdates,
       localUpdates,
+      workflowUpdates,
       tests,
       logs,
     };
@@ -239,6 +257,7 @@ export async function runAfterHook<
       variables: varMap,
       environmentUpdates,
       localUpdates,
+      workflowUpdates,
       tests,
       logs,
       error: `Post-response Script Error: ${err.message}`,
@@ -480,7 +499,8 @@ function buildPmContext(
   tests: HookTestResult[],
   pendingPromises?: Promise<void>[],
   environmentUpdates?: Record<string, string>,
-  localUpdates?: Record<string, string>
+  localUpdates?: Record<string, string>,
+  workflowUpdates?: Record<string, string>
 ) {
   let currentAssertionCount = 0;
   const countAssertion = () => {
@@ -645,6 +665,7 @@ function buildPmContext(
       }
     },
     expect: (val: any) => createExpectation(val, countAssertion),
+    ...(workflowUpdates ? { workflow: createPmWorkflowApi(varMap, { localUpdates, workflowUpdates }) } : {}),
   };
 
   return pm;

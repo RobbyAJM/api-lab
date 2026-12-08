@@ -29,6 +29,8 @@ export interface WorkflowAssertionEvaluation {
   updatedVariables: Record<string, string>;
   environmentUpdates?: Record<string, string>;
   localUpdates?: Record<string, string>;
+  /** `pm.workflow.variables.set` writes (persistent write-back candidates). */
+  workflowUpdates?: Record<string, string>;
 }
 
 function valueTypeName(val: any): string {
@@ -265,6 +267,7 @@ export async function evaluateAssertions(
   let updatedVariables: Record<string, string> = { ...ctx.variables };
   const environmentUpdates: Record<string, string> = {};
   const localUpdates: Record<string, string> = {};
+  const workflowUpdates: Record<string, string> = {};
 
   const script = options?.script?.trim();
   if (script) {
@@ -289,7 +292,7 @@ export async function evaluateAssertions(
       response_size_bytes: output?.response_size_bytes ?? 0,
     };
 
-    const hookRes = await runAfterHook(script, fakeReq, fakeRes, mergedVars);
+    const hookRes = await runAfterHook(script, fakeReq, fakeRes, mergedVars, { workflow: true });
     logs.push(...hookRes.logs);
 
     // Preserve any variables written by pm.variables.set / pm.environment.set
@@ -303,6 +306,9 @@ export async function evaluateAssertions(
     }
     if (hookRes.localUpdates) {
       Object.assign(localUpdates, hookRes.localUpdates);
+    }
+    if (hookRes.workflowUpdates) {
+      Object.assign(workflowUpdates, hookRes.workflowUpdates);
     }
 
     if (hookRes.error) {
@@ -347,5 +353,6 @@ export async function evaluateAssertions(
     updatedVariables,
     environmentUpdates,
     localUpdates,
+    workflowUpdates,
   };
 }

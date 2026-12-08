@@ -98,6 +98,59 @@ export function resolveVariableMeta(
   return result;
 }
 
+/** What a hover card shows for a workflow variable (`{{token}}` from a Start node / extractor). */
+export interface WorkflowVariableHoverInfo {
+  key: string;
+  value: string;
+  /** No value yet: the producing node has not run. */
+  pending: boolean;
+  /** e.g. "Filled when Login runs". */
+  note?: string;
+  type: 'persistent' | 'temporary';
+  origin: 'workflow' | 'start' | 'extracted' | 'script';
+  /** Start node or producing node label. */
+  sourceLabel?: string;
+  /** Extractor path, e.g. `body.json.token`. */
+  sourcePath?: string;
+}
+
+export type WorkflowVariableLookup = (key: string) => WorkflowVariableHoverInfo | undefined;
+
+export type VariableHoverResolution =
+  | { kind: 'workflow'; workflow: WorkflowVariableHoverInfo }
+  | { kind: 'environment'; meta: ResolvedVariableDetail };
+
+/**
+ * Resolves what a `{{key}}` hover card shows: workflow variables first (they override the
+ * environment during runs), then the environment / provided variables.
+ */
+export function resolveVariableHover(
+  key: string,
+  options: {
+    workflow?: WorkflowVariableLookup | null;
+    variables?: VariableSource | VariableResponse[] | null;
+    activeEnv?: { id?: string; name?: string } | null;
+  }
+): VariableHoverResolution {
+  const workflow = options.workflow?.(key);
+  if (workflow) return { kind: 'workflow', workflow };
+  return { kind: 'environment', meta: resolveVariableMeta(key, options.variables, options.activeEnv) };
+}
+
+/** Short source description for a workflow variable hover, e.g. "Extracted · Login". */
+export function describeWorkflowVariableSource(info: WorkflowVariableHoverInfo): string {
+  switch (info.origin) {
+    case 'workflow':
+      return 'Workflow variable';
+    case 'start':
+      return info.sourceLabel ? `Start · ${info.sourceLabel}` : 'Start variable';
+    case 'extracted':
+      return info.sourceLabel ? `Extracted · ${info.sourceLabel}` : 'Extracted';
+    case 'script':
+      return info.sourceLabel ? `Script · ${info.sourceLabel}` : 'Set by script';
+  }
+}
+
 /**
  * Masks sensitive values into bullet characters.
  */

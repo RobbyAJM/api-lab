@@ -53,6 +53,12 @@ import {
   scopedVariableEntryKey,
   type WorkflowVariableScopeInfo,
 } from './workflowVariableScope.ts';
+import {
+  computePersistentVariableUpdates,
+  formatPersistentVariableUpdate,
+  type PersistentVariableUpdate,
+  type WorkflowScriptVariableSet,
+} from './workflowPersistentVariables.ts';
 
 export type WorkflowNodeRuntimeStatus =
   | 'idle'
@@ -249,6 +255,11 @@ export interface WorkflowRunResult {
   variables: Record<string, string>;
   variableEntries: Record<string, WorkflowRuntimeVariableEntry>;
   environmentUpdates: Record<string, string>;
+  /**
+   * Persistent variable values to write back into the workflow definition
+   * (see `applyPersistentVariableUpdates`).
+   */
+  persistentUpdates: PersistentVariableUpdate[];
   startedAt: string;
   finishedAt: string;
 }
@@ -474,6 +485,8 @@ export async function executeWorkflow(
   const sharedVariableEntries: Record<string, WorkflowRuntimeVariableEntry> = {};
   const sharedEnvironmentUpdates: Record<string, string> = {};
   const scopeRegistry = new WorkflowScopeRegistry(definition);
+  // Every `pm.workflow.variables.set` in run order, for persistent write-back after the run.
+  const workflowScriptSets: WorkflowScriptVariableSet[] = [];
 
   for (const item of definition.variables || []) {
     if (item.enabled !== false && item.key?.trim()) {
@@ -520,12 +533,18 @@ export async function executeWorkflow(
     targetLocalVars: Record<string, string>;
     envUpdates?: Record<string, string>;
     localUpdates?: Record<string, string>;
+    workflowUpdates?: Record<string, string>;
     source: string;
     nodeId?: string;
     ctx?: WorkflowLocalContext;
   }) => {
-    const { targetLocalVars, envUpdates, localUpdates, source, nodeId, ctx } = params;
+    const { targetLocalVars, envUpdates, localUpdates, workflowUpdates, source, nodeId, ctx } = params;
     const scope = ctx?.scope ?? GLOBAL_VARIABLE_SCOPE;
+    if (workflowUpdates) {
+      for (const [k, v] of Object.entries(workflowUpdates)) {
+        workflowScriptSets.push({ key: k, value: String(v), startNodeId: scope.startNodeId });
+      }
+    }
     const scopeVars = ctx?.scopeVars;
     let changed = false;
 
@@ -726,7 +745,7 @@ export async function executeWorkflow(
         const preScript = resolveEffectivePreScript(node, resolved?.endpoint.config);
         if (preScript.trim()) {
           const baseVars = buildMergedVariableMap(exprCtx);
-          const preRes = await runBeforeHook(preScript, httpReq, baseVars);
+          const preRes = await runBeforeHook(preScript, httpReq, baseVars, { workflow: true });
           stepLogs.push(...preRes.logs);
           for (const line of preRes.logs) emitLog('info', `[Pre] ${line}`, node.id);
 
@@ -734,6 +753,7 @@ export async function executeWorkflow(
             targetLocalVars: localCtx.variables,
             ctx: localCtx,
             envUpdates: preRes.environmentUpdates,
+            workflowUpdates: preRes.workflowUpdates,
             localUpdates: preRes.localUpdates,
             source: `Pre-script · ${node.data.label}`,
             nodeId: node.id,
@@ -786,7 +806,7 @@ export async function executeWorkflow(
             ...exprCtx,
             variables: localCtx.variables,
           });
-          const postRes = await runAfterHook(postScript, httpReq, resp, prePostVars);
+          const postRes = await runAfterHook(postScript, httpReq, resp, prePostVars, { workflow: true });
           stepLogs.push(...postRes.logs);
           for (const line of postRes.logs) emitLog('info', `[Post] ${line}`, node.id);
 
@@ -794,6 +814,7 @@ export async function executeWorkflow(
             targetLocalVars: localCtx.variables,
             ctx: localCtx,
             envUpdates: postRes.environmentUpdates,
+            workflowUpdates: postRes.workflowUpdates,
             localUpdates: postRes.localUpdates,
             source: `Post-script · ${node.data.label}`,
             nodeId: node.id,
@@ -855,6 +876,7 @@ export async function executeWorkflow(
           targetLocalVars: localCtx.variables,
           ctx: localCtx,
           envUpdates: evalRes.environmentUpdates,
+          workflowUpdates: evalRes.workflowUpdates,
           localUpdates: evalRes.localUpdates,
           source: `Assert · ${node.data.label}`,
           nodeId: node.id,
@@ -986,7 +1008,7 @@ export async function executeWorkflow(
         const preScript = resolveEffectivePreScript(node, resolved.endpoint.config);
         if (preScript.trim()) {
           const baseVars = buildMergedVariableMap(exprCtx);
-          const preRes = await runBeforeHook(preScript, grpcReq, baseVars);
+          const preRes = await runBeforeHook(preScript, grpcReq, baseVars, { workflow: true });
           stepLogs.push(...preRes.logs);
           for (const line of preRes.logs) emitLog('info', `[Pre] ${line}`, node.id);
 
@@ -994,6 +1016,7 @@ export async function executeWorkflow(
             targetLocalVars: localCtx.variables,
             ctx: localCtx,
             envUpdates: preRes.environmentUpdates,
+            workflowUpdates: preRes.workflowUpdates,
             localUpdates: preRes.localUpdates,
             source: `Pre-script · ${node.data.label}`,
             nodeId: node.id,
@@ -1040,7 +1063,7 @@ export async function executeWorkflow(
             ...exprCtx,
             variables: localCtx.variables,
           });
-          const postRes = await runAfterHook(postScript, grpcReq, resp, prePostVars);
+          const postRes = await runAfterHook(postScript, grpcReq, resp, prePostVars, { workflow: true });
           stepLogs.push(...postRes.logs);
           for (const line of postRes.logs) emitLog('info', `[Post] ${line}`, node.id);
 
@@ -1048,6 +1071,7 @@ export async function executeWorkflow(
             targetLocalVars: localCtx.variables,
             ctx: localCtx,
             envUpdates: postRes.environmentUpdates,
+            workflowUpdates: postRes.workflowUpdates,
             localUpdates: postRes.localUpdates,
             source: `Post-script · ${node.data.label}`,
             nodeId: node.id,
@@ -1107,6 +1131,7 @@ export async function executeWorkflow(
           targetLocalVars: localCtx.variables,
           ctx: localCtx,
           envUpdates: evalRes.environmentUpdates,
+          workflowUpdates: evalRes.workflowUpdates,
           localUpdates: evalRes.localUpdates,
           source: `Assert · ${node.data.label}`,
           nodeId: node.id,
@@ -1310,6 +1335,7 @@ export async function executeWorkflow(
         targetLocalVars: localCtx.variables,
         ctx: localCtx,
         envUpdates: evalRes.environmentUpdates,
+        workflowUpdates: evalRes.workflowUpdates,
         localUpdates: evalRes.localUpdates,
         source: `${node.type === 'condition' ? 'Condition' : 'Assert'} · ${node.data.label}`,
         nodeId: node.id,
@@ -1409,6 +1435,7 @@ export async function executeWorkflow(
             targetLocalVars: localCtx.variables,
             ctx: localCtx,
             envUpdates: evalRes.environmentUpdates,
+            workflowUpdates: evalRes.workflowUpdates,
             localUpdates: evalRes.localUpdates,
             source: `Transform · ${node.data.label}`,
             nodeId: node.id,
@@ -1496,6 +1523,7 @@ export async function executeWorkflow(
         targetLocalVars: localCtx.variables,
         ctx: localCtx,
         envUpdates: evalOut.environmentUpdates,
+        workflowUpdates: evalOut.workflowUpdates,
         localUpdates: evalOut.localUpdates,
         source: `Evaluate · ${node.data.label}`,
         nodeId: node.id,
@@ -1891,12 +1919,13 @@ export async function executeWorkflow(
     const preScript = resolveEffectivePreScript(node, resolved.endpoint.config);
     if (preScript.trim()) {
       const baseVars = buildMergedVariableMap(exprCtx);
-      const preRes = await runBeforeHook(preScript, grpcReq, baseVars);
+      const preRes = await runBeforeHook(preScript, grpcReq, baseVars, { workflow: true });
       for (const line of preRes.logs) emitLog('info', `[Pre] ${line}`, node.id);
       recordVariableUpdates({
         targetLocalVars: localCtx.variables,
         ctx: localCtx,
         envUpdates: preRes.environmentUpdates,
+        workflowUpdates: preRes.workflowUpdates,
         localUpdates: preRes.localUpdates,
         source: `Pre-script · ${node.data.label}`,
         nodeId: node.id,
@@ -1990,6 +2019,7 @@ export async function executeWorkflow(
             targetLocalVars: isolatedVars,
             ctx: localCtx,
             envUpdates: assertRes.environmentUpdates,
+            workflowUpdates: assertRes.workflowUpdates,
             localUpdates: assertRes.localUpdates,
             source: `Assert · ${node.data.label}`,
             nodeId: node.id,
@@ -2319,6 +2349,7 @@ export async function executeWorkflow(
             targetLocalVars: isolatedVars,
             ctx: localCtx,
             envUpdates: assertRes.environmentUpdates,
+            workflowUpdates: assertRes.workflowUpdates,
             localUpdates: assertRes.localUpdates,
             source: `Assert · ${node.data.label}`,
             nodeId: node.id,
@@ -2580,6 +2611,12 @@ export async function executeWorkflow(
     options.signal.removeEventListener('abort', onAbort);
   }
 
+  const persistent = computePersistentVariableUpdates(definition, workflowScriptSets);
+  for (const warning of persistent.warnings) emitLog('warn', `[Persistent] ${warning}`);
+  for (const update of persistent.updates) {
+    emitLog('info', `[Persistent] ${formatPersistentVariableUpdate(update)}`);
+  }
+
   const finishedAt = new Date().toISOString();
   const durationMs = Date.now() - startPerf;
   const finalStatus: WorkflowRunStatus = options.signal.aborted
@@ -2612,6 +2649,7 @@ export async function executeWorkflow(
     variables: { ...sharedVariables },
     variableEntries: { ...sharedVariableEntries },
     environmentUpdates: { ...sharedEnvironmentUpdates },
+    persistentUpdates: persistent.updates,
     startedAt,
     finishedAt,
   };
