@@ -26,13 +26,16 @@ export interface SpecModel {
   style?: SpecTypeStyle;
 }
 
-export type CompletionKind = 'field' | 'enum' | 'variable' | 'value';
+/** `method` / `property` / `namespace` are used by the script editor (see scriptCompletions.ts). */
+export type CompletionKind = 'field' | 'enum' | 'variable' | 'value' | 'method' | 'property' | 'namespace';
 
 export interface CompletionItem {
   label: string;
   kind: CompletionKind;
   /** Right-aligned muted type badge, e.g. `int32`, `enum OrderSide`, `repeated string`. */
   detail?: string;
+  /** Full signature shown above the description for the highlighted item, e.g. `get(key: string): string`. */
+  signature?: string;
   description?: string;
   required?: boolean;
 }
