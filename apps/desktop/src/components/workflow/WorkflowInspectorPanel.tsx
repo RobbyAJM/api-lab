@@ -28,7 +28,19 @@ import {
 } from 'lucide-react';
 import { apiRequest } from '../../api/client';
 import { useAppStore } from '../../store/useAppStore';
-import type { WorkflowNodeLiveState } from '../../store/useWorkflowRunStore';
+import {
+  EMPTY_WORKFLOW_RUNTIME,
+  useWorkflowRunStore,
+  type WorkflowNodeLiveState,
+} from '../../store/useWorkflowRunStore';
+import {
+  buildWorkflowVariableCatalog,
+  createWorkflowVariableLookup,
+  listWorkflowVariableKeys,
+  type WorkflowVariableCatalogGroup,
+} from '../../utils/workflowVariableCatalog';
+import { WorkflowVariableContext } from '../common/WorkflowVariableContext';
+import { WorkflowVariablesPanel } from './WorkflowVariablesPanel';
 import type { WorkflowNodeOutput } from '../../utils/workflowExpressions';
 import { formatNodeOutputBody } from '../../utils/workflowConsole';
 import { FormattedBodyViewer } from '../response/FormattedBodyViewer';
@@ -184,7 +196,36 @@ function extractEndpointMetadataList(cfg?: Record<string, any>): [string, string
   return [];
 }
 
-export const WorkflowInspectorPanel: React.FC<WorkflowInspectorPanelProps> = ({
+/**
+ * Provides workflow variables (for `{{var}}` hover / highlighting in node settings) and the
+ * variable catalog for the Workflow Variables list.
+ */
+export const WorkflowInspectorPanel: React.FC<WorkflowInspectorPanelProps> = (props) => {
+  const runtime = useWorkflowRunStore(
+    (s) => (props.workflowId ? s.runs[props.workflowId] : undefined) ?? EMPTY_WORKFLOW_RUNTIME
+  );
+  const variableCatalog = useMemo(
+    () => buildWorkflowVariableCatalog(props.definition, runtime),
+    [props.definition, runtime]
+  );
+  const variableContext = useMemo(
+    () => ({
+      lookup: createWorkflowVariableLookup(variableCatalog),
+      keys: listWorkflowVariableKeys(variableCatalog),
+    }),
+    [variableCatalog]
+  );
+  return (
+    <WorkflowVariableContext.Provider value={variableContext}>
+      <WorkflowInspectorPanelBody {...props} variableCatalog={variableCatalog} />
+    </WorkflowVariableContext.Provider>
+  );
+};
+
+const WorkflowInspectorPanelBody: React.FC<
+  WorkflowInspectorPanelProps & { variableCatalog: WorkflowVariableCatalogGroup[] }
+> = ({
+  variableCatalog,
   workflowDescription,
   definition,
   selectedNode,
@@ -375,7 +416,6 @@ export const WorkflowInspectorPanel: React.FC<WorkflowInspectorPanelProps> = ({
 
   // Workflow-level settings when no node is selected
   if (!selectedNode) {
-    const wfVars = definition.variables || [];
     const animateEdges = definition.settings?.animate_edges !== false;
     const stopOnFailure = definition.settings?.stop_on_failure !== false;
 
@@ -443,80 +483,11 @@ export const WorkflowInspectorPanel: React.FC<WorkflowInspectorPanelProps> = ({
             </label>
           </div>
 
-          {/* Workflow-level variables */}
-          <div className="space-y-2 border-t border-zinc-800/70 pt-3">
-            <div className="flex items-center justify-between">
-              <span className="text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
-                Workflow Variables
-              </span>
-              <button
-                type="button"
-                onClick={() =>
-                  onUpdateDefinition((prev) => ({
-                    ...prev,
-                    variables: [
-                      ...(prev.variables || []),
-                      { id: createWorkflowId('var'), key: '', value: '', enabled: true },
-                    ],
-                  }))
-                }
-                className="flex items-center gap-1 px-1.5 py-0.5 rounded-[4px] text-[10px] bg-zinc-900 hover:bg-zinc-800 text-zinc-300 border border-zinc-800"
-              >
-                <Plus size={10} />
-                Add
-              </button>
-            </div>
-            {wfVars.length === 0 ? (
-              <p className="text-[11px] text-zinc-500">
-                Variables defined here override workspace environment variables during runs.
-              </p>
-            ) : (
-              <div className="space-y-1.5">
-                {wfVars.map((v, idx) => (
-                  <div key={v.id} className="flex items-center gap-1">
-                    <input
-                      value={v.key}
-                      onChange={(e) =>
-                        onUpdateDefinition((prev) => ({
-                          ...prev,
-                          variables: (prev.variables || []).map((item, i) =>
-                            i === idx ? { ...item, key: e.target.value } : item
-                          ),
-                        }))
-                      }
-                      placeholder="key"
-                      className="w-28 bg-zinc-900 border border-zinc-800 rounded-[4px] px-2 py-1 text-[11px] font-mono text-zinc-200 focus:outline-none focus:border-zinc-700"
-                    />
-                    <input
-                      value={v.value}
-                      onChange={(e) =>
-                        onUpdateDefinition((prev) => ({
-                          ...prev,
-                          variables: (prev.variables || []).map((item, i) =>
-                            i === idx ? { ...item, value: e.target.value } : item
-                          ),
-                        }))
-                      }
-                      placeholder="value"
-                      className="flex-1 min-w-0 bg-zinc-900 border border-zinc-800 rounded-[4px] px-2 py-1 text-[11px] font-mono text-zinc-200 focus:outline-none focus:border-zinc-700"
-                    />
-                    <button
-                      type="button"
-                      onClick={() =>
-                        onUpdateDefinition((prev) => ({
-                          ...prev,
-                          variables: (prev.variables || []).filter((_, i) => i !== idx),
-                        }))
-                      }
-                      className="p-1 text-zinc-500 hover:text-red-400"
-                    >
-                      <Trash2 size={11} />
-                    </button>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
+          <WorkflowVariablesPanel
+            definition={definition}
+            groups={variableCatalog}
+            onUpdateDefinition={onUpdateDefinition}
+          />
 
           <div className="border-t border-zinc-800/70 pt-3 flex items-center justify-between">
             <span className="text-[11px] text-zinc-400">

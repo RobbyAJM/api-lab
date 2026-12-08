@@ -1,4 +1,4 @@
-import React, { useRef, useState, useEffect } from 'react';
+import React, { useRef, useState, useEffect, useMemo } from 'react';
 import { Eye, EyeOff } from 'lucide-react';
 import { useQuery } from '@tanstack/react-query';
 import { useAppStore } from '../../store/useAppStore';
@@ -6,6 +6,8 @@ import { apiRequest } from '../../api/client';
 import { tokenizeVariables, getVariableTokenClassName, type VariableSource } from '../../utils/variableHighlight';
 import { findHoveredVariableToken, createHoverTimerController, type BoundingBox } from '../../utils/variableHover';
 import { VariableHoverCard } from './VariableHoverCard';
+import { useWorkflowVariableContext } from './WorkflowVariableContext';
+import { withExtraVariableKeys } from '../../utils/variableResolution';
 import { CompletionMenu } from './CompletionMenu';
 import { filterCompletionItems, type CompletionItem } from '../../utils/specCompletion';
 import type { Environment, VariableResponse } from '@api-lab/api-types';
@@ -77,7 +79,16 @@ export const VariableInput: React.FC<VariableInputProps> = ({
   const activeEnv = environments.find((e) => e.id === activeEnvironmentId);
 
   // Prefer provided variables if explicitly given; otherwise use envVars
-  const effectiveVars = variables !== undefined ? variables : envVars;
+  const workflowVars = useWorkflowVariableContext();
+  // Workflow variables (incl. values extracted by nodes that have not run yet) count as defined.
+  const effectiveVars = useMemo(
+    () =>
+      withExtraVariableKeys(
+        variables !== undefined ? variables : envVars,
+        workflowVars?.keys
+      ) as VariableSource,
+    [variables, envVars, workflowVars?.keys]
+  );
 
   function getVariableNames(): string[] {
     if (Array.isArray(effectiveVars)) return effectiveVars.map((v) => v.key);

@@ -173,6 +173,7 @@ import { EndpointConflictAlert } from '../request/EndpointConflictAlert';
 import { useWorkflowCollab } from '../../hooks/useWorkflowCollab';
 import { clientToFlowPoint } from '../../utils/workflowCollab';
 import { effectiveValue } from '../../utils/variableResolution';
+import { applyPersistentVariableUpdates } from '../../utils/workflowPersistentVariables';
 
 const NODE_TYPES = {
   workflowNode: WorkflowNodeCard,
@@ -1439,6 +1440,15 @@ const WorkflowEditorInner: React.FC<{ workflow: Workflow }> = ({ workflow }) => 
         envVariables: envMap,
         adapter,
         onFinished: (result) => {
+          // Persistent variables: write the new values back into the definition so they
+          // survive the run and reach the server / collaborators via the normal save + collab path.
+          if (result.persistentUpdates?.length) {
+            updateDefinition(
+              (prev) => applyPersistentVariableUpdates(prev, result.persistentUpdates),
+              { recordHistory: true }
+            );
+          }
+
           const envUpdates = result.environmentUpdates || {};
           const envKeys = Object.keys(envUpdates);
           if (envKeys.length > 0) {
@@ -1518,6 +1528,7 @@ const WorkflowEditorInner: React.FC<{ workflow: Workflow }> = ({ workflow }) => 
     markEnvironmentVarsSynced,
     appendLog,
     showToast,
+    updateDefinition,
   ]);
 
   const handleDeleteRun = useCallback(

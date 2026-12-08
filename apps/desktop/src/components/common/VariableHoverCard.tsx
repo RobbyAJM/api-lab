@@ -2,6 +2,8 @@ import React, { useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useAppStore } from '../../store/useAppStore';
 import {
+  describeWorkflowVariableSource,
+  resolveVariableHover,
   resolveVariableMeta,
   maskSensitiveValue,
   calculateHoverCardPosition,
@@ -14,6 +16,7 @@ import {
 } from '../../utils/overlayMotion';
 import type { VariableResponse } from '@api-lab/api-types';
 import type { VariableSource } from '../../utils/variableHighlight';
+import { useWorkflowVariableContext } from './WorkflowVariableContext';
 import {
   Lock,
   Eye,
@@ -48,10 +51,17 @@ export const VariableHoverCard: React.FC<VariableHoverCardProps> = ({
   const [revealed, setRevealed] = useState(false);
   const [copied, setCopied] = useState(false);
 
-  const meta = resolveVariableMeta(varName, variables, activeEnv);
+  const workflowVars = useWorkflowVariableContext();
+  const resolution = resolveVariableHover(varName, {
+    workflow: workflowVars?.lookup,
+    variables,
+    activeEnv,
+  });
+  const workflowVar = resolution.kind === 'workflow' ? resolution.workflow : null;
+  const meta = resolution.kind === 'environment' ? resolution.meta : resolveVariableMeta(varName, null, activeEnv);
 
   const cardWidth = 290;
-  const cardHeight = meta.exists ? (meta.isLocal ? 150 : 130) : 110;
+  const cardHeight = workflowVar ? 120 : meta.exists ? (meta.isLocal ? 150 : 130) : 110;
 
   const pos = calculateHoverCardPosition(
     rect,
@@ -63,8 +73,9 @@ export const VariableHoverCard: React.FC<VariableHoverCardProps> = ({
   );
 
   function handleCopy() {
-    if (!meta.value) return;
-    navigator.clipboard.writeText(meta.value).then(() => {
+    const text = workflowVar ? workflowVar.value : meta.value;
+    if (!text) return;
+    navigator.clipboard.writeText(text).then(() => {
       setCopied(true);
       setTimeout(() => setCopied(false), 1500);
     });
@@ -132,14 +143,46 @@ export const VariableHoverCard: React.FC<VariableHoverCardProps> = ({
           )}
         </div>
 
-        {meta.environmentName && (
-          <span className="text-zinc-400 text-[10px] font-mono truncate max-w-[100px]">
-            {meta.environmentName}
+        {workflowVar ? (
+          <span className="text-zinc-400 text-[10px] font-mono flex-shrink-0">
+            {workflowVar.type}
           </span>
+        ) : (
+          meta.environmentName && (
+            <span className="text-zinc-400 text-[10px] font-mono truncate max-w-[100px]">
+              {meta.environmentName}
+            </span>
+          )
         )}
       </div>
 
-      {/* Body: Value or Undefined notice */}
+      {workflowVar ? (
+        <div className="p-2.5 space-y-1.5">
+          <div className="text-[10px] text-zinc-400">{describeWorkflowVariableSource(workflowVar)}</div>
+          <div className="flex items-center justify-between bg-zinc-900/80 border border-zinc-800/80 rounded px-2 py-1 font-mono text-[11px] text-zinc-200">
+            <span className="truncate flex-1 select-text">
+              {workflowVar.value || <span className="text-zinc-500 italic">&lt;empty&gt;</span>}
+            </span>
+            <button
+              type="button"
+              onClick={handleCopy}
+              disabled={!workflowVar.value}
+              className="ml-1.5 p-1 text-zinc-400 hover:text-zinc-200 rounded hover:bg-zinc-800 transition disabled:opacity-30 cursor-pointer flex-shrink-0"
+              title="Copy variable value"
+            >
+              {copied ? <Check size={11} className="text-emerald-400" /> : <Copy size={11} />}
+            </button>
+          </div>
+          {workflowVar.note && (
+            <div className="text-[10px] text-zinc-400">{workflowVar.note}</div>
+          )}
+          {workflowVar.sourcePath && (
+            <div className="font-mono text-[10px] text-zinc-500 truncate" title={workflowVar.sourcePath}>
+              {workflowVar.sourcePath}
+            </div>
+          )}
+        </div>
+      ) : (
       <div className="p-2.5 space-y-2">
         {meta.exists ? (
           <div>
@@ -222,6 +265,7 @@ export const VariableHoverCard: React.FC<VariableHoverCardProps> = ({
           </button>
         </div>
       </div>
+      )}
       </div>
     </div>,
     document.body

@@ -523,11 +523,29 @@ export interface WorkflowExtractorRule {
   source: string;
 }
 
+/**
+ * `temporary` (default): reset to its defined value at the start of every run.
+ * `persistent`: the value survives runs and is written back into the workflow definition
+ * after each run (via its `rule` and/or `pm.workflow.variables.set`).
+ */
+export type WorkflowVariableType = 'temporary' | 'persistent';
+
+/** Built-in update applied to a persistent variable after each run. */
+export interface WorkflowVariableRule {
+  type: 'increment';
+  /** Amount added to the numeric value after each run (may be negative). */
+  step: number;
+}
+
 export interface WorkflowVariableItem {
   id: string;
   key: string;
   value: string;
   enabled?: boolean;
+  /** Missing = `temporary` (back-compat with definitions saved before variable types). */
+  type?: WorkflowVariableType;
+  /** Only used when `type === 'persistent'`. */
+  rule?: WorkflowVariableRule | null;
 }
 
 export interface WorkflowMultipartFileBinding {

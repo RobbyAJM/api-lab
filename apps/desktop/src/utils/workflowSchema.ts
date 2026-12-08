@@ -9,6 +9,7 @@ import type {
   WorkspaceEndpointSummary,
 } from '@api-lab/api-types';
 import { getLoopBoundaryViolation, LOOP_DEFAULT_COUNT } from './workflowLoop.ts';
+import { canonicalizeWorkflowVariableItem } from './workflowPersistentVariables.ts';
 
 export const WORKFLOW_MAX_FILE_BYTES = 512 * 1024;
 export const WORKFLOW_MAX_FILES_PER_WORKFLOW = 20;
@@ -835,7 +836,10 @@ export function normalizeWorkflowDefinitionForDirtyCheck(
         ...(n.parentId ? { parentId: n.parentId } : {}),
         ...(n.width !== undefined ? { width: Math.round(n.width) } : {}),
         ...(n.height !== undefined ? { height: Math.round(n.height) } : {}),
-        data: n.data || {},
+        data:
+          n.type === 'start' && Array.isArray(n.data?.variables)
+            ? { ...n.data, variables: n.data.variables.map(canonicalizeWorkflowVariableItem) }
+            : n.data || {},
       })),
       edges: (safe.edges || []).map((e) => ({
         id: e.id,
@@ -845,7 +849,7 @@ export function normalizeWorkflowDefinitionForDirtyCheck(
         targetHandle: e.targetHandle ?? null,
         label: e.label ?? '',
       })),
-      variables: safe.variables || [],
+      variables: (safe.variables || []).map(canonicalizeWorkflowVariableItem),
       settings: safe.settings || {},
     })
   );
