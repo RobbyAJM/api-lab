@@ -4,14 +4,21 @@ import {
   SCHEDULER_HEARTBEAT_MS,
   canRetryFailedScheduledCheck,
   getMsUntilNextCheck,
-  shouldRunScheduledCheck,
+  shouldRunAutoCheck,
 } from '../utils/updateScheduler';
 import { isTauriRuntime } from '../utils/appVersion';
 
 /**
- * Schedules automatic hourly update checks, measured from the last completed check
- * (scheduled or manual). If API Lab is opened (or wakes from sleep) more than an hour
- * after the last check, triggers immediately. Uses a 60s heartbeat + exact short timer
+ * Whether the one-off launch check has been triggered in this app process. Module-level
+ * (not a ref) so StrictMode double effects and remounts don't re-trigger it.
+ */
+let launchCheckDone = false;
+
+/**
+ * Schedules automatic update checks. The first evaluation after API Lab opens checks
+ * immediately, regardless of when the previous session last checked; after that, checks
+ * run hourly, measured from the last completed check (scheduled or manual). If the app
+ * wakes from sleep more than an hour after the last check, triggers immediately. Uses a 60s heartbeat + exact short timer
  * + focus/visibility/online listeners to stay resilient across OS sleep.
  */
 export function useAutoUpdateScheduler(): void {
@@ -45,11 +52,14 @@ export function useAutoUpdateScheduler(): void {
       }
 
       const now = new Date();
-      if (shouldRunScheduledCheck(now, state.lastCheckedAt, state.autoCheckEnabled)) {
+      if (
+        shouldRunAutoCheck(now, state.lastCheckedAt, state.autoCheckEnabled, launchCheckDone)
+      ) {
         if (
           bypassRetryCooldown ||
           canRetryFailedScheduledCheck(now.getTime(), state.lastFailedAutoAttemptAt)
         ) {
+          launchCheckDone = true;
           void state.checkForUpdates({ source: 'scheduled' });
         }
         return;
