@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import type { CollectionFolder, CollectionSettings, ScriptPhase } from '@api-lab/api-types';
 import { JavaScriptEditor } from '../common/JavaScriptEditor';
+import { ScriptChainList } from '../common/ScriptChainList';
 import {
   SCRIPT_PHASES,
   SCRIPT_PHASE_LABELS,
@@ -25,8 +26,6 @@ const PLACEHOLDERS: Record<ScriptPhase, string> = {
   before_response: '// Runs after the response arrives, before After Response scripts',
   post_response: '// Tests and response handlers for every request in this scope (pm.test, pm.response)',
 };
-
-const SOURCE_LABEL = { collection: 'Collection', folder: 'Folder', request: 'Request' } as const;
 
 /**
  * Scripts tab body for collection and folder settings dialogs: Pre Request /
@@ -114,22 +113,11 @@ export const ScriptSettingsPanel: React.FC<ScriptSettingsPanelProps> = ({
             No {SCRIPT_PHASE_LABELS[phase]} scripts at this level or above. Request scripts still run.
           </div>
         ) : (
-          <ol className="border border-zinc-800 rounded divide-y divide-zinc-800/80 font-mono text-[11px]">
-            {chain.map((item, index) => {
-              const own = isOwn(item.sourceType, item.sourceId);
-              return (
-                <li key={item.id} className={`flex items-center gap-2 px-2 py-1 ${own ? 'bg-zinc-900' : ''}`}>
-                  <span className="w-4 text-right text-zinc-500 tabular-nums">{index + 1}</span>
-                  <span className="w-16 text-zinc-500 font-sans">{SOURCE_LABEL[item.sourceType]}</span>
-                  <span className={`flex-1 truncate ${own ? 'text-zinc-100' : 'text-zinc-300'}`}>
-                    {item.sourceName}
-                    {own && <span className="ml-1.5 font-sans text-[10px] text-primary">this level</span>}
-                  </span>
-                  <span className="text-zinc-400 tabular-nums">p {item.priority}</span>
-                </li>
-              );
-            })}
-          </ol>
+          <ScriptChainList
+            chain={chain}
+            isHighlighted={(item) => isOwn(item.sourceType, item.sourceId)}
+            highlightLabel="this level"
+          />
         )}
         <p className="mt-1 text-[10px] text-zinc-500">
           Each request's own script joins this order using its own priority (default 0).

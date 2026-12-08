@@ -100,7 +100,8 @@ export function countScriptOverrides(data: WorkflowNodeData): number {
   const beforeRes =
     data.before_response_script_mode && data.before_response_script_mode !== 'inherit' ? 1 : 0;
   const post = data.post_script_mode && data.post_script_mode !== 'inherit' ? 1 : 0;
-  return pre + beforeRes + post;
+  const disabledInherited = data.disabled_inherited_scripts?.length ? 1 : 0;
+  return pre + beforeRes + post + disabledInherited;
 }
 
 export interface VarsAssertCounts {

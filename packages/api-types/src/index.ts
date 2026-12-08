@@ -675,6 +675,12 @@ export interface WorkflowNodeData {
   override_before_response_script?: string;
   post_script_mode?: WorkflowScriptOverrideMode;
   override_post_script?: string;
+  /**
+   * Global-script chain entries switched off on this node, by id
+   * `<sourceType>:<sourceId>:<phase>` (e.g. `collection:<id>:pre_request`). Everything
+   * not listed runs (checked by default).
+   */
+  disabled_inherited_scripts?: string[];
 
   /** Stream / FIX listener settings */
   on_logon_messages?: string[];

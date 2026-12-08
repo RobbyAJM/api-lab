@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import type {
+  Collection,
+  CollectionFolder,
   HttpAuth,
   SavedResponse,
   WorkflowAssertionOperator,
@@ -47,6 +49,12 @@ import { JsonEditor } from '../common/JsonEditor';
 import { ResponsePathCombobox } from './ResponsePathCombobox';
 import { SCRIPT_SUB_TABS, getScriptSnippets } from '../request/ScriptEditorPane';
 import { ScriptDictionaryButton } from '../request/ScriptDictionary';
+import { ScriptChainList } from '../common/ScriptChainList';
+import { SCRIPT_PHASE_LABELS, scriptPhaseFromSubTab } from '../../utils/scriptChain';
+import {
+  resolveWorkflowNodeScriptChain,
+  toggleDisabledInheritedScript,
+} from '../../utils/workflowRequestBuilders';
 import {
   createWorkflowId,
   formatEndpointSummaryTarget,
@@ -366,6 +374,22 @@ const WorkflowInspectorPanelBody: React.FC<
     },
     enabled: Boolean(sampleEndpointId) && tab === 'assert',
     staleTime: 30_000,
+  });
+
+  // Collection + folders of the bound endpoint, for the inherited global-script list (Scripts tab).
+  // Same query keys as the request editors, so the cache is shared.
+  const scriptsCollectionId =
+    workspaceEndpoints.find((ep) => ep.id === selectedNode?.data?.endpoint_id)?.collection_id || '';
+  const scriptsTabOpen = tab === 'scripts' && Boolean(scriptsCollectionId);
+  const { data: scriptsCollection } = useQuery<Collection>({
+    queryKey: ['collection', scriptsCollectionId],
+    queryFn: () => apiRequest<Collection>(`/collections/${scriptsCollectionId}`),
+    enabled: scriptsTabOpen,
+  });
+  const { data: scriptsFolders = [] } = useQuery<CollectionFolder[]>({
+    queryKey: ['folders', scriptsCollectionId],
+    queryFn: () => apiRequest<CollectionFolder[]>(`/collections/${scriptsCollectionId}/folders`),
+    enabled: scriptsTabOpen,
   });
 
   const sampleResponse = useMemo(() => {
@@ -2240,6 +2264,17 @@ const WorkflowInspectorPanelBody: React.FC<
               const setVal = (nextVal: string) => {
                 onUpdateNodeData(node.id, { [valueKey]: nextVal } as Partial<WorkflowNodeData>);
               };
+              // Global-script chain for this phase, unchecked entries included (shown struck through)
+              const chainPhase = scriptPhaseFromSubTab(scriptSubTab);
+              const nodeChain = resolveWorkflowNodeScriptChain(
+                node,
+                boundEndpoint
+                  ? { endpoint: boundEndpoint, collection: scriptsCollection, folders: scriptsFolders }
+                  : null,
+                chainPhase,
+                { includeDisabled: true }
+              );
+              const disabledInherited = data.disabled_inherited_scripts || [];
 
               return (
                 <div className="space-y-3">
@@ -2264,6 +2299,39 @@ const WorkflowInspectorPanelBody: React.FC<
                         </button>
                       ))}
                     </div>
+                  </div>
+
+                  {/* Global-script chain: one checkbox per script, all checked by default */}
+                  <div className="space-y-1">
+                    <span className="text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+                      Execution Order
+                    </span>
+                    {nodeChain.length === 0 ? (
+                      <p className="text-[11px] text-zinc-500">
+                        No {SCRIPT_PHASE_LABELS[chainPhase]} scripts for this step.
+                      </p>
+                    ) : (
+                      <ScriptChainList
+                        chain={nodeChain}
+                        isHighlighted={(entry) => entry.sourceType === 'request'}
+                        highlightLabel={mode === 'inherit' ? 'endpoint' : mode === 'disable' ? undefined : mode}
+                        checkable={{
+                          disabledIds: disabledInherited,
+                          onToggle: (entryId, enabled) =>
+                            onUpdateNodeData(node.id, {
+                              disabled_inherited_scripts: toggleDisabledInheritedScript(
+                                disabledInherited,
+                                entryId,
+                                enabled
+                              ),
+                            }),
+                        }}
+                      />
+                    )}
+                    <p className="text-[10px] text-zinc-500 leading-snug">
+                      Unchecked scripts are skipped on this step only. The mode above only decides what runs in
+                      the Request slot; collection and folder scripts keep running unless unchecked.
+                    </p>
                   </div>
 
                   {/* Inherited Script Preview */}
@@ -2294,7 +2362,7 @@ const WorkflowInspectorPanelBody: React.FC<
                   {mode === 'disable' && (
                     <p className="text-[11px] text-zinc-400 bg-zinc-900/60 border border-zinc-800 rounded-[4px] px-2.5 py-2">
                       Endpoint {phaseLabel} script is disabled for this
-                      workflow step.
+                      workflow step. Collection and folder scripts still run unless unchecked above.
                     </p>
                   )}
 

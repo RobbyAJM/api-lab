@@ -6,6 +6,7 @@ import type {
   GrpcExecutionRequest,
   HttpAuth,
   HttpExecutionRequest,
+  ScriptPhase,
   WorkflowNode,
   WorkflowNodeData,
 } from '@api-lab/api-types';
@@ -20,6 +21,13 @@ import { shouldAutoDetectTls } from './grpcReflectionGenerator.ts';
 import { parseJsonWithComments, stripJsonComments } from './jsonComments.ts';
 import { convertSwaggerPathToApiPath, interpolatePathVariables } from './pathVariables.ts';
 import { normalizeFixEndpointConfig } from './fixSession.ts';
+import {
+  filterDisabledScripts,
+  getRequestScriptPriority,
+  resolveScriptChain,
+  type RequestScript,
+  type ScriptChainEntry,
+} from './scriptChain.ts';
 import {
   buildMergedVariableMap,
   interpolateWorkflowJson,
@@ -192,8 +200,67 @@ export function countNodeOverrides(node: WorkflowNode): number {
   if (data.pre_script_mode && data.pre_script_mode !== 'inherit') count++;
   if (data.before_response_script_mode && data.before_response_script_mode !== 'inherit') count++;
   if (data.post_script_mode && data.post_script_mode !== 'inherit') count++;
+  if (data.disabled_inherited_scripts?.length) count++;
 
   return count;
+}
+
+const NODE_SCRIPT_RESOLVERS: Record<ScriptPhase, (node: WorkflowNode, config?: Record<string, any> | null) => string> = {
+  pre_request: resolveEffectivePreScript,
+  before_response: resolveEffectiveBeforeResponseScript,
+  post_response: resolveEffectivePostScript,
+};
+
+/**
+ * The request slot of a workflow node's chain for `phase`: the node's effective script
+ * (inherit / override / append / disable, see the resolvers above) with the bound
+ * endpoint's `script_priorities[phase]`. The node's script mode only decides what runs in
+ * this slot; collection and folder scripts are switched per entry with
+ * `disabled_inherited_scripts`, so "override" and "disable" never drop them.
+ */
+export function resolveWorkflowNodeRequestScript(
+  node: WorkflowNode,
+  endpointConfig: Record<string, any> | null | undefined,
+  phase: ScriptPhase
+): RequestScript | undefined {
+  const code = NODE_SCRIPT_RESOLVERS[phase](node, endpointConfig);
+  if (!code.trim()) return undefined;
+  return { code, priority: getRequestScriptPriority(endpointConfig, phase) };
+}
+
+/**
+ * Global-script chain of a workflow request node for `phase`: the bound endpoint's
+ * collection and ancestor folders plus the node's request slot, ordered by priority.
+ * With `includeDisabled` the node's unchecked entries are kept (inspector checkboxes);
+ * otherwise they are removed (runner).
+ */
+export function resolveWorkflowNodeScriptChain(
+  node: WorkflowNode,
+  resolved: EndpointResolutionContext | null | undefined,
+  phase: ScriptPhase,
+  options: { includeDisabled?: boolean } = {}
+): ScriptChainEntry[] {
+  const chain = resolveScriptChain(
+    resolved?.collection,
+    resolved?.folders || [],
+    resolved?.endpoint.folder_id,
+    resolveWorkflowNodeRequestScript(node, resolved?.endpoint.config, phase),
+    phase
+  );
+  if (options.includeDisabled) return chain;
+  return filterDisabledScripts(chain, node.data?.disabled_inherited_scripts);
+}
+
+/** `disabled_inherited_scripts` with `entryId` switched on (`enabled`) or off; `undefined` when empty. */
+export function toggleDisabledInheritedScript(
+  disabled: readonly string[] | null | undefined,
+  entryId: string,
+  enabled: boolean
+): string[] | undefined {
+  const next = new Set(disabled || []);
+  if (enabled) next.delete(entryId);
+  else next.add(entryId);
+  return next.size > 0 ? Array.from(next) : undefined;
 }
 
 export function buildWorkflowHttpRequest(

@@ -803,6 +803,156 @@ describe('workflowRunner', () => {
     assert.equal(res.passedAssertions, 2);
   });
 
+  it('runs collection / folder / request script chains by priority, honours unchecked entries and the override slot', async () => {
+    const collection = {
+      id: 'col-1',
+      name: 'Payments',
+      settings: {
+        scripts: {
+          pre_request: { code: 'pm.request.headers["X-Order"] = (pm.request.headers["X-Order"] || "") + "C";', priority: -100 },
+          before_response: { code: 'pm.response.setBody({ decoded: pm.response.json().wire });', priority: 100 },
+          post_response: { code: 'pm.test("collection post", () => pm.expect(pm.context.seen).to.equal("decoded"));' },
+        },
+      },
+    } as any;
+    const folders = [
+      {
+        id: 'f1',
+        collection_id: 'col-1',
+        name: 'Orders',
+        parent_folder_id: null,
+        settings: { scripts: { pre_request: { code: 'pm.request.headers["X-Order"] = (pm.request.headers["X-Order"] || "") + "F";' } } },
+      },
+    ] as any[];
+    const ep = {
+      ...makeEndpoint('ep', 'http', {
+        method: 'POST',
+        url: 'https://api.example.com/x',
+        pre_request_script: 'pm.request.headers["X-Order"] = (pm.request.headers["X-Order"] || "") + "R";',
+        before_response_script: 'pm.context.seen = Object.keys(pm.response.json())[0];',
+        script_priorities: { pre_request: 5 },
+      }),
+      folder_id: 'f1',
+    } as Endpoint;
+    const seenOrders: string[] = [];
+    const logs: string[] = [];
+    const adapter: WorkflowExecutorAdapter = {
+      resolveEndpoint: async () => ({ endpoint: ep, collection, folders }),
+      fetchWorkflowFile: async () => {
+        throw new Error('unused');
+      },
+      executeHttp: async (req) => {
+        seenOrders.push(req.headers['X-Order']);
+        return { status_code: 200, status_text: 'OK', response_time_ms: 1, response_size_bytes: 2, headers: {}, body: '{"wire":1}' };
+      },
+      executeGrpcUnary: async () => {
+        throw new Error('unused');
+      },
+      startGrpcStream: async () => {
+        throw new Error('unused');
+      },
+      cancelGrpcStream: async () => true,
+      connectFixSession: async () => {},
+      sendFixMessage: async () => {},
+      disconnectFixSession: async () => true,
+    };
+    const definition: WorkflowDefinition = {
+      schema_version: 1,
+      nodes: [
+        { id: 's', type: 'start', position: { x: 0, y: 0 }, data: { label: 'Start' } },
+        { id: 'a', type: 'http_request', position: { x: 200, y: 0 }, data: { label: 'All', endpoint_id: 'ep' } },
+        {
+          id: 'b',
+          type: 'http_request',
+          position: { x: 400, y: 0 },
+          data: {
+            label: 'Folder off, override',
+            endpoint_id: 'ep',
+            disabled_inherited_scripts: ['folder:f1:pre_request'],
+            pre_script_mode: 'override',
+            override_pre_script: 'pm.request.headers["X-Order"] = (pm.request.headers["X-Order"] || "") + "O";',
+          },
+        },
+        {
+          id: 'c',
+          type: 'http_request',
+          position: { x: 600, y: 0 },
+          data: { label: 'Disabled slot', endpoint_id: 'ep', pre_script_mode: 'disable' },
+        },
+      ],
+      edges: [
+        { id: 'e1', source: 's', target: 'a', sourceHandle: 'next', targetHandle: 'in' },
+        { id: 'e2', source: 'a', target: 'b', sourceHandle: 'success', targetHandle: 'in' },
+        { id: 'e3', source: 'b', target: 'c', sourceHandle: 'success', targetHandle: 'in' },
+      ],
+    };
+    const res = await executeWorkflow(definition, {
+      mode: 'test',
+      envVariables: {},
+      adapter,
+      signal: new AbortController().signal,
+      onEvent: (ev) => {
+        if (ev.type === 'log') logs.push(ev.message);
+      },
+    });
+    assert.equal(res.status, 'passed');
+    // Request slot (priority 5) first, then folder (0), then collection (-100).
+    // Node b: folder unchecked, override script in the request slot (endpoint priority kept).
+    // Node c: request slot disabled, inherited scripts still run.
+    assert.deepEqual(seenOrders, ['RFC', 'OC', 'FC']);
+    assert.equal(res.passedAssertions, 3, 'collection post-response test passes on every node');
+  });
+
+  it('a throwing collection Pre Request script fails the node with its source', async () => {
+    const collection = {
+      id: 'col-1',
+      name: 'Payments',
+      settings: { scripts: { pre_request: { code: 'throw new Error("no key");' } } },
+    } as any;
+    let sent = 0;
+    const adapter: WorkflowExecutorAdapter = {
+      resolveEndpoint: async () => ({
+        endpoint: makeEndpoint('ep', 'http', { method: 'GET', url: 'https://api.example.com/x' }),
+        collection,
+        folders: [],
+      }),
+      fetchWorkflowFile: async () => {
+        throw new Error('unused');
+      },
+      executeHttp: async () => {
+        sent += 1;
+        return { status_code: 200, status_text: 'OK', response_time_ms: 1, response_size_bytes: 0, headers: {}, body: '' };
+      },
+      executeGrpcUnary: async () => {
+        throw new Error('unused');
+      },
+      startGrpcStream: async () => {
+        throw new Error('unused');
+      },
+      cancelGrpcStream: async () => true,
+      connectFixSession: async () => {},
+      sendFixMessage: async () => {},
+      disconnectFixSession: async () => true,
+    };
+    const res = await executeWorkflow(
+      {
+        schema_version: 1,
+        nodes: [
+          { id: 's', type: 'start', position: { x: 0, y: 0 }, data: { label: 'Start' } },
+          { id: 'a', type: 'http_request', position: { x: 200, y: 0 }, data: { label: 'A', endpoint_id: 'ep' } },
+        ],
+        edges: [{ id: 'e1', source: 's', target: 'a', sourceHandle: 'next', targetHandle: 'in' }],
+      },
+      { mode: 'test', envVariables: {}, adapter, signal: new AbortController().signal }
+    );
+    assert.equal(res.status, 'error');
+    assert.equal(sent, 0);
+    assert.ok(
+      res.steps.some((st: any) => String(st.error || '').includes('[Collection: Payments] Pre-request Script Error: no key')),
+      JSON.stringify(res.steps.map((st: any) => st.error))
+    );
+  });
+
   it('shares pm.context (incl. a CryptoKey) across one node execution and resets it per node', async () => {
     const endpoints: Record<string, Endpoint> = {
       ep: makeEndpoint('ep', 'http', {

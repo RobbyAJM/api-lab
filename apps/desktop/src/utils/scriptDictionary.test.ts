@@ -18,38 +18,7 @@ import { BUILTIN_SCRIPT_COMPLETIONS } from './scriptCompletions.ts';
  * Scripts v2 APIs documented in the dictionary before `scriptCompletions.ts` offers them.
  * Remove each path here once its completion entry lands; the last test fails on stale items.
  */
-const UPCOMING_NOT_IN_COMPLETIONS: readonly string[] = [
-  'pm.request.bodyType',
-  'pm.request.body.raw',
-  'pm.request.body.mode',
-  'pm.request.body.update',
-  'pm.request.headers.upsert',
-  'pm.request.headers.remove',
-  'pm.request.metadata.upsert',
-  'pm.request.metadata.add',
-  'pm.request.metadata.remove',
-  'pm.response.body',
-  'pm.response.setBody',
-  'pm.response.headers.upsert',
-  'pm.response.headers.set',
-  'pm.response.headers.remove',
-  'pm.context',
-  'pm.variables.replaceIn',
-  'pm.response.headers.get',
-  'pm.request.url.query',
-  'pm.request.url.query.all',
-  'pm.request.url.query.get',
-  'pm.request.url.query.toObject',
-  'pm.request.url.query.add',
-  'pm.request.url.query.upsert',
-  'pm.request.url.query.remove',
-  'pm.request.url.query.clear',
-  'pm.request.url.query.count',
-  'pm.request.url.getQueryString',
-  'pm.request.url.query.has',
-  'pm.request.url.query.each',
-  'pm.request.url.getPath',
-];
+const UPCOMING_NOT_IN_COMPLETIONS: readonly string[] = [];
 
 const entries = allScriptDictionaryEntries();
 const documentedPaths = new Set(entries.flatMap((e) => e.paths));

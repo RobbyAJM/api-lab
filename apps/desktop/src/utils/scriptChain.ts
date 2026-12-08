@@ -289,3 +289,61 @@ export function previewScriptChain(
   );
   return resolveScriptChain(collection, draftFolders, level.folderId, undefined, phase);
 }
+
+// ---------------------------------------------------------------------------
+// Send pipeline helpers
+// ---------------------------------------------------------------------------
+
+/** One resolved chain per phase, for one send. */
+export type ScriptChains = Record<ScriptPhase, ScriptChainEntry[]>;
+
+/**
+ * Chains for every phase of one send: collection, ancestor folders and the request's own
+ * scripts (`requestScripts`, e.g. the editor's unsaved code + priorities), with the
+ * `disabledIds` of a workflow node removed.
+ */
+export function resolveScriptChains(
+  collection: { id: string; name: string; settings?: CollectionSettings } | null | undefined,
+  folders: CollectionFolder[],
+  folderId: string | null | undefined,
+  requestScripts: Partial<Record<ScriptPhase, RequestScript | null | undefined>>,
+  disabledIds?: readonly string[] | null
+): ScriptChains {
+  const out = {} as ScriptChains;
+  for (const phase of SCRIPT_PHASES) {
+    out[phase] = filterDisabledScripts(
+      resolveScriptChain(collection, folders, folderId, requestScripts[phase], phase),
+      disabledIds
+    );
+  }
+  return out;
+}
+
+/** Endpoint config with `script_priorities` replaced (zeros dropped; the key removed when empty). */
+export function withScriptPriorities(
+  config: Record<string, any> | null | undefined,
+  priorities: ScriptPriorities | null | undefined
+): Record<string, any> {
+  let next: Record<string, any> = { ...(config || {}) };
+  delete next.script_priorities;
+  for (const phase of SCRIPT_PHASES) {
+    const value = priorities?.[phase];
+    if (value !== undefined) next = withRequestScriptPriority(next, phase, value);
+  }
+  return next;
+}
+
+/** Editor sub-tab id (`ScriptEditorPane`) to settings phase. */
+export function scriptPhaseFromSubTab(tab: 'pre' | 'before-response' | 'post'): ScriptPhase {
+  return tab === 'pre' ? 'pre_request' : tab === 'before-response' ? 'before_response' : 'post_response';
+}
+
+/**
+ * Text shown in a priority input: the in-progress draft while it still means the stored
+ * value (so "-" or "-1" mid-typing survive), otherwise the stored value.
+ */
+export function priorityInputText(draft: string | undefined, stored: number | undefined): string {
+  const value = stored ?? 0;
+  if (draft !== undefined && normalizePriority(draft) === value) return draft;
+  return String(value);
+}

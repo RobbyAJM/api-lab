@@ -8,6 +8,15 @@ import {
 } from '../../utils/scriptCryptoSnippets';
 import { CheckCircle, XCircle, AlertTriangle, Terminal, Check } from 'lucide-react';
 import { ScriptDictionaryButton } from './ScriptDictionary';
+import { ScriptChainList } from '../common/ScriptChainList';
+import type { ScriptPhase, ScriptPriorities } from '@api-lab/api-types';
+import {
+  SCRIPT_PHASE_LABELS,
+  normalizePriority,
+  priorityInputText,
+  scriptPhaseFromSubTab,
+  type ScriptChains,
+} from '../../utils/scriptChain';
 
 export interface ScriptSnippet {
   title: string;
@@ -252,6 +261,11 @@ interface ScriptEditorPaneProps {
   onBeforeResponseScriptChange: (val: string) => void;
   postScript: string;
   onPostScriptChange: (val: string) => void;
+  /** This request's priority per phase in the global-script chain (endpoint config `script_priorities`). */
+  priorities?: ScriptPriorities;
+  onPriorityChange?: (phase: ScriptPhase, value: number) => void;
+  /** Resolved chain per phase (collection, folders, this request), shown as the execution order. */
+  chains?: ScriptChains;
   tests: HookTestResult[];
   logs: string[];
 }
@@ -266,10 +280,16 @@ export const ScriptEditorPane: React.FC<ScriptEditorPaneProps> = ({
   onBeforeResponseScriptChange,
   postScript,
   onPostScriptChange,
+  priorities,
+  onPriorityChange,
+  chains,
   tests,
   logs,
 }) => {
   const [copiedSnippetIdx, setCopiedSnippetIdx] = useState<number | null>(null);
+  const [priorityDrafts, setPriorityDrafts] = useState<Partial<Record<ScriptPhase, string>>>({});
+  const phase = scriptPhaseFromSubTab(activeSubTab);
+  const chain = chains?.[phase];
 
   const snippets = getScriptSnippets(protocol, activeSubTab);
   const activeTabMeta = SCRIPT_SUB_TABS.find((t) => t.id === activeSubTab) ?? SCRIPT_SUB_TABS[0];
@@ -309,7 +329,28 @@ export const ScriptEditorPane: React.FC<ScriptEditorPaneProps> = ({
             {tab.label}
           </button>
         ))}
-        <ScriptDictionaryButton protocol={protocol} className="ml-auto" />
+        {onPriorityChange && (
+          <label
+            className="ml-auto flex items-center gap-1.5 text-[11px] text-zinc-400"
+            title="Priority of this request's script in the chain. Whole number, negative allowed; higher runs first. Ties: collection, folders, then this request."
+          >
+            Priority
+            <input
+              type="number"
+              step="1"
+              placeholder="0"
+              aria-label={`${SCRIPT_PHASE_LABELS[phase]} priority`}
+              value={priorityInputText(priorityDrafts[phase], priorities?.[phase])}
+              onChange={(e) => {
+                const text = e.target.value;
+                setPriorityDrafts((prev) => ({ ...prev, [phase]: text }));
+                onPriorityChange(phase, normalizePriority(text));
+              }}
+              className="w-14 bg-zinc-900 border border-zinc-800 rounded px-1.5 py-0.5 font-mono text-xs text-zinc-200 focus:border-primary focus:outline-none"
+            />
+          </label>
+        )}
+        <ScriptDictionaryButton protocol={protocol} className={onPriorityChange ? '' : 'ml-auto'} />
       </div>
 
       {/* Main Split: Left Editor, Right Snippets */}
@@ -391,6 +432,22 @@ export const ScriptEditorPane: React.FC<ScriptEditorPaneProps> = ({
 
         {/* Right: Snippets Pane */}
         <aside className="w-56 md:w-64 border-l border-zinc-800/80 pl-3 flex flex-col flex-shrink-0 select-none overflow-y-auto">
+          {chain && (
+            <div className="pb-2 border-b border-zinc-800/80 mb-2">
+              <h4 className="text-[10px] font-semibold uppercase tracking-wider text-zinc-400 mb-1">
+                Execution order
+              </h4>
+              {chain.length === 0 ? (
+                <p className="text-[10px] text-zinc-500">No {SCRIPT_PHASE_LABELS[phase]} scripts.</p>
+              ) : (
+                <ScriptChainList
+                  chain={chain}
+                  isHighlighted={(item) => item.sourceType === 'request'}
+                  highlightLabel="this"
+                />
+              )}
+            </div>
+          )}
           <div className="pb-2 border-b border-zinc-800/80 mb-2">
             <h4 className="text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
               Snippets

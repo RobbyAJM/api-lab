@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useAppStore } from '../../store/useAppStore';
 import { apiRequest } from '../../api/client';
 import { executeNativeHttp } from '../../api/native';
-import type { Endpoint, HttpAuth, HttpExecutionRequest, VariableResponse, Collection, CollectionFolder } from '@api-lab/api-types';
+import type { Endpoint, HttpAuth, HttpExecutionRequest, VariableResponse, Collection, CollectionFolder, ScriptPriorities } from '@api-lab/api-types';
 import { Save, Shield, Globe, Settings, Plus, Trash2, FileUp, Wand2, Lock } from 'lucide-react';
 import { EndpointConflictAlert } from './EndpointConflictAlert';
 import { useBreadcrumbContextMenu } from './useBreadcrumbContextMenu';
@@ -16,13 +16,20 @@ import { HttpMethodDropdown } from './HttpMethodDropdown';
 import { KeyValueTable } from '../common/KeyValueTable';
 import { ScriptEditorPane, type ScriptSubTab } from './ScriptEditorPane';
 import {
-  runBeforeHook,
-  runBeforeResponseHook,
-  runAfterHook,
   withOriginalResponse,
   createScriptSendContext,
   type HookTestResult,
 } from '../../utils/hookRunner';
+import {
+  runBeforeResponseChain,
+  runPostResponseChain,
+  runPreRequestChain,
+} from '../../utils/scriptChainRunner';
+import {
+  getScriptPriorities,
+  resolveScriptChains,
+  withScriptPriorities,
+} from '../../utils/scriptChain';
 import { applyCollectionSettingsToHttp } from '../../utils/collectionSettings';
 import { syncEnvironmentVariables } from '../../utils/envSync';
 import { getEffectiveEndpointConfig, isConfigDirty } from '../../utils/tabManager';
@@ -199,6 +206,10 @@ export const HttpRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
     initialConfig.post_response_script || initialConfig.post_request_script || ''
   );
   const [hookScriptTab, setHookScriptTab] = useState<ScriptSubTab>('pre');
+  // Priority of this request's own script per phase in the global-script chain (endpoint config `script_priorities`)
+  const [scriptPriorities, setScriptPriorities] = useState<ScriptPriorities>(() =>
+    getScriptPriorities(initialConfig)
+  );
   const [hookTests, setHookTests] = useState<HookTestResult[]>([]);
   const [hookLogs, setHookLogs] = useState<string[]>([]);
 
@@ -359,6 +370,19 @@ export const HttpRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
   const folderPath = React.useMemo(() => {
     return getFolderPath(folders, endpoint.folder_id);
   }, [folders, endpoint.folder_id]);
+
+  // Global-script chains (collection -> folders -> this request, by priority) for each phase
+  const buildScriptChains = (coll: Collection | null | undefined) =>
+    resolveScriptChains(coll, folders, endpoint.folder_id, {
+      pre_request: { code: preRequestScript, priority: scriptPriorities.pre_request },
+      before_response: { code: beforeResponseScript, priority: scriptPriorities.before_response },
+      post_response: { code: postResponseScript, priority: scriptPriorities.post_response },
+    });
+  const scriptChains = React.useMemo(
+    () => buildScriptChains(collection),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [collection, folders, endpoint.folder_id, preRequestScript, beforeResponseScript, postResponseScript, scriptPriorities]
+  );
 
   const breadcrumb = useBreadcrumbContextMenu({
     collectionId: endpoint.collection_id,
@@ -649,6 +673,7 @@ export const HttpRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
       setPostResponseScript(
         cfg.post_request_script || cfg.post_response_script || ''
       );
+      setScriptPriorities(getScriptPriorities(cfg));
       setHookTests([]);
       setHookLogs([]);
     }
@@ -665,7 +690,7 @@ export const HttpRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
         if (enabled === false) headerDisabledMap[k.trim()] = true;
       }
     }
-    return {
+    return withScriptPriorities({
       ...(endpoint.config || {}),
       method,
       url: effectiveUrl,
@@ -682,7 +707,7 @@ export const HttpRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
       before_response_script: beforeResponseScript,
       post_request_script: postResponseScript,
       post_response_script: postResponseScript,
-    };
+    }, scriptPriorities);
   }
 
   const saveChanges = async (options?: { silent?: boolean }) => {
@@ -800,6 +825,7 @@ export const HttpRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
     setPreRequestScript(cfg.pre_request_script || '');
     setBeforeResponseScript(cfg.before_response_script || '');
     setPostResponseScript(cfg.post_response_script || cfg.post_request_script || '');
+    setScriptPriorities(getScriptPriorities(cfg));
     setConflictModalData(null);
     setStatusMessage('Discarded local edits and loaded remote server version');
     setTimeout(() => setStatusMessage(null), 2000);
@@ -904,7 +930,7 @@ export const HttpRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [currentVersion, preRequestScript, beforeResponseScript, postResponseScript, method, url, effectiveUrl, queryParams, pathVariables, headers, bodyType, body, auth]);
+  }, [currentVersion, preRequestScript, beforeResponseScript, postResponseScript, scriptPriorities, collection, folders, method, url, effectiveUrl, queryParams, pathVariables, headers, bodyType, body, auth]);
 
   async function handleSend() {
     setSending(true);
@@ -950,19 +976,9 @@ export const HttpRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
 
     try {
       const currentVars = await resolveVariables();
-      // pm.context: in-memory values shared by this send's scripts only
+      // pm.context: in-memory values shared by every script of this send (all phases, whole chain)
       const scriptContext = createScriptSendContext();
 
-      // 1. Run Pre-request Hook (Before)
-      const beforeResult = await runBeforeHook(preRequestScript, execReq, currentVars, {
-        context: scriptContext,
-      });
-      if (beforeResult.error) {
-        setStatusMessage(beforeResult.error);
-      }
-      setHookLogs(beforeResult.logs);
-
-      // 2. Apply Inherited Collection Authorization if applicable
       let currentColl = collection;
       if (!currentColl && endpoint.collection_id) {
         try {
@@ -974,10 +990,24 @@ export const HttpRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
           // ignore
         }
       }
+      // Collection, folder and request scripts chained by priority. Collection / folder scripts
+      // run only here: mergeFolderSettings strips `scripts`, so nothing runs twice.
+      const chains = buildScriptChains(currentColl);
 
+      // 1. Pre Request chain. An error stops the chain; the request is still sent.
+      const beforeResult = await runPreRequestChain(chains.pre_request, execReq, currentVars, {
+        context: scriptContext,
+      });
+      if (beforeResult.error) {
+        setStatusMessage(beforeResult.error);
+      }
+      setHookLogs(beforeResult.logs);
+      setHookTests(beforeResult.tests);
+
+      // 2. Apply inherited collection / folder settings (auth, headers, ...)
       const finalReq = applyCollectionSettingsToHttp(
         beforeResult.request,
-         mergeFolderSettings(currentColl?.settings, folders, endpoint.folder_id),
+        mergeFolderSettings(currentColl?.settings, folders, endpoint.folder_id),
         beforeResult.variables
       );
 
@@ -1010,8 +1040,8 @@ export const HttpRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
       const wireResp = await executeNativeHttp(finalReq, beforeResult.variables);
 
       // 4. Run Before-response Hook: may rewrite the response before anyone sees it
-      const beforeResResult = await runBeforeResponseHook(
-        beforeResponseScript,
+      const beforeResResult = await runBeforeResponseChain(
+        chains.before_response,
         finalReq,
         wireResp,
         beforeResult.variables,
@@ -1021,14 +1051,14 @@ export const HttpRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
       setLastHttpResponse(withOriginalResponse(wireResp, beforeResResult), endpoint.id);
 
       // 5. Run Post-response Hook (After) on the modified response
-      const afterResult = await runAfterHook(
-        postResponseScript,
+      const afterResult = await runPostResponseChain(
+        chains.post_response,
         finalReq,
         resp,
         beforeResResult.variables,
         { context: scriptContext }
       );
-      setHookTests([...beforeResResult.tests, ...afterResult.tests]);
+      setHookTests([...beforeResult.tests, ...beforeResResult.tests, ...afterResult.tests]);
       setHookLogs((prev) => [...prev, ...beforeResResult.logs, ...afterResult.logs]);
       setHookVariableOverrides(afterResult.variables);
 
@@ -1899,6 +1929,16 @@ export const HttpRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
             onBeforeResponseScriptChange={setBeforeResponseScript}
             postScript={postResponseScript}
             onPostScriptChange={setPostResponseScript}
+            priorities={scriptPriorities}
+            onPriorityChange={(phase, value) =>
+              setScriptPriorities((prev) => {
+                const next = { ...prev };
+                if (value === 0) delete next[phase];
+                else next[phase] = value;
+                return next;
+              })
+            }
+            chains={scriptChains}
             tests={hookTests}
             logs={hookLogs}
           />

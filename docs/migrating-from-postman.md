@@ -25,6 +25,16 @@ Scripts are JavaScript and can use `async`/`await`. Each request has three scrip
 
 Script changes apply to the current send only and never change the saved request. Tests from Before Response and Post-response are reported together. Workflow request nodes run all three phases, so extraction and assertions see the response as Before Response left it.
 
+### Collection and folder scripts
+
+Collections and folders have a **Scripts** tab in their settings with the same three phases. Scripts chain: for each phase the collection's script, every ancestor folder's script and the request's own script all run, in order of **priority** (a whole number, default `0`, negatives allowed; higher runs first). Equal priorities run collection → outer folder → inner folder → request. Each script sees the request or response and the variables left by the one before it, and all of them share one `pm.context` per send.
+
+- The request's own priority is set in its Scripts tab, next to the phase tabs; the **Execution order** list beside the editor shows the resolved chain.
+- Logs and test names are prefixed with their source, e.g. `[Collection: Payments]`, `[Folder: Orders]`, `[Request]`.
+- A script that throws stops the rest of that phase's chain and the error names its source. The request editors still send the request after a Pre-request error; a workflow node fails.
+- Workflow request nodes (HTTP, gRPC unary) run the same chains. Their Scripts tab lists every script of the chain with a checkbox, checked by default; unchecked scripts are skipped on that node only. The node's Inherit / Override / Append / Disable mode only changes the request's own slot, so collection and folder scripts keep running under Override or Disable unless unchecked.
+- gRPC streams run the Pre-request and Post-response chains (no Before Response).
+
 ### `pm.environment` and `pm.variables`
 
 | Call | Supported |
@@ -116,6 +126,8 @@ Three example snippets show the pattern:
 | **Encrypt body (AES-GCM, shared key)** | Pre-request | Imports a 32-byte key from `pm.environment.get("ENCRYPTION_KEY")` (standard base64), resolves `{{variables}}` with `pm.variables.replaceIn`, and replaces the body with `{ "iv": "<base64>", "data": "<base64>" }`, `Content-Type: application/json` and `X-Payload-Format: envelope-v1`. The key and helpers are cached in `pm.context.crypto`. |
 | **Decrypt response (AES-GCM)** | Before Response | If the response JSON is an object with string `iv` and `data`, decrypts it with the cached key and calls `pm.response.setBody(...)`. Anything else (plain JSON, text, empty or 204 bodies) passes through untouched. |
 | **Sign query string (HMAC-SHA256)** | Pre-request | Upserts a `ts` param, sorts the params, HMACs the query string with `pm.environment.get("SIGNING_SECRET")` and adds a `sig` param. The sent query is exactly the signed list. |
+
+To encrypt every request of a collection, put the encrypt (and sign) script in the collection's Pre-request script at priority `-100`, so it runs after request scripts have finished editing the body and query, and the decrypt script in its Before Response script at priority `100`, so request scripts and tests see plain JSON. The two share the key and helpers through `pm.context`.
 
 The decrypted JSON is shown pretty-printed (even if the server's `Content-Type` is `text/plain`), Post-response tests and workflow extraction see it, and **Raw** shows the body as received. Copy Trace includes the request body before scripts next to the body that was sent.
 
