@@ -1197,11 +1197,12 @@ export function findMatchingSwaggerEndpoint(
   });
   if (pathMatch) return pathMatch;
 
-  // 4. Parameterized path template match
-  const templateMatch = allEndpoints.find((ep) => {
-    if (ep.method.toUpperCase() !== upperMethod) return false;
-    return matchPathSegments(ep.path, pathname);
-  });
+  // 4. Parameterized path template match. Try the template's full URL pathname
+  //    first: unlike `ep.path` it carries the spec base path (`/api/users/:id`).
+  const sameMethodEndpoints = allEndpoints.filter((ep) => ep.method.toUpperCase() === upperMethod);
+  const templateMatch =
+    sameMethodEndpoints.find((ep) => matchPathSegments(extractUrlPathname(ep.fullUrl), pathname)) ||
+    sameMethodEndpoints.find((ep) => matchPathSegments(ep.path, pathname));
   if (templateMatch) return templateMatch;
 
   // 5. Fallback name-only match

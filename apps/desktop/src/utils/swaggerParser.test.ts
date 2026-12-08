@@ -1098,3 +1098,26 @@ test('findMatchingSwaggerEndpoint: shared operationId resolves by URL, not the f
   const wallet = findMatchingSwaggerEndpoint(parsed, 'GET', 'https://api.example.com/nope', 'Unique');
   assert.equal(wallet?.path, '/client/api/v1/wallet');
 });
+
+test('findMatchingSwaggerEndpoint: template fallback includes the spec base path', () => {
+  const doc = {
+    swagger: '2.0',
+    host: 'h',
+    basePath: '/api',
+    schemes: ['https'],
+    paths: {
+      '/users/{id}': { get: { operationId: 'Get', tags: ['U'], parameters: [{ name: 'id', in: 'path', required: true, type: 'string' }], responses: { 200: { description: 'ok' } } } },
+      '/teams/{id}': { get: { operationId: 'Get', tags: ['T'], parameters: [{ name: 'id', in: 'path', required: true, type: 'string' }], responses: { 200: { description: 'ok' } } } },
+    },
+  };
+  const parsed = parseSwaggerSpec(doc as any, 'https://h/swagger.json');
+
+  // Shared name `Get` is ambiguous, so the concrete URL decides.
+  assert.equal(findMatchingSwaggerEndpoint(parsed, 'GET', 'https://h/api/users/42', 'Get')?.path, '/users/:id');
+  assert.equal(findMatchingSwaggerEndpoint(parsed, 'GET', 'https://h/api/teams/7', 'Get')?.path, '/teams/:id');
+  assert.equal(findMatchingSwaggerEndpoint(parsed, 'GET', '{{BASE_URL}}/api/teams/7', 'Get')?.path, '/teams/:id');
+  // Base-relative paths typed without the base path still resolve.
+  assert.equal(findMatchingSwaggerEndpoint(parsed, 'GET', 'https://h/users/42', 'Get')?.path, '/users/:id');
+  // Unknown route + ambiguous name: no guess.
+  assert.equal(findMatchingSwaggerEndpoint(parsed, 'GET', 'https://h/api/orgs/1', 'Get'), null);
+});

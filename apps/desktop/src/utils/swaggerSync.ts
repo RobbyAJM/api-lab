@@ -232,6 +232,11 @@ function matchesByMethodAndPath(ep: Endpoint, fep: ParsedHttpEndpoint): boolean 
   return false;
 }
 
+/** Same method and same canonical route (`swagger_path`, else URL pathname) as the operation. */
+function matchesByCanonicalRoute(ep: Endpoint, fep: ParsedHttpEndpoint): boolean {
+  return getHttpEndpointKey(ep) === getFreshEndpointKey(fep);
+}
+
 /** Legacy fuzzy fallback: the spec path template matches a concrete path the user typed. */
 function matchesByPathTemplate(ep: Endpoint, fep: ParsedHttpEndpoint): boolean {
   if (!sameMethod(ep, fep)) return false;
@@ -246,12 +251,13 @@ function matchesByPathTemplate(ep: Endpoint, fep: ParsedHttpEndpoint): boolean {
  * Matches existing endpoints to fresh spec operations one-to-one.
  *
  * Tiers (each existing endpoint and each operation is used at most once):
- *  1. method + normalized path
+ *  1. method + canonical route (`METHOD /normalized/route`, base path included)
  *  2. `operationId` (stored `config.operation_id`, or a name equal to the operationId),
  *     only when the operationId is unique in the fresh spec
  *  3. name (legacy: endpoints named after the raw path or operationId), only unique names
- *  4. method + path template (concrete path typed over a `{param}` template)
- *  5. similarity: same method, route segments mostly equal (e.g. reordered
+ *  4. method + path alias (raw path without base path, or the URL pathname)
+ *  5. method + path template (concrete path typed over a `{param}` template)
+ *  6. similarity: same method, route segments mostly equal (e.g. reordered
  *     prefix after an upstream move), only when the pairing is unambiguous
  *
  * When several existing endpoints match the same operation in one tier, the
@@ -276,15 +282,13 @@ export function matchSwaggerEndpoints(
       const sorted = [...candidates].sort(compareEndpointPreference);
       const keep = sorted[0];
       pool.delete(keep);
-      // Only candidates that share the operation's identity are true duplicates;
-      // others stay in the pool and may match a different operation.
+      // Only candidates with the operation's canonical identity are true duplicates.
+      // A path alias (raw vs base-path-prefixed route) is not enough: it can belong
+      // to a different operation, so such candidates stay in the pool.
       const freshKey = getFreshEndpointKey(fep);
       const duplicates: Endpoint[] = [];
       for (const other of sorted.slice(1)) {
-        if (
-          (reason === 'operationId' || reason === 'path') &&
-          (getHttpEndpointKey(other) === freshKey || matchesByMethodAndPath(other, fep))
-        ) {
+        if ((reason === 'operationId' || reason === 'path') && getHttpEndpointKey(other) === freshKey) {
           duplicates.push(other);
           pool.delete(other);
         }
@@ -296,14 +300,17 @@ export function matchSwaggerEndpoints(
   const ambiguousOpIds = findAmbiguousValues(freshEndpoints, (f) => f.operationId);
   const ambiguousNames = findAmbiguousValues(freshEndpoints, (f) => f.name);
 
-  // Exact method + path is the strongest identity: lock those pairs first so a
+  // Canonical method + route is the strongest identity: lock those pairs first so a
   // shared operationId or name can never pull an endpoint onto another route.
-  runTier('path', matchesByMethodAndPath);
+  runTier('path', matchesByCanonicalRoute);
   runTier(
     'operationId',
     (ep, fep) => !ambiguousOpIds.has(fep.operationId?.trim() || '') && matchesByOperationId(ep, fep)
   );
   runTier('name', (ep, fep) => !ambiguousNames.has(fep.name.trim()) && ep.name === fep.name);
+  // Path aliases (raw vs base-path-prefixed route, URL pathname) only after the
+  // stronger identities: with a basePath, one operation's alias can equal another's route.
+  runTier('path', matchesByMethodAndPath);
   runTier('path', matchesByPathTemplate);
 
   // Similarity tier: mutual best, unambiguous pairs only.

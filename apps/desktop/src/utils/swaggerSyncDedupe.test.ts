@@ -412,3 +412,52 @@ test('unique operationId still follows a path rename', () => {
   assert.equal(plan.endpointsToUpdate[0].matchedBy, 'operationId');
   assert.equal(plan.endpointsToUpdate[0].newConfig.swagger_path, '/api/v2/healthz');
 });
+
+// basePath `/api` with routes `/api/users` and `/users`: their stored routes are
+// `/api/api/users` and `/api/users`, so the second one's canonical route equals the
+// first one's raw-path alias. Aliases must not fold them into one match.
+test('basePath alias overlap: unchanged spec keeps both endpoints, no duplicate', () => {
+  const opA = { ...op('GET', '/api/users', 'Users', 'listApiUsers'), routePath: '/api/api/users', fullUrl: `${BASE}/api/api/users` };
+  const opB = { ...op('GET', '/users', 'Users', 'listUsers'), routePath: '/api/users', fullUrl: `${BASE}/api/users` };
+  const fs = [folder(ROOT, 'R', null), folder('f-users', 'Users')];
+  for (const storeOperationId of [true, false]) {
+    for (const order of [[opA, opB], [opB, opA]]) {
+      const eps = [
+        existing('a', 'f-users', 'GET', '/api/api/users', { name: opA.name }, storeOperationId ? { operation_id: opA.operationId } : {}),
+        existing('b', 'f-users', 'GET', '/api/users', { name: opB.name }, storeOperationId ? { operation_id: opB.operationId } : {}),
+      ];
+      const plan = planSwaggerSync(ROOT, fs, eps, spec(...order));
+      const label = `storeOpId=${storeOperationId} order=${order.map((o) => o.path).join(',')}`;
+      assert.equal(plan.endpointsToDelete.length, 0, `${label}: deletes`);
+      assert.equal(plan.endpointsToCreate.length, 0, `${label}: creates`);
+      assert.equal(plan.endpointsToUpdate.length, 0, `${label}: updates`);
+    }
+  }
+});
+
+test('basePath alias overlap: matching pairs each endpoint with its own canonical route', () => {
+  const opA = { ...op('GET', '/api/users', 'Users'), routePath: '/api/api/users', fullUrl: `${BASE}/api/api/users` };
+  const opB = { ...op('GET', '/users', 'Users'), routePath: '/api/users', fullUrl: `${BASE}/api/users` };
+  const eps = [existing('a', 'f', 'GET', '/api/api/users'), existing('b', 'f', 'GET', '/api/users')];
+  const result = matchSwaggerEndpoints(eps, [opA, opB]);
+  assert.deepEqual(
+    result.matches.map((m) => [m.fresh.path, m.existing.id, m.matchedBy, m.duplicates.length]),
+    [
+      ['/api/users', 'a', 'path', 0],
+      ['/users', 'b', 'path', 0],
+    ]
+  );
+});
+
+test('path alias still matches a legacy endpoint stored without the base path', () => {
+  // Older endpoints stored the raw spec path; the alias tier still pairs them.
+  const fresh = { ...op('GET', '/users', 'Users', 'listUsers'), routePath: '/api/users', fullUrl: `${BASE}/api/users` };
+  const legacy = existing('old', 'f-users', 'GET', '/users', { name: 'Users list' }, { url: `${BASE}/api/users` });
+  const fs = [folder(ROOT, 'R', null), folder('f-users', 'Users')];
+  const plan = planSwaggerSync(ROOT, fs, [legacy], spec(fresh));
+  assert.equal(plan.endpointsToCreate.length, 0);
+  assert.equal(plan.endpointsToDelete.length, 0);
+  assert.equal(plan.endpointsToUpdate.length, 1);
+  assert.equal(plan.endpointsToUpdate[0].endpoint.id, 'old');
+  assert.equal(plan.endpointsToUpdate[0].newConfig.swagger_path, '/api/users');
+});
