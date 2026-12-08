@@ -4,6 +4,8 @@ import {
   clampWorkflowRightPanelWidth,
   computeWorkflowRightPanelDragWidth,
   parseStoredWorkflowRightPanelWidth,
+  shouldShowWorkflowMinimap,
+  WORKFLOW_MINIMAP_MIN_CANVAS_WIDTH,
   WORKFLOW_CANVAS_MIN_VISIBLE_WIDTH,
   WORKFLOW_RIGHT_PANEL_DEFAULT_WIDTH,
   WORKFLOW_RIGHT_PANEL_MAX_WIDTH,
@@ -36,5 +38,14 @@ describe('workflowPanelWidth', () => {
     assert.equal(parseStoredWorkflowRightPanelWidth('abc'), WORKFLOW_RIGHT_PANEL_DEFAULT_WIDTH);
     assert.equal(parseStoredWorkflowRightPanelWidth('512'), 512);
     assert.equal(parseStoredWorkflowRightPanelWidth('99999'), WORKFLOW_RIGHT_PANEL_MAX_WIDTH);
+  });
+
+  it('hides the minimap only when the canvas is too narrow for it and the toolbar', () => {
+    assert.equal(shouldShowWorkflowMinimap(WORKFLOW_MINIMAP_MIN_CANVAS_WIDTH), true);
+    assert.equal(shouldShowWorkflowMinimap(WORKFLOW_MINIMAP_MIN_CANVAS_WIDTH - 1), false);
+    assert.equal(shouldShowWorkflowMinimap(1200), true);
+    assert.equal(shouldShowWorkflowMinimap(undefined), true);
+    assert.equal(shouldShowWorkflowMinimap(0), true);
+    assert.equal(shouldShowWorkflowMinimap(Number.NaN), true);
   });
 });

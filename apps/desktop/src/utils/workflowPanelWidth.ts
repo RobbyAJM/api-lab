@@ -2,8 +2,8 @@
 export const WORKFLOW_RIGHT_PANEL_MIN_WIDTH = 320;
 export const WORKFLOW_RIGHT_PANEL_MAX_WIDTH = 760;
 export const WORKFLOW_RIGHT_PANEL_DEFAULT_WIDTH = 380;
-/** Canvas width the panel must always leave visible. */
-export const WORKFLOW_CANVAS_MIN_VISIBLE_WIDTH = 360;
+/** Canvas width the panel must always leave visible (wide enough for the ~392px bottom toolbar). */
+export const WORKFLOW_CANVAS_MIN_VISIBLE_WIDTH = 420;
 export const WORKFLOW_RIGHT_PANEL_WIDTH_STORAGE_KEY = 'api_lab_workflow_right_panel_width';
 /** Keyboard step (px) for arrow keys on the resize handle. */
 export const WORKFLOW_RIGHT_PANEL_KEY_STEP = 16;
@@ -38,4 +38,16 @@ export function parseStoredWorkflowRightPanelWidth(raw: string | null | undefine
   if (raw === null || raw === undefined || raw.trim() === '') return WORKFLOW_RIGHT_PANEL_DEFAULT_WIDTH;
   const n = Number(raw);
   return Number.isFinite(n) ? clampWorkflowRightPanelWidth(n) : WORKFLOW_RIGHT_PANEL_DEFAULT_WIDTH;
+}
+
+/**
+ * Narrowest canvas on which the bottom-right minimap still clears the centered bottom toolbar
+ * (toolbar ~392px + minimap 152px + 12px inset + gap on each side).
+ */
+export const WORKFLOW_MINIMAP_MIN_CANVAS_WIDTH = 740;
+
+/** Whether the canvas is wide enough to show the minimap without covering the toolbar. */
+export function shouldShowWorkflowMinimap(canvasWidth: number | null | undefined): boolean {
+  if (typeof canvasWidth !== 'number' || !Number.isFinite(canvasWidth) || canvasWidth <= 0) return true;
+  return canvasWidth >= WORKFLOW_MINIMAP_MIN_CANVAS_WIDTH;
 }
