@@ -1057,3 +1057,44 @@ test('extractSwaggerSpecification: root request fields keep inline enums (for ed
   assert.equal(byName.name.enum, undefined);
   assert.equal(resolveInlineEnum({ $ref: '#/x' }), undefined);
 });
+
+test('findMatchingSwaggerEndpoint: shared operationId resolves by URL, not the first name hit', () => {
+  const ep = (name: string, path: string) => ({
+    name,
+    operationId: name,
+    method: 'GET',
+    path,
+    fullUrl: `https://api.example.com${path}`,
+    serviceTag: 'S',
+    queryParams: [],
+    headers: {},
+    bodyType: 'none' as const,
+    body: '',
+  });
+  const parsed = {
+    title: 'T',
+    version: '1',
+    baseUrl: 'https://api.example.com',
+    services: [
+      {
+        name: 'S',
+        endpoints: [
+          ep('List', '/client/api/v1/bank-accounts'),
+          ep('List', '/client/api/v1/deal/list'),
+          ep('Unique', '/client/api/v1/wallet'),
+        ],
+      },
+    ],
+    totalEndpoints: 3,
+  };
+
+  const deal = findMatchingSwaggerEndpoint(parsed, 'GET', 'https://api.example.com/client/api/v1/deal/list', 'List');
+  assert.equal(deal?.path, '/client/api/v1/deal/list');
+
+  // Unknown URL + ambiguous name: no guess.
+  assert.equal(findMatchingSwaggerEndpoint(parsed, 'GET', 'https://api.example.com/nope', 'List'), null);
+
+  // A unique name still matches even when the URL drifted.
+  const wallet = findMatchingSwaggerEndpoint(parsed, 'GET', 'https://api.example.com/nope', 'Unique');
+  assert.equal(wallet?.path, '/client/api/v1/wallet');
+});

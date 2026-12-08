@@ -255,3 +255,160 @@ test('executeSwaggerSync: creates and moves before deleting, sends folder_id for
   assert.deepEqual(calls, ['POST /collections/c/folders', 'PATCH /endpoints/ep', 'DELETE /folders/f-auth']);
   assert.equal(patches[0].folder_id, 'new-folder');
 });
+
+// Combined specs (several services merged into one document) reuse short
+// operationIds such as `List` and `Get`. Endpoints generated from them are named
+// after the operationId, so names collide too. Re-syncing an unchanged spec must
+// report nothing, whatever the endpoint order, ids or timestamps.
+function sharedOpIdFixture() {
+  const ops = [
+    op('GET', '/client/api/v1/bank-accounts', 'ClientBankAccountAPI', 'List'),
+    op('GET', '/client/api/v1/deal/list', 'ClientDealAPI', 'List'),
+    op('GET', '/client/api/v1/minting-requests', 'ClientMintingAPI', 'List'),
+    op('GET', '/client/api/v1/wallet', 'ClientWalletAPI', 'Get'),
+    op('GET', '/client/api/v1/kyc/me', 'ClientKycAPI', 'Get'),
+    op('POST', '/client/api/v1/deposits', 'ClientDepositAPI', 'Submit'),
+    op('POST', '/client/api/v1/withdrawals', 'ClientWithdrawalAPI', 'Submit'),
+  ];
+  const tags = [...new Set(ops.map((o) => o.serviceTag))];
+  const fs = [folder(ROOT, 'Client API', null), ...tags.map((t) => folder(`f-${t}`, t))];
+  return { ops, fs };
+}
+
+function generated(ops: ParsedHttpEndpoint[], opts: { storeOperationId: boolean; ids: string[]; created: string[] }): Endpoint[] {
+  return ops.map((o, i) =>
+    existing(
+      opts.ids[i],
+      `f-${o.serviceTag}`,
+      o.method,
+      o.path,
+      { name: o.name, created_at: opts.created[i], updated_at: opts.created[i] },
+      opts.storeOperationId ? { operation_id: o.operationId } : {}
+    )
+  );
+}
+
+test('shared operationIds across services: unchanged spec yields an empty plan in every order', () => {
+  const { ops, fs } = sharedOpIdFixture();
+  const idOrders = [
+    ['a', 'b', 'c', 'd', 'e', 'f', 'g'],
+    ['g', 'f', 'e', 'd', 'c', 'b', 'a'],
+    ['c', 'a', 'b', 'e', 'd', 'g', 'f'],
+  ];
+  const sameTime = ops.map(() => '2026-01-01T00:00:00Z');
+  const reversedTime = ops.map((_, i) => `2026-01-01T00:00:${String(59 - i).padStart(2, '0')}Z`);
+  for (const storeOperationId of [true, false]) {
+    for (const ids of idOrders) {
+      for (const created of [sameTime, reversedTime]) {
+        const eps = generated(ops, { storeOperationId, ids, created });
+        for (const list of [eps, [...eps].reverse()]) {
+          const plan = planSwaggerSync(ROOT, fs, list, spec(...ops));
+          const label = `storeOpId=${storeOperationId} ids=${ids.join('')}`;
+          assert.equal(plan.endpointsToUpdate.length, 0, `${label}: updates`);
+          assert.equal(plan.endpointsToDelete.length, 0, `${label}: deletes`);
+          assert.equal(plan.endpointsToCreate.length, 0, `${label}: creates`);
+          assert.equal(plan.servicesToCreate.length, 0, `${label}: new services`);
+          assert.equal(plan.servicesToDelete.length, 0, `${label}: removed services`);
+        }
+      }
+    }
+  }
+});
+
+test('shared operationIds: each endpoint is matched to its own route', () => {
+  const { ops } = sharedOpIdFixture();
+  const eps = generated(ops, {
+    storeOperationId: false,
+    ids: ['g', 'f', 'e', 'd', 'c', 'b', 'a'],
+    created: ops.map(() => '2026-01-01T00:00:00Z'),
+  });
+  const result = matchSwaggerEndpoints(eps, ops);
+  assert.equal(result.matches.length, ops.length);
+  for (const m of result.matches) {
+    assert.equal(getHttpEndpointKey(m.existing), `${m.fresh.method} ${m.fresh.path}`);
+    assert.equal(m.matchedBy, 'path');
+    assert.equal(m.duplicates.length, 0);
+  }
+});
+
+test('shared operationIds: a removed operation is stale and a new one is created, nothing re-paired', () => {
+  const { ops, fs } = sharedOpIdFixture();
+  const eps = generated(ops, { storeOperationId: true, ids: ['a', 'b', 'c', 'd', 'e', 'f', 'g'], created: ops.map(() => '') });
+  // Keep the Minting service alive with another op so only the endpoint goes stale.
+  const fresh = ops.filter((o) => o.path !== '/client/api/v1/minting-requests');
+  fresh.push(op('GET', '/client/api/v1/minting-requests/{id}', 'ClientMintingAPI', 'Get'));
+  fresh.push(op('GET', '/client/api/v1/payouts', 'ClientBankAccountAPI', 'List'));
+  const plan = planSwaggerSync(ROOT, fs, eps, spec(...fresh));
+
+  assert.equal(plan.endpointsToUpdate.length, 0);
+  assert.equal(plan.servicesToDelete.length, 0);
+  assert.deepEqual(
+    plan.endpointsToDelete.map((d) => [d.endpointId, d.reason]),
+    [['c', 'stale']]
+  );
+  assert.deepEqual(
+    plan.endpointsToCreate.map((c) => c.endpoint.path).sort(),
+    ['/client/api/v1/minting-requests/{id}', '/client/api/v1/payouts']
+  );
+});
+
+test('shared operationIds: removing every op of a service drops the folder, not single endpoints', () => {
+  const { ops, fs } = sharedOpIdFixture();
+  const eps = generated(ops, { storeOperationId: true, ids: ['a', 'b', 'c', 'd', 'e', 'f', 'g'], created: ops.map(() => '') });
+  const fresh = ops.filter((o) => o.path !== '/client/api/v1/minting-requests');
+  const plan = planSwaggerSync(ROOT, fs, eps, spec(...fresh));
+
+  assert.equal(plan.endpointsToUpdate.length, 0);
+  assert.equal(plan.endpointsToCreate.length, 0);
+  assert.equal(plan.endpointsToDelete.length, 0);
+  assert.deepEqual(
+    plan.servicesToDelete.map((s) => [s.serviceName, s.reason]),
+    [['ClientMintingAPI', 'stale']]
+  );
+});
+
+test('shared operationIds: a brand-new op reusing a shared operationId is created', () => {
+  const { ops, fs } = sharedOpIdFixture();
+  const eps = generated(ops, { storeOperationId: true, ids: ['a', 'b', 'c', 'd', 'e', 'f', 'g'], created: ops.map(() => '') });
+  const fresh = [...ops, op('GET', '/client/api/v1/payouts', 'ClientBankAccountAPI', 'List')];
+  const plan = planSwaggerSync(ROOT, fs, eps, spec(...fresh));
+  assert.equal(plan.endpointsToUpdate.length, 0);
+  assert.equal(plan.endpointsToDelete.length, 0);
+  assert.deepEqual(plan.endpointsToCreate.map((c) => c.endpoint.path), ['/client/api/v1/payouts']);
+});
+
+test('shared operationIds: duplicates are still detected per route', () => {
+  const { ops, fs } = sharedOpIdFixture();
+  const eps = generated(ops, { storeOperationId: false, ids: ['a', 'b', 'c', 'd', 'e', 'f', 'g'], created: ops.map(() => '') });
+  const copyOfDeal = { ...eps[1], id: 'b-copy', config: { ...eps[1].config, pre_request_script: 'x()' } };
+  const copyOfWallet = { ...eps[3], id: 'd-copy', folder_id: 'f-ClientKycAPI' };
+  const plan = planSwaggerSync(ROOT, fs, [...eps, copyOfDeal, copyOfWallet], spec(...ops));
+
+  const dupes = plan.endpointsToDelete.map((d) => [d.endpointId, d.reason, d.duplicateOfId]).sort();
+  assert.deepEqual(dupes, [
+    ['b', 'duplicate', 'b-copy'],
+    ['d-copy', 'duplicate', 'd'],
+  ]);
+  assert.equal(plan.endpointsToCreate.length, 0);
+  // Only the endpoints that absorbed a duplicate are touched.
+  assert.ok(plan.endpointsToUpdate.every((u) => (u.mergedDuplicates?.length ?? 0) > 0));
+});
+
+test('unique operationId still follows a path rename', () => {
+  const { ops, fs } = sharedOpIdFixture();
+  const withUnique = [...ops, op('GET', '/api/v1/health-check', 'ClientDealAPI', 'HealthCheck')];
+  const eps = generated(withUnique, {
+    storeOperationId: true,
+    ids: ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'],
+    created: withUnique.map(() => ''),
+  });
+  const fresh = [...ops, op('GET', '/api/v2/healthz', 'ClientDealAPI', 'HealthCheck')];
+  const plan = planSwaggerSync(ROOT, fs, eps, spec(...fresh));
+
+  assert.equal(plan.endpointsToCreate.length, 0);
+  assert.equal(plan.endpointsToDelete.length, 0);
+  assert.equal(plan.endpointsToUpdate.length, 1);
+  assert.equal(plan.endpointsToUpdate[0].endpoint.id, 'h');
+  assert.equal(plan.endpointsToUpdate[0].matchedBy, 'operationId');
+  assert.equal(plan.endpointsToUpdate[0].newConfig.swagger_path, '/api/v2/healthz');
+});

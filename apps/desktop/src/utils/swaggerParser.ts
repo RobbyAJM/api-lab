@@ -1164,11 +1164,18 @@ export function findMatchingSwaggerEndpoint(
     allEndpoints.push(...svc.endpoints);
   }
 
+  // A name/operationId only identifies an operation when exactly one carries it:
+  // combined specs reuse short operationIds (`List`, `Get`) across services.
+  const byName = (ep: ParsedHttpEndpoint) =>
+    ep.operationId === endpointName || ep.name === endpointName;
+  const uniqueByName = (candidates: ParsedHttpEndpoint[]) => {
+    const hits = candidates.filter(byName);
+    return hits.length === 1 ? hits[0] : null;
+  };
+
   // 1. Direct name/operationId match with same method
-  const directName = allEndpoints.find(
-    (ep) =>
-      ep.method.toUpperCase() === upperMethod &&
-      (ep.operationId === endpointName || ep.name === endpointName)
+  const directName = uniqueByName(
+    allEndpoints.filter((ep) => ep.method.toUpperCase() === upperMethod)
   );
   if (directName) return directName;
 
@@ -1198,9 +1205,7 @@ export function findMatchingSwaggerEndpoint(
   if (templateMatch) return templateMatch;
 
   // 5. Fallback name-only match
-  const nameOnly = allEndpoints.find(
-    (ep) => ep.operationId === endpointName || ep.name === endpointName
-  );
+  const nameOnly = uniqueByName(allEndpoints);
   if (nameOnly) return nameOnly;
 
   return null;

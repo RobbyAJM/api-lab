@@ -199,8 +199,28 @@ function sameMethod(ep: Endpoint, fep: ParsedHttpEndpoint): boolean {
 function matchesByOperationId(ep: Endpoint, fep: ParsedHttpEndpoint): boolean {
   const opId = fep.operationId?.trim();
   if (!opId) return false;
-  if (ep.config?.operation_id) return String(ep.config.operation_id) === opId;
+  if (ep.config?.operation_id) return String(ep.config.operation_id).trim() === opId;
   return ep.name === opId;
+}
+
+/**
+ * Values that occur more than once among the fresh operations. Combined specs
+ * often reuse short operationIds (`List`, `Get`) across services, so such
+ * values cannot identify a single operation and must not drive matching.
+ */
+export function findAmbiguousValues(
+  freshEndpoints: ParsedHttpEndpoint[],
+  pick: (fep: ParsedHttpEndpoint) => string | undefined
+): Set<string> {
+  const seen = new Set<string>();
+  const ambiguous = new Set<string>();
+  for (const fep of freshEndpoints) {
+    const value = pick(fep)?.trim();
+    if (!value) continue;
+    if (seen.has(value)) ambiguous.add(value);
+    else seen.add(value);
+  }
+  return ambiguous;
 }
 
 function matchesByMethodAndPath(ep: Endpoint, fep: ParsedHttpEndpoint): boolean {
@@ -226,9 +246,10 @@ function matchesByPathTemplate(ep: Endpoint, fep: ParsedHttpEndpoint): boolean {
  * Matches existing endpoints to fresh spec operations one-to-one.
  *
  * Tiers (each existing endpoint and each operation is used at most once):
- *  1. `operationId` (stored `config.operation_id`, or a name equal to the operationId)
- *  2. method + normalized path
- *  3. name (legacy: endpoints named after the raw path or operationId)
+ *  1. method + normalized path
+ *  2. `operationId` (stored `config.operation_id`, or a name equal to the operationId),
+ *     only when the operationId is unique in the fresh spec
+ *  3. name (legacy: endpoints named after the raw path or operationId), only unique names
  *  4. method + path template (concrete path typed over a `{param}` template)
  *  5. similarity: same method, route segments mostly equal (e.g. reordered
  *     prefix after an upstream move), only when the pairing is unambiguous
@@ -272,9 +293,17 @@ export function matchSwaggerEndpoints(
     }
   };
 
-  runTier('operationId', matchesByOperationId);
+  const ambiguousOpIds = findAmbiguousValues(freshEndpoints, (f) => f.operationId);
+  const ambiguousNames = findAmbiguousValues(freshEndpoints, (f) => f.name);
+
+  // Exact method + path is the strongest identity: lock those pairs first so a
+  // shared operationId or name can never pull an endpoint onto another route.
   runTier('path', matchesByMethodAndPath);
-  runTier('name', (ep, fep) => ep.name === fep.name);
+  runTier(
+    'operationId',
+    (ep, fep) => !ambiguousOpIds.has(fep.operationId?.trim() || '') && matchesByOperationId(ep, fep)
+  );
+  runTier('name', (ep, fep) => !ambiguousNames.has(fep.name.trim()) && ep.name === fep.name);
   runTier('path', matchesByPathTemplate);
 
   // Similarity tier: mutual best, unambiguous pairs only.

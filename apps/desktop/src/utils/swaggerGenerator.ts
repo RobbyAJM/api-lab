@@ -37,6 +37,7 @@ export interface PlannedSwaggerEndpoint {
     body_type: 'none' | 'json' | 'text' | 'form' | 'multipart' | 'binary';
     body: string;
     specification?: any;
+    operation_id?: string;
   };
 }
 
@@ -121,6 +122,7 @@ export function planSwaggerHierarchy(options: {
           body_type: ep.bodyType,
           body: ep.body,
           specification: ep.specification,
+          ...(ep.operationId ? { operation_id: ep.operationId } : {}),
         },
       });
       totalEndpoints++;

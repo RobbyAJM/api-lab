@@ -454,3 +454,18 @@ test('generateSwaggerCollection: persists variable baseUrl template and swaggerP
   assert.equal(createdEndpoints[0].config.swagger_path, '/client/api/v1/login');
 });
 
+
+test('planSwaggerHierarchy: stores operation_id so later syncs can identify operations', () => {
+  let n = 0;
+  const spec: ParsedSwaggerSpec = {
+    ...mockSpec,
+    services: mockSpec.services.map((s) => ({
+      ...s,
+      endpoints: s.endpoints.map((e) => ({ ...e, operationId: n++ === 0 ? 'List' : undefined })),
+    })),
+  };
+  const planned = planSwaggerHierarchy({ folderName: 'F', swaggerUrl: 'http://x/swagger.json', spec });
+  const all = planned.serviceFolders.flatMap((f) => f.endpoints);
+  assert.equal(all[0].config.operation_id, 'List');
+  assert.ok(all.slice(1).every((e) => !('operation_id' in e.config)));
+});
