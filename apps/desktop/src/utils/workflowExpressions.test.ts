@@ -104,4 +104,34 @@ describe('workflowExpressions', () => {
     );
     assert.deepEqual(extracted, { userId: 'u_77', sessionToken: 'tok_abc123' });
   });
+
+  it('expands variables whose values reference other variables', () => {
+    const ctx: WorkflowExpressionContext = {
+      env: { BASE: 'https://api.test', API: '{{BASE}}/v1' },
+      variables: {
+        ITERATION: '42',
+        PHONE: '+6281269691256{{ITERATION}}',
+        CONTACT: '{{PHONE}} / {{EMAIL}}',
+        EMAIL: 'qa_{{ITERATION}}@mail.test',
+        SELF: 'a{{SELF}}',
+        PING: '{{PONG}}',
+        PONG: '{{PING}}',
+      },
+      nodes: {},
+    };
+    assert.equal(interpolateWorkflowTemplate('{{PHONE}}', ctx), '+628126969125642');
+    assert.equal(
+      interpolateWorkflowTemplate('{{CONTACT}}', ctx),
+      '+628126969125642 / qa_42@mail.test'
+    );
+    assert.equal(interpolateWorkflowTemplate('{{env.API}}/users', ctx), 'https://api.test/v1/users');
+    // Cycles stop at the repeated reference instead of recursing forever.
+    assert.equal(interpolateWorkflowTemplate('{{SELF}}', ctx), 'a{{SELF}}');
+    assert.equal(interpolateWorkflowTemplate('{{PING}}', ctx), '{{PING}}');
+    // Unknown nested references stay literal.
+    assert.equal(
+      interpolateWorkflowTemplate('{{X}}', { ...ctx, variables: { X: 'id-{{MISSING}}' } }),
+      'id-{{MISSING}}'
+    );
+  });
 });

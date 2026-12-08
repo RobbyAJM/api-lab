@@ -7,6 +7,7 @@ import type {
 import { Plus, Trash2 } from 'lucide-react';
 import { createWorkflowId } from '../../utils/workflowSchema';
 import { getWorkflowVariableType } from '../../utils/workflowPersistentVariables';
+import { VariableInput } from '../common/VariableInput';
 import {
   addWorkflowVariableItem,
   countWorkflowVariables,
@@ -77,12 +78,13 @@ const DefinedVariableRow: React.FC<{
           aria-label="Variable name"
           className={`w-24 flex-shrink-0 ${INPUT}`}
         />
-        <input
+        <VariableInput
+          compact
           value={item.value}
-          onChange={(e) => update({ value: e.target.value })}
+          onChange={(val) => update({ value: val })}
           placeholder="value"
-          aria-label="Variable value"
-          className={`flex-1 min-w-0 ${INPUT}`}
+          ariaLabel="Variable value"
+          className="flex-1 min-w-0 min-h-[24px] bg-zinc-900 border border-zinc-800 rounded-[4px] focus-within:border-zinc-700"
         />
         <select
           value={type}
