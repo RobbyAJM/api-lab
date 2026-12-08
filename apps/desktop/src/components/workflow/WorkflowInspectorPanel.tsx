@@ -28,18 +28,10 @@ import {
 } from 'lucide-react';
 import { apiRequest } from '../../api/client';
 import { useAppStore } from '../../store/useAppStore';
-import {
-  EMPTY_WORKFLOW_RUNTIME,
-  useWorkflowRunStore,
-  type WorkflowNodeLiveState,
-} from '../../store/useWorkflowRunStore';
-import {
-  buildWorkflowVariableCatalog,
-  createWorkflowVariableLookup,
-  listWorkflowVariableKeys,
-  type WorkflowVariableCatalogGroup,
-} from '../../utils/workflowVariableCatalog';
+import { type WorkflowNodeLiveState } from '../../store/useWorkflowRunStore';
+import { type WorkflowVariableCatalogGroup } from '../../utils/workflowVariableCatalog';
 import { WorkflowVariableContext } from '../common/WorkflowVariableContext';
+import { useWorkflowVariableContextValue } from './useWorkflowVariableContextValue';
 import { WorkflowVariablesPanel } from './WorkflowVariablesPanel';
 import type { WorkflowNodeOutput } from '../../utils/workflowExpressions';
 import { formatNodeOutputBody } from '../../utils/workflowConsole';
@@ -206,19 +198,9 @@ function extractEndpointMetadataList(cfg?: Record<string, any>): [string, string
  * variable catalog for the Workflow Variables list.
  */
 export const WorkflowInspectorPanel: React.FC<WorkflowInspectorPanelProps> = (props) => {
-  const runtime = useWorkflowRunStore(
-    (s) => (props.workflowId ? s.runs[props.workflowId] : undefined) ?? EMPTY_WORKFLOW_RUNTIME
-  );
-  const variableCatalog = useMemo(
-    () => buildWorkflowVariableCatalog(props.definition, runtime),
-    [props.definition, runtime]
-  );
-  const variableContext = useMemo(
-    () => ({
-      lookup: createWorkflowVariableLookup(variableCatalog),
-      keys: listWorkflowVariableKeys(variableCatalog),
-    }),
-    [variableCatalog]
+  const { variableCatalog, variableContext } = useWorkflowVariableContextValue(
+    props.definition,
+    props.workflowId
   );
   return (
     <WorkflowVariableContext.Provider value={variableContext}>

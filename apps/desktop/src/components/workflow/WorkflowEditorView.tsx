@@ -167,6 +167,8 @@ import { WorkflowCollectionImportModal } from './WorkflowCollectionImportModal';
 import { WorkflowFilesDrawer } from './WorkflowFilesDrawer';
 import { WorkflowInspectorPanel } from './WorkflowInspectorPanel';
 import { WorkflowResizablePanel } from './WorkflowResizablePanel';
+import { WorkflowVariableContext } from '../common/WorkflowVariableContext';
+import { useWorkflowVariableContextValue } from './useWorkflowVariableContextValue';
 import { shouldShowWorkflowMinimap } from '../../utils/workflowPanelWidth';
 import { WorkflowExecutionConsole } from './WorkflowExecutionConsole';
 import { WorkflowCollabCursors } from './WorkflowCollabCursors';
@@ -368,6 +370,11 @@ const WorkflowEditorInner: React.FC<{ workflow: Workflow }> = ({ workflow }) => 
     normalizeWorkflowDefinition(initialDraft || workflow.definition, createDefaultWorkflowDefinition)
   );
   const definitionRef = useRef<WorkflowDefinition>(definition);
+  // Lets `{{var}}` inputs on canvas nodes (e.g. Start variables) highlight workflow variables.
+  const { variableContext: workflowVariableContext } = useWorkflowVariableContextValue(
+    definition,
+    workflow.id
+  );
 
   // Undo / Redo history stack
   const [history, setHistory] = useState<WorkflowHistoryState>(() =>
@@ -2012,6 +2019,7 @@ const WorkflowEditorInner: React.FC<{ workflow: Workflow }> = ({ workflow }) => 
               isDragOverCanvas ? 'ring-2 ring-inset ring-primary/60' : ''
             }`}
           >
+            <WorkflowVariableContext.Provider value={workflowVariableContext}>
             <ReactFlow
               className={`api-lab-workflow-flow ${isAutoLayouting ? 'is-auto-layouting' : ''} ${
                 connectingFrom ? 'is-connecting' : ''
@@ -2059,6 +2067,7 @@ const WorkflowEditorInner: React.FC<{ workflow: Workflow }> = ({ workflow }) => 
                 />
               )}
             </ReactFlow>
+            </WorkflowVariableContext.Provider>
 
             <WorkflowCollabCursors
               cursors={collab.cursors}

@@ -284,3 +284,34 @@ export function createHoverTimerController(): HoverTimerController {
   };
 }
 
+
+/**
+ * Preview of a workflow variable value that references other variables, e.g.
+ * `+62812{{ITERATION}}` → `+628127`. Workflow variables resolve first, then `fallback`
+ * (environment). Returns undefined when nothing would change. Cycles and unknown names stay
+ * as literal placeholders.
+ */
+export function expandWorkflowHoverValue(
+  value: string,
+  lookup: WorkflowVariableLookup | null | undefined,
+  fallback?: (key: string) => string | undefined,
+  maxDepth = 8
+): string | undefined {
+  if (!value || !value.includes('{{')) return undefined;
+  const resolveKey = (key: string): string | undefined => {
+    const wf = lookup?.(key);
+    if (wf && !wf.pending) return wf.value;
+    return fallback?.(key);
+  };
+  const expand = (text: string, depth: number, resolving: ReadonlySet<string>): string =>
+    text.replace(/\{\{\s*([^}]+?)\s*\}\}/g, (full, raw: string) => {
+      const key = raw.trim();
+      if (resolving.has(key)) return full;
+      const next = resolveKey(key);
+      if (next === undefined) return full;
+      if (!next.includes('{{') || depth >= maxDepth) return next;
+      return expand(next, depth + 1, new Set([...resolving, key]));
+    });
+  const expanded = expand(value, 0, new Set());
+  return expanded === value ? undefined : expanded;
+}

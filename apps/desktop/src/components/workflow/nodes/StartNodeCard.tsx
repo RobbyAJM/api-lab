@@ -6,6 +6,7 @@ import { createWorkflowId } from '../../../utils/workflowSchema';
 import { useWorkflowCanvasActions } from '../WorkflowCanvasContext';
 import type { WorkflowCanvasNodeData } from '../WorkflowNodeCard';
 import { WorkflowNodeFrame } from '../WorkflowNodeFrame';
+import { VariableInput } from '../../common/VariableInput';
 
 interface StartNodeCardProps {
   id: string;
@@ -121,18 +122,19 @@ export const StartNodeCard: React.FC<StartNodeCardProps> = ({
                   placeholder="key"
                   className="w-20 min-w-0 bg-zinc-950 border border-zinc-800 rounded-[4px] px-1.5 py-0.5 text-[11px] font-mono text-primary placeholder-zinc-600 focus:outline-none focus:border-zinc-700"
                 />
-                <input
-                  type="text"
+                <VariableInput
+                  compact
                   value={v.value}
-                  onChange={(e) =>
+                  onChange={(val) =>
                     onUpdateNodeData(id, {
                       variables: variables.map((item, i) =>
-                        i === idx ? { ...item, value: e.target.value } : item
+                        i === idx ? { ...item, value: val } : item
                       ),
                     })
                   }
                   placeholder="value"
-                  className="flex-1 min-w-0 bg-zinc-950 border border-zinc-800 rounded-[4px] px-1.5 py-0.5 text-[11px] font-mono text-zinc-200 placeholder-zinc-600 focus:outline-none focus:border-zinc-700"
+                  ariaLabel={`${v.key || 'Variable'} value`}
+                  className="flex-1 min-w-0 bg-zinc-950 border border-zinc-800 rounded-[4px] focus-within:border-zinc-700"
                 />
                 <button
                   type="button"

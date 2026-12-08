@@ -1,4 +1,4 @@
-import test from 'node:test';
+import test, { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   resolveVariableMeta,
@@ -6,6 +6,7 @@ import {
   calculateHoverCardPosition,
   findHoveredVariableToken,
   createHoverTimerController,
+  expandWorkflowHoverValue,
 } from './variableHover.ts';
 import type { VariableResponse } from '@api-lab/api-types';
 
@@ -260,4 +261,36 @@ test('resolveVariableMeta: local value overrides the shared value', () => {
   const host = resolveVariableMeta('HOST', vars);
   assert.equal(host.value, 'h');
   assert.equal(host.isLocal, undefined);
+});
+
+describe('expandWorkflowHoverValue', () => {
+  const info = (key: string, value: string, pending = false) => ({
+    key,
+    value,
+    pending,
+    type: 'temporary' as const,
+    origin: 'start' as const,
+  });
+  const vars: Record<string, ReturnType<typeof info>> = {
+    ITERATION: info('ITERATION', '7'),
+    PHONE: info('PHONE', '+6281269691256{{ITERATION}}'),
+    TOKEN: info('TOKEN', '', true),
+    LOOP: info('LOOP', 'x{{LOOP}}'),
+  };
+  const lookup = (key: string) => vars[key];
+
+  it('expands nested workflow and environment references', () => {
+    assert.equal(expandWorkflowHoverValue('+6281269691256{{ITERATION}}', lookup), '+62812696912567');
+    assert.equal(
+      expandWorkflowHoverValue('{{PHONE}}-{{HOST}}', lookup, (k) => (k === 'HOST' ? 'api' : undefined)),
+      '+62812696912567-api'
+    );
+  });
+
+  it('returns undefined when nothing changes and keeps cycles / pending values literal', () => {
+    assert.equal(expandWorkflowHoverValue('plain', lookup), undefined);
+    assert.equal(expandWorkflowHoverValue('{{MISSING}}', lookup), undefined);
+    assert.equal(expandWorkflowHoverValue('{{TOKEN}}', lookup), undefined);
+    assert.equal(expandWorkflowHoverValue('{{LOOP}}', lookup), 'x{{LOOP}}');
+  });
 });

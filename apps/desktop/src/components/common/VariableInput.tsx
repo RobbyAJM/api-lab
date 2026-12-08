@@ -24,6 +24,9 @@ interface VariableInputProps {
   disabled?: boolean;
   maskValue?: boolean;
   onPaste?: (event: React.ClipboardEvent<HTMLInputElement>) => void;
+  /** Dense 11px variant for small rows such as workflow Start node inputs. */
+  compact?: boolean;
+  ariaLabel?: string;
 }
 
 export const VariableInput: React.FC<VariableInputProps> = ({
@@ -37,7 +40,10 @@ export const VariableInput: React.FC<VariableInputProps> = ({
   disabled = false,
   maskValue = false,
   onPaste,
+  compact = false,
+  ariaLabel,
 }) => {
+  const sizeClass = compact ? 'text-[11px] px-1.5 py-0.5' : 'text-xs px-3 py-1.5';
   const containerRef = useRef<HTMLDivElement>(null);
   const backdropRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -221,13 +227,15 @@ export const VariableInput: React.FC<VariableInputProps> = ({
     <div
       ref={containerRef}
       onClick={() => inputRef.current?.focus()}
-      className={`relative flex items-center overflow-visible font-mono text-xs cursor-text min-h-[2rem] ${className}`}
+      className={`relative flex items-center overflow-visible font-mono cursor-text ${
+        compact ? 'text-[11px] min-h-[22px]' : 'text-xs min-h-[2rem]'
+      } ${className}`}
     >
       {/* Syntax Highlight Backdrop */}
       <div
         ref={backdropRef}
         aria-hidden="true"
-        className={`absolute inset-0 flex items-center px-3 py-1.5 whitespace-pre pointer-events-none overflow-hidden select-none ${
+        className={`absolute inset-0 flex items-center ${sizeClass} whitespace-pre pointer-events-none overflow-hidden select-none ${
           maskValue ? 'pr-9' : ''
         }`}
       >
@@ -300,8 +308,9 @@ export const VariableInput: React.FC<VariableInputProps> = ({
         }}
         onScroll={handleScroll}
         placeholder={placeholder}
+        aria-label={ariaLabel}
         spellCheck={false}
-        className={`absolute inset-0 w-full h-full px-3 py-1.5 font-mono text-xs bg-transparent text-transparent caret-zinc-100 focus:outline-none placeholder-transparent selection:bg-primary/40 ${
+        className={`absolute inset-0 w-full h-full ${sizeClass} font-mono bg-transparent text-transparent caret-zinc-100 focus:outline-none placeholder-transparent selection:bg-primary/40 ${
           maskValue ? 'pr-9' : ''
         } ${inputClassName}`}
       />

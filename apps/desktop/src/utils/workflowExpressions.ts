@@ -328,13 +328,21 @@ export function buildMergedVariableMap(ctx: WorkflowExpressionContext): Record<s
 /**
  * Interpolates `{{...}}` placeholders supporting both simple variables (`{{TOKEN}}`)
  * and dotted/indexed workflow paths (`{{nodes.step1.body.json.id}}`, `{{trigger.tag.55}}`).
+ *
+ * A resolved string that itself contains placeholders (a variable built from other variables,
+ * e.g. Start variable `PHONE = +62812{{ITERATION}}`) is expanded too, up to
+ * WORKFLOW_TEMPLATE_MAX_DEPTH levels. A reference cycle is left as the literal placeholder.
  */
 export function interpolateWorkflowTemplate(
   input: string,
-  ctx: WorkflowExpressionContext
+  ctx: WorkflowExpressionContext,
+  depth = 0,
+  resolving: ReadonlySet<string> = new Set()
 ): string {
   if (!input || !input.includes('{{')) return input;
   return input.replace(/\{\{\s*([^}]+?)\s*\}\}/g, (fullMatch, rawExpr: string) => {
+    const exprKey = rawExpr.trim();
+    if (resolving.has(exprKey)) return fullMatch;
     const val = resolveWorkflowValue(rawExpr, ctx);
     if (val === undefined || val === null) {
       return fullMatch;
@@ -346,9 +354,18 @@ export function interpolateWorkflowTemplate(
         return String(val);
       }
     }
-    return String(val);
+    const text = String(val);
+    if (typeof val !== 'string' || !text.includes('{{') || depth >= WORKFLOW_TEMPLATE_MAX_DEPTH) {
+      return text;
+    }
+    const nested = new Set(resolving);
+    nested.add(exprKey);
+    return interpolateWorkflowTemplate(text, ctx, depth + 1, nested);
   });
 }
+
+/** How many levels of `{{var}}` references inside variable values are expanded. */
+export const WORKFLOW_TEMPLATE_MAX_DEPTH = 8;
 
 export function interpolateWorkflowJson(
   val: any,

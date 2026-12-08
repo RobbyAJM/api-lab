@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { useAppStore } from '../../store/useAppStore';
 import {
   describeWorkflowVariableSource,
+  expandWorkflowHoverValue,
   resolveVariableHover,
   resolveVariableMeta,
   maskSensitiveValue,
@@ -60,8 +61,18 @@ export const VariableHoverCard: React.FC<VariableHoverCardProps> = ({
   const workflowVar = resolution.kind === 'workflow' ? resolution.workflow : null;
   const meta = resolution.kind === 'environment' ? resolution.meta : resolveVariableMeta(varName, null, activeEnv);
 
+  // A value built from other variables (e.g. `+62812{{ITERATION}}`) also shows what it resolves to.
+  const resolvedPreview = workflowVar
+    ? expandWorkflowHoverValue(workflowVar.value, workflowVars?.lookup, (key) => {
+        const envMeta = resolveVariableMeta(key, variables, activeEnv);
+        return envMeta.exists ? envMeta.value : undefined;
+      })
+    : undefined;
+
   const cardWidth = 290;
-  const cardHeight = workflowVar ? 120 : meta.exists ? (meta.isLocal ? 150 : 130) : 110;
+  const cardHeight = workflowVar
+    ? resolvedPreview !== undefined ? 144 : 120
+    : meta.exists ? (meta.isLocal ? 150 : 130) : 110;
 
   const pos = calculateHoverCardPosition(
     rect,
@@ -173,6 +184,14 @@ export const VariableHoverCard: React.FC<VariableHoverCardProps> = ({
               {copied ? <Check size={11} className="text-emerald-400" /> : <Copy size={11} />}
             </button>
           </div>
+          {resolvedPreview !== undefined && (
+            <div className="flex items-baseline gap-1.5 min-w-0 text-[10px]">
+              <span className="text-zinc-400 flex-shrink-0">Resolves to</span>
+              <span className="font-mono text-zinc-200 truncate select-text" title={resolvedPreview}>
+                {resolvedPreview}
+              </span>
+            </div>
+          )}
           {workflowVar.note && (
             <div className="text-[10px] text-zinc-400">{workflowVar.note}</div>
           )}
