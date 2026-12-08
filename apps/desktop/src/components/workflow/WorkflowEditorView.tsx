@@ -2293,6 +2293,7 @@ const WorkflowEditorInner: React.FC<{ workflow: Workflow }> = ({ workflow }) => 
 
           {(rightDrawer === 'inspector' || rightDrawer === 'settings') && (
             <WorkflowInspectorPanel
+              workflowId={workflow.id}
               workflowDescription={description}
               definition={definition}
               selectedNode={rightDrawer === 'settings' ? null : selectedNode}

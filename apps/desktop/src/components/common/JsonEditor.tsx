@@ -23,6 +23,12 @@ import {
   reconstructFullText,
   getChildFoldLines,
 } from '../../utils/codeFolding';
+import {
+  computeDraggedEditorHeight,
+  loadEditorHeight,
+  saveEditorHeight,
+  stepEditorHeight,
+} from '../../utils/editorResize';
 import { VariableHoverCard } from './VariableHoverCard';
 import { CompletionMenu } from './CompletionMenu';
 import { ChevronDown, ChevronRight } from 'lucide-react';
@@ -36,6 +42,15 @@ interface JsonEditorProps {
   variables?: VariableSource;
   /** Specification-derived schema used for field-name and enum-value autocompletion. */
   specModel?: SpecModel | null;
+  /**
+   * Opt-in vertical resizing: renders a bottom drag handle and persists the
+   * chosen height under this key. Without it the editor fills its parent.
+   */
+  resizeStorageKey?: string;
+  /** Initial height (px) when resizable and nothing is persisted yet. */
+  defaultHeight?: number;
+  minHeight?: number;
+  maxHeight?: number;
 }
 
 export const JsonEditor: React.FC<JsonEditorProps> = ({
@@ -45,7 +60,52 @@ export const JsonEditor: React.FC<JsonEditorProps> = ({
   className = '',
   variables,
   specModel = null,
+  resizeStorageKey,
+  defaultHeight = 176,
+  minHeight = 96,
+  maxHeight = 900,
 }) => {
+  const resizable = Boolean(resizeStorageKey);
+  const heightBounds = useMemo(() => ({ min: minHeight, max: maxHeight }), [minHeight, maxHeight]);
+  const [height, setHeight] = useState<number>(() =>
+    resizeStorageKey ? loadEditorHeight(resizeStorageKey, defaultHeight, heightBounds) : defaultHeight
+  );
+  const heightRef = useRef(height);
+  heightRef.current = height;
+  const dragCleanupRef = useRef<(() => void) | null>(null);
+  useEffect(() => () => dragCleanupRef.current?.(), []);
+
+  const commitHeight = (next: number) => {
+    setHeight(next);
+    if (resizeStorageKey) saveEditorHeight(resizeStorageKey, next);
+  };
+
+  const handleResizePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    const startY = e.clientY;
+    const startHeight = heightRef.current;
+    const onMove = (ev: PointerEvent) => {
+      setHeight(computeDraggedEditorHeight(startHeight, startY, ev.clientY, heightBounds));
+    };
+    const cleanup = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      document.body.style.cursor = '';
+      dragCleanupRef.current = null;
+    };
+    const onUp = () => {
+      cleanup();
+      if (resizeStorageKey) saveEditorHeight(resizeStorageKey, heightRef.current);
+    };
+    document.body.style.cursor = 'row-resize';
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+    dragCleanupRef.current = cleanup;
+  };
+
   const editorBodyRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const preRef = useRef<HTMLPreElement>(null);
@@ -455,7 +515,10 @@ export const JsonEditor: React.FC<JsonEditorProps> = ({
   }
 
   return (
-    <div className={`relative flex flex-col h-full bg-zinc-950 border border-zinc-800 rounded-md overflow-hidden ${className}`}>
+    <div
+      className={`relative flex flex-col ${resizable ? '' : 'h-full'} bg-zinc-950 border border-zinc-800 rounded-md overflow-hidden ${className}`}
+      style={resizable ? { height } : undefined}
+    >
       {/* Editor Toolbar */}
       <div className="flex items-center justify-between px-3 py-1.5 bg-zinc-900 border-b border-zinc-800 select-none text-[11px]">
         <div className="flex items-center gap-2">
@@ -593,6 +656,31 @@ export const JsonEditor: React.FC<JsonEditorProps> = ({
           )}
         </div>
       </div>
+
+      {resizable && (
+        <div
+          role="separator"
+          aria-orientation="horizontal"
+          aria-label="Resize JSON editor"
+          aria-valuenow={height}
+          aria-valuemin={heightBounds.min}
+          aria-valuemax={heightBounds.max}
+          tabIndex={0}
+          title="Drag to resize"
+          onPointerDown={handleResizePointerDown}
+          onDoubleClick={() => commitHeight(defaultHeight)}
+          onKeyDown={(e) => {
+            const next = stepEditorHeight(heightRef.current, e.key, heightBounds);
+            if (next !== null) {
+              e.preventDefault();
+              commitHeight(next);
+            }
+          }}
+          className="group h-2 flex-shrink-0 cursor-row-resize flex items-center justify-center border-t border-zinc-800 bg-zinc-900 hover:bg-zinc-800 focus:outline-none focus-visible:bg-zinc-800 select-none"
+        >
+          <span className="w-8 h-px bg-zinc-600 group-hover:bg-zinc-400" />
+        </div>
+      )}
     </div>
   );
 };
