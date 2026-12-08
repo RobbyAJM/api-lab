@@ -78,6 +78,30 @@ test('resolveScriptChain: missing priority defaults to 0 and garbage priorities 
   assert.deepEqual(chain.map((e) => e.code), ['col()', 'a()', 'req()']);
 });
 
+test('resolveScriptChain: negative priorities run after default 0 (encrypt last, decrypt first)', () => {
+  // Pre Request: collection encrypts the body last.
+  const folders = [folder('root', null, pre('root()')), folder('leaf', 'root', pre('leaf()', -5))];
+  const preChain = resolveScriptChain(col(pre('encrypt()', -100)), folders, 'leaf', { code: 'req()' }, 'pre_request');
+  assert.deepEqual(preChain.map((e) => e.code), ['root()', 'req()', 'leaf()', 'encrypt()']);
+  assert.deepEqual(preChain.map((e) => e.priority), [0, 0, -5, -100]);
+
+  // Before Response: collection decrypts first, ahead of a request script at default 0.
+  const settings: CollectionSettings = { scripts: { before_response: { code: 'decrypt()', priority: 100 } } };
+  const beforeFolders = [folder('f', null, { scripts: { before_response: { code: 'f()', priority: -1 } } })];
+  const beforeChain = resolveScriptChain(col(settings), beforeFolders, 'f', { code: 'req()' }, 'before_response');
+  assert.deepEqual(beforeChain.map((e) => e.code), ['decrypt()', 'req()', 'f()']);
+
+  // Equal negative priorities still tie-break collection → folder → request.
+  const tie = resolveScriptChain(col(pre('c()', -3)), [folder('a', null, pre('a()', -3))], 'a', { code: 'r()', priority: -3 }, 'pre_request');
+  assert.deepEqual(tie.map((e) => e.code), ['c()', 'a()', 'r()']);
+});
+
+test('resolveScriptChain: non-integer priorities fall back to 0', () => {
+  const folders = [folder('a', null, { scripts: { pre_request: { code: 'a()', priority: 2.7 } } })];
+  const chain = resolveScriptChain(col(pre('col()', -1)), folders, 'a', { code: 'req()', priority: 0.5 }, 'pre_request');
+  assert.deepEqual(chain.map((e) => [e.code, e.priority]), [['a()', 0], ['req()', 0], ['col()', -1]]);
+});
+
 test('resolveScriptChain: deep nesting keeps root → leaf order', () => {
   const folders: CollectionFolder[] = [];
   for (let i = 0; i < 12; i++) folders.push(folder(`f${i}`, i === 0 ? null : `f${i - 1}`, pre(`f${i}()`)));
@@ -164,7 +188,17 @@ test('getFolderAncestry orders root → leaf and handles empty ids', () => {
 
 test('normalizePriority and getScriptSetting', () => {
   assert.equal(normalizePriority(3), 3);
-  assert.equal(normalizePriority(-2.5), -2.5);
+  assert.equal(normalizePriority(-100), -100);
+  assert.equal(normalizePriority('-100'), -100);
+  assert.equal(normalizePriority(' -3 '), -3);
+  assert.equal(normalizePriority(-2.5), 0);
+  assert.equal(normalizePriority('1.5'), 0);
+  assert.equal(normalizePriority(''), 0);
+  assert.equal(normalizePriority('-'), 0);
+  assert.equal(normalizePriority('abc'), 0);
+  assert.equal(normalizePriority(-0), 0);
+  assert.ok(Object.is(normalizePriority(-0), 0));
+  assert.equal(normalizePriority(null), 0);
   assert.equal(normalizePriority('7'), 7);
   assert.equal(normalizePriority(' '), 0);
   assert.equal(normalizePriority(Infinity), 0);
@@ -192,6 +226,11 @@ test('request config helpers: script_priorities read/write and request script lo
     script_priorities: { pre_request: 4, before_response: 'x', post_response: '2' },
   };
   assert.deepEqual(getScriptPriorities(config), { pre_request: 4, post_response: 2 });
+  assert.deepEqual(getScriptPriorities({ script_priorities: { pre_request: -100, before_response: 1.5, post_response: '-7' } }), {
+    pre_request: -100,
+    post_response: -7,
+  });
+  assert.deepEqual(withRequestScriptPriority({}, 'pre_request', '2.5'), {});
   assert.equal(getRequestScriptPriority(config, 'before_response'), 0);
   assert.deepEqual(getRequestScript(config, 'pre_request'), { code: 'pre()', priority: 4 });
   assert.equal(getRequestScript(config, 'before_response'), undefined);

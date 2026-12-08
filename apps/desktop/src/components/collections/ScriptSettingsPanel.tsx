@@ -96,12 +96,14 @@ export const ScriptSettingsPanel: React.FC<ScriptSettingsPanelProps> = ({
           id={priorityId}
           type="number"
           step="1"
+          placeholder="0"
+          title="Whole number, negative allowed (e.g. -100 runs last, 100 runs first). Empty or decimal counts as 0."
           value={entry.priority}
           onChange={(e) => setEntry({ priority: e.target.value })}
           className="w-20 bg-zinc-900 border border-zinc-800 rounded px-2 py-1 font-mono text-xs text-zinc-200 focus:border-primary focus:outline-none"
         />
-        <span className="text-[10px] text-zinc-500 truncate">
-          Higher runs first. Equal priority: collection → folders → request.
+        <span className="text-[10px] text-zinc-500 leading-snug">
+          Higher runs first; negative values run after the default 0. Equal priority: collection → folders → request.
         </span>
       </div>
 

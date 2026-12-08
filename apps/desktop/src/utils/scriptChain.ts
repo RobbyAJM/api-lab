@@ -57,12 +57,15 @@ export function scriptChainEntryId(sourceType: ScriptSourceType, sourceId: strin
   return `${sourceType}:${sourceId}:${phase}`;
 }
 
-/** Any finite number (or numeric string) as a priority; everything else is 0. */
+/**
+ * A priority as an integer (negative allowed: it runs after the default 0).
+ * Non-integers, empty input and anything non-numeric fall back to 0.
+ */
 export function normalizePriority(value: unknown): number {
-  if (typeof value === 'number') return Number.isFinite(value) ? value : 0;
+  if (typeof value === 'number') return Number.isInteger(value) ? value || 0 : 0;
   if (typeof value === 'string' && value.trim() !== '') {
     const n = Number(value.trim());
-    return Number.isFinite(n) ? n : 0;
+    return Number.isInteger(n) ? n || 0 : 0;
   }
   return 0;
 }
@@ -155,7 +158,7 @@ export function filterDisabledScripts(
 // Request-level helpers (endpoint config)
 // ---------------------------------------------------------------------------
 
-/** Reads `script_priorities` from an endpoint config, keeping only finite numbers. */
+/** Reads `script_priorities` from an endpoint config, keeping only integers (negatives included). */
 export function getScriptPriorities(config: Record<string, any> | null | undefined): ScriptPriorities {
   const raw = config?.script_priorities;
   const out: ScriptPriorities = {};
@@ -164,7 +167,7 @@ export function getScriptPriorities(config: Record<string, any> | null | undefin
     const v = raw[phase];
     if (v === undefined || v === null || v === '') continue;
     const n = typeof v === 'number' ? v : Number(v);
-    if (Number.isFinite(n)) out[phase] = n;
+    if (Number.isInteger(n)) out[phase] = n || 0;
   }
   return out;
 }
