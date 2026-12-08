@@ -2,6 +2,7 @@ import type {
   Endpoint,
   Protocol,
   WorkflowDefinition,
+  WorkflowDisplayFormat,
   WorkflowEdge,
   WorkflowNode,
   WorkflowNodeData,
@@ -13,6 +14,26 @@ import { canonicalizeWorkflowVariableItem } from './workflowPersistentVariables.
 
 export const WORKFLOW_MAX_FILE_BYTES = 512 * 1024;
 export const WORKFLOW_MAX_FILES_PER_WORKFLOW = 20;
+
+/** Display node formats in menu order (labels shared by the node card and the inspector). */
+export const WORKFLOW_DISPLAY_FORMAT_OPTIONS: ReadonlyArray<{
+  value: WorkflowDisplayFormat;
+  label: string;
+}> = [
+  { value: 'auto', label: 'Text (Auto)' },
+  { value: 'tests', label: 'Tests' },
+  { value: 'json', label: 'JSON' },
+  { value: 'table', label: 'Table' },
+  { value: 'text', label: 'Raw Text' },
+  { value: 'custom', label: 'Custom' },
+];
+
+/** Coerces a stored `display_format` to a known format; unknown / missing values become `auto`. */
+export function normalizeWorkflowDisplayFormat(value: unknown): WorkflowDisplayFormat {
+  return WORKFLOW_DISPLAY_FORMAT_OPTIONS.some((o) => o.value === value)
+    ? (value as WorkflowDisplayFormat)
+    : 'auto';
+}
 
 export interface WorkflowPortSpec {
   id: string;

@@ -1412,4 +1412,108 @@ describe('workflowRunner', () => {
     assert.equal(fixSendStep.request.fix_message, sentFix[0]);
     assert.ok(fixSendStep.request.fix_message?.startsWith('35=D|55=XAUUSD|11='));
   });
+
+  it('runs Custom display scripts into label/value rows and isolates script errors', async () => {
+    const events: WorkflowRuntimeEvent[] = [];
+    const adapter: WorkflowExecutorAdapter = {
+      resolveEndpoint: async () => null,
+      fetchWorkflowFile: async () => {
+        throw new Error('unused');
+      },
+      executeHttp: async () => ({
+        status_code: 201,
+        status_text: 'Created',
+        response_time_ms: 5,
+        response_size_bytes: 30,
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ details: { code: 201 } }),
+      }),
+      executeGrpcUnary: async () => {
+        throw new Error('unused');
+      },
+      startGrpcStream: async () => {
+        throw new Error('unused');
+      },
+      cancelGrpcStream: async () => true,
+      connectFixSession: async () => {},
+      sendFixMessage: async () => {},
+      disconnectFixSession: async () => true,
+    };
+
+    const definition: WorkflowDefinition = {
+      schema_version: 1,
+      nodes: [
+        { id: 's', type: 'start', position: { x: 0, y: 0 }, data: { label: 'Start' } },
+        {
+          id: 'h',
+          type: 'http_request',
+          position: { x: 240, y: 0 },
+          data: { label: 'Login', override_url: 'https://example.test/login' },
+        },
+        {
+          id: 'disp_ok',
+          type: 'display',
+          position: { x: 560, y: 0 },
+          data: {
+            label: 'Summary',
+            display_format: 'custom',
+            display_script: [
+              'const input = pm.workflow.input.json();',
+              "pm.workflow.display.show('Email', pm.environment.get('EMAIL'));",
+              "pm.workflow.display.show('Status Code', input.details.code);",
+            ].join('\n'),
+          },
+        },
+        {
+          id: 'disp_bad',
+          type: 'display',
+          position: { x: 560, y: 200 },
+          data: {
+            label: 'Broken',
+            display_format: 'custom',
+            display_script: "pm.workflow.display.show('Before', 1); missingFn();",
+          },
+        },
+      ],
+      edges: [
+        { id: 'e1', source: 's', target: 'h', sourceHandle: 'next', targetHandle: 'in' },
+        { id: 'e2', source: 'h', target: 'disp_ok', sourceHandle: 'success', targetHandle: 'in' },
+        { id: 'e3', source: 'h', target: 'disp_bad', sourceHandle: 'success', targetHandle: 'in' },
+      ],
+    };
+
+    const res = await executeWorkflow(definition, {
+      mode: 'test',
+      envVariables: { EMAIL: 'qa@example.com' },
+      adapter,
+      signal: new AbortController().signal,
+      onEvent: (ev) => events.push(ev),
+    });
+
+    const okEvt = events.find((e) => e.type === 'node_status' && e.nodeId === 'disp_ok');
+    assert.ok(okEvt && okEvt.type === 'node_status');
+    assert.equal(okEvt.status, 'passed');
+    assert.deepEqual(
+      okEvt.output?.display_rows?.map((r) => [r.label, r.value]),
+      [
+        ['Email', 'qa@example.com'],
+        ['Status Code', '201'],
+      ]
+    );
+
+    const badEvt = events.find((e) => e.type === 'node_status' && e.nodeId === 'disp_bad');
+    assert.ok(badEvt && badEvt.type === 'node_status');
+    assert.equal(badEvt.status, 'failed');
+    assert.match(badEvt.output?.error || '', /missingFn/);
+    assert.deepEqual(badEvt.output?.display_rows?.map((r) => r.label), ['Before']);
+
+    const badStep = res.steps.find((st) => st.nodeId === 'disp_bad');
+    assert.match(badStep?.error || '', /missingFn/);
+    assert.ok(
+      events.some(
+        (e) => e.type === 'log' && e.level === 'error' && /Display script error/.test(e.message)
+      )
+    );
+    assert.equal(res.steps.find((st) => st.nodeId === 'disp_ok')?.status, 'passed');
+  });
 });

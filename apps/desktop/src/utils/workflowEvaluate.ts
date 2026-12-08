@@ -118,8 +118,10 @@ export async function executeEvaluateScript(params: {
   inputs?: WorkflowEvaluateInputBinding[];
   prevOutput?: WorkflowNodeOutput;
   ctx: WorkflowExpressionContext;
+  /** Extra members merged into `pm.workflow` (e.g. `input` / `display` for Display node scripts). */
+  workflowExtensions?: Record<string, unknown>;
 }): Promise<EvaluateNodeExecutionResult> {
-  const { script, language = 'ts', inputs, prevOutput, ctx } = params;
+  const { script, language = 'ts', inputs, prevOutput, ctx, workflowExtensions } = params;
   const trimmed = (script || '').trim();
   if (!trimmed) {
     return {
@@ -256,7 +258,10 @@ export async function executeEvaluateScript(params: {
     variables: pmVariables,
     environment: pmEnvironment,
     response: pmResponse,
-    workflow: createPmWorkflowApi(varMap, { localUpdates, workflowUpdates }),
+    workflow: {
+      ...createPmWorkflowApi(varMap, { localUpdates, workflowUpdates }),
+      ...(workflowExtensions ?? {}),
+    },
     test: (name: string, fn: () => void | Promise<void>) => {
       currentAssertionCount = 0;
       const testId = `eval_test_${tests.length}`;

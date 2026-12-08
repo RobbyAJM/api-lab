@@ -35,6 +35,8 @@ import {
 } from './workflowRequestBuilders.ts';
 import { runAfterHook, runBeforeHook } from './hookRunner.ts';
 import { executeEvaluateScript } from './workflowEvaluate.ts';
+import { buildDisplayScriptOutput, executeDisplayScript } from './workflowDisplayScript.ts';
+import { normalizeWorkflowDisplayFormat } from './workflowSchema.ts';
 import {
   aggregateLoopResults,
   buildLoopIterationVariables,
@@ -1647,12 +1649,37 @@ export async function executeWorkflow(
     }
 
     if (node.type === 'display') {
-      const displayOutput: WorkflowNodeOutput = prevOutput || {
+      let displayLogs: string[] = [];
+      let displayOutput: WorkflowNodeOutput = prevOutput || {
         nodeId: node.id,
         protocol: 'utility',
         body: null,
         body_text: '',
       };
+      if (normalizeWorkflowDisplayFormat(node.data.display_format) === 'custom') {
+        // Custom display: the node's script decides the rows. A script error only fails this
+        // (terminal) node; it does not mark the run failed or stop sibling branches.
+        const scriptOut = await executeDisplayScript({
+          script: node.data.display_script || '',
+          prevOutput,
+          ctx: exprCtx,
+        });
+        displayLogs = scriptOut.logs;
+        for (const line of scriptOut.logs) emitLog('info', `[Display] ${line}`, node.id);
+        recordVariableUpdates({
+          targetLocalVars: localCtx.variables,
+          ctx: localCtx,
+          envUpdates: scriptOut.environmentUpdates,
+          workflowUpdates: scriptOut.workflowUpdates,
+          localUpdates: scriptOut.localUpdates,
+          source: `Display · ${node.data.label}`,
+          nodeId: node.id,
+        });
+        if (scriptOut.error) {
+          emitLog('error', `[${node.data.label}] Display script error: ${scriptOut.error}`, node.id);
+        }
+        displayOutput = buildDisplayScriptOutput(node.id, scriptOut);
+      }
       const testsList = displayOutput.tests || [];
       const passCount = testsList.filter((t) => t.passed).length;
       const failCount = testsList.length - passCount;
@@ -1705,7 +1732,7 @@ export async function executeWorkflow(
         triggerIndex: localCtx.triggerIndex,
         output: displayOutput,
         assertions: [],
-        logs: [],
+        logs: displayLogs,
         error: displayError,
       };
       recordStep(step, localCtx);

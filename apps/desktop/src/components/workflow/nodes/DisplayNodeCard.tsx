@@ -3,6 +3,15 @@ import { Handle, Position } from '@xyflow/react';
 import type { WorkflowDisplayFormat, WorkflowNode } from '@api-lab/api-types';
 import { Check, ChevronDown, Copy, Info, Monitor } from 'lucide-react';
 import { countNodeOverrides } from '../../../utils/workflowRequestBuilders';
+import {
+  WORKFLOW_DISPLAY_FORMAT_OPTIONS,
+  normalizeWorkflowDisplayFormat,
+} from '../../../utils/workflowSchema';
+import {
+  buildDisplayFormatPatch,
+  formatDisplayRowsText,
+} from '../../../utils/workflowDisplayScript';
+import { DisplayRowList } from './DisplayRowList';
 import { useWorkflowCanvasActions } from '../WorkflowCanvasContext';
 import type { WorkflowCanvasNodeData } from '../WorkflowNodeCard';
 import { WorkflowNodeFrame } from '../WorkflowNodeFrame';
@@ -25,7 +34,8 @@ export const DisplayNodeCard: React.FC<DisplayNodeCardProps> = ({
   const { onUpdateNodeData } = useWorkflowCanvasActions();
   const [copied, setCopied] = useState(false);
 
-  const format: WorkflowDisplayFormat = data.display_format || 'auto';
+  const format: WorkflowDisplayFormat = normalizeWorkflowDisplayFormat(data.display_format);
+  const isCustom = format === 'custom';
   const wrapLines = data.display_wrap !== false;
   const live = data.liveState;
   const output = live?.output;
@@ -37,7 +47,12 @@ export const DisplayNodeCard: React.FC<DisplayNodeCardProps> = ({
   const totalCount = tests.length;
   const allPassed = totalCount > 0 && passedCount === totalCount;
 
-  const inputTitle = showTestsMode
+  const customRows = isCustom ? output?.display_rows ?? [] : [];
+  const customError = isCustom ? output?.error : undefined;
+
+  const inputTitle = isCustom
+    ? 'Custom'
+    : showTestsMode
     ? 'Tests'
     : output?.source_port === 'result'
     ? 'Result'
@@ -72,7 +87,9 @@ export const DisplayNodeCard: React.FC<DisplayNodeCardProps> = ({
 
   const handleCopy = (e: React.MouseEvent) => {
     e.stopPropagation();
-    const payload = showTestsMode
+    const payload = isCustom
+      ? formatDisplayRowsText(customRows)
+      : showTestsMode
       ? tests.map((t) => `${t.passed ? 'PASSED' : 'FAILED'}: ${t.name}${t.error ? ` (${t.error})` : ''}`).join('\n')
       : formattedText;
     if (!payload) return;
@@ -114,25 +131,18 @@ export const DisplayNodeCard: React.FC<DisplayNodeCardProps> = ({
             aria-label="Display format"
             value={format}
             onChange={(e) =>
-              onUpdateNodeData(id, { display_format: e.target.value as WorkflowDisplayFormat })
+              onUpdateNodeData(
+                id,
+                buildDisplayFormatPatch(e.target.value as WorkflowDisplayFormat, data)
+              )
             }
             className="appearance-none bg-transparent hover:bg-zinc-850 rounded pl-1 pr-4 py-0.5 text-[11px] text-zinc-300 focus:outline-none cursor-pointer transition-colors"
           >
-            <option value="auto" className="bg-zinc-900 text-zinc-200">
-              Text (Auto)
-            </option>
-            <option value="tests" className="bg-zinc-900 text-zinc-200">
-              Tests
-            </option>
-            <option value="json" className="bg-zinc-900 text-zinc-200">
-              JSON
-            </option>
-            <option value="table" className="bg-zinc-900 text-zinc-200">
-              Table
-            </option>
-            <option value="text" className="bg-zinc-900 text-zinc-200">
-              Raw Text
-            </option>
+            {WORKFLOW_DISPLAY_FORMAT_OPTIONS.map((o) => (
+              <option key={o.value} value={o.value} className="bg-zinc-900 text-zinc-200">
+                {o.label}
+              </option>
+            ))}
           </select>
           <ChevronDown
             size={10}
@@ -154,7 +164,17 @@ export const DisplayNodeCard: React.FC<DisplayNodeCardProps> = ({
         <span className="text-[11px] font-semibold text-zinc-200">{inputTitle}</span>
 
         <div className="flex items-center gap-1.5">
-          {showTestsMode && totalCount > 0 ? (
+          {isCustom && live && live.status !== 'idle' ? (
+            <span
+              className={`text-[10px] font-mono tabular-nums ${
+                customError ? 'text-red-400' : 'text-zinc-400'
+              }`}
+            >
+              {customError
+                ? 'Script error'
+                : `${customRows.length} row${customRows.length === 1 ? '' : 's'}`}
+            </span>
+          ) : showTestsMode && totalCount > 0 ? (
             <span
               className={`text-[11px] font-mono font-semibold tabular-nums ${
                 allPassed ? 'text-emerald-400' : 'text-red-400'
@@ -173,7 +193,8 @@ export const DisplayNodeCard: React.FC<DisplayNodeCardProps> = ({
               type="button"
               onClick={handleCopy}
               className="nodrag p-0.5 text-zinc-500 hover:text-zinc-200 transition-colors"
-              title="Copy displayed output"
+              title={isCustom ? 'Copy all rows' : 'Copy displayed output'}
+              aria-label={isCustom ? 'Copy all rows' : 'Copy displayed output'}
             >
               {copied ? <Check size={11} className="text-emerald-400" /> : <Copy size={11} />}
             </button>
@@ -185,8 +206,12 @@ export const DisplayNodeCard: React.FC<DisplayNodeCardProps> = ({
       <div className="nodrag nowheel flex-1 min-h-[72px] overflow-auto px-3 py-2 bg-zinc-950/60 rounded-b-[5px] select-text">
         {!live || live.status === 'idle' ? (
           <div className="h-full flex items-center justify-center text-[11px] text-zinc-500 text-center px-2">
-            Run workflow to display live results
+            {isCustom && !(data.display_script || '').trim()
+              ? 'Add a display script in node settings'
+              : 'Run workflow to display live results'}
           </div>
+        ) : isCustom ? (
+          <DisplayRowList rows={customRows} error={customError} wrap={wrapLines} />
         ) : showTestsMode ? (
           <div className="space-y-1.5">
             {tests.map((test, idx) => (

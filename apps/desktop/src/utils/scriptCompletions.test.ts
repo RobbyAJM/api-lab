@@ -16,7 +16,7 @@ import {
   type ScriptContext,
 } from './scriptCompletions.ts';
 
-const ALL_CONTEXTS: ScriptContext[] = ['http-pre', 'http-post', 'grpc-pre', 'grpc-post', 'workflow-script', 'workflow-evaluate'];
+const ALL_CONTEXTS: ScriptContext[] = ['http-pre', 'http-post', 'grpc-pre', 'grpc-post', 'workflow-script', 'workflow-evaluate', 'workflow-display'];
 
 /** Completes `src` where `|` marks the caret. */
 function complete(src: string, context: ScriptCompletionContext = 'any', variableNames?: string[]) {
@@ -246,4 +246,26 @@ test('applyScriptCompletion: methods, properties and variables', () => {
   assert.equal(apply('pm.environment.g|("A")', 'get'), 'pm.environment.get(|"A")');
   assert.equal(apply('pm.envi|ronment', 'environment'), 'pm.environment|');
   assert.equal(apply("pm.environment.get('BA|')", 'BASE_URL', 'http-pre', ['BASE_URL']), "pm.environment.get('BASE_URL|')");
+});
+
+test('workflow-display: pm.workflow.input / display only in Custom Display scripts', () => {
+  const members = (path: string, ctx: ScriptCompletionContext) => getScriptMembers(path, ctx).map((e) => e.path);
+  assert.deepEqual(members('pm.workflow', 'workflow-display').sort(), [
+    'pm.workflow.display',
+    'pm.workflow.input',
+    'pm.workflow.variables',
+  ]);
+  assert.deepEqual(members('pm.workflow.input', 'workflow-display').sort(), [
+    'pm.workflow.input.get',
+    'pm.workflow.input.json',
+    'pm.workflow.input.text',
+  ]);
+  assert.deepEqual(members('pm.workflow.display', 'workflow-display').sort(), [
+    'pm.workflow.display.clear',
+    'pm.workflow.display.show',
+  ]);
+  assert.ok(!members('pm.workflow', 'workflow-evaluate').includes('pm.workflow.display'));
+  assert.ok(members('pm', 'workflow-display').includes('pm.environment'));
+  assert.ok(labels('pm.workflow.display.|', 'workflow-display').includes('show'));
+  assert.ok(labels('pm.workflow.input.|', 'workflow-display').includes('json'));
 });
