@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import type {
   HttpAuth,
@@ -28,7 +28,19 @@ import {
 } from 'lucide-react';
 import { apiRequest } from '../../api/client';
 import { useAppStore } from '../../store/useAppStore';
-import type { WorkflowNodeLiveState } from '../../store/useWorkflowRunStore';
+import {
+  EMPTY_WORKFLOW_RUNTIME,
+  useWorkflowRunStore,
+  type WorkflowNodeLiveState,
+} from '../../store/useWorkflowRunStore';
+import {
+  buildWorkflowVariableCatalog,
+  createWorkflowVariableLookup,
+  listWorkflowVariableKeys,
+  type WorkflowVariableCatalogGroup,
+} from '../../utils/workflowVariableCatalog';
+import { WorkflowVariableContext } from '../common/WorkflowVariableContext';
+import { WorkflowVariablesPanel } from './WorkflowVariablesPanel';
 import type { WorkflowNodeOutput } from '../../utils/workflowExpressions';
 import { formatNodeOutputBody } from '../../utils/workflowConsole';
 import { FormattedBodyViewer } from '../response/FormattedBodyViewer';
@@ -58,6 +70,45 @@ import {
   normalizeLoopCount,
 } from '../../utils/workflowLoop';
 import type { WorkflowInspectorTab } from './WorkflowCanvasContext';
+import {
+  WORKFLOW_DISPLAY_FORMAT_OPTIONS,
+  getDefaultSettingsTabForNodeType,
+  normalizeWorkflowDisplayFormat,
+} from '../../utils/workflowSchema';
+import { DEFAULT_DISPLAY_SCRIPT, buildDisplayFormatPatch } from '../../utils/workflowDisplayScript';
+import {
+  countInputSubTabOverrides,
+  countVarsAndAsserts,
+  describeVarsAssertCount,
+  getInspectorTabCounts,
+  type InspectorInputSubTab,
+} from '../../utils/workflowInspectorBadges';
+import {
+  loadInspectorTabMemory,
+  pruneInspectorTabMemory,
+  recallInspectorTab,
+  rememberInspectorTab,
+  resolveRequestedInspectorTab,
+  saveInspectorTabMemory,
+  type InspectorTabMemory,
+} from '../../utils/workflowInspectorMemory';
+
+/** Compact numeric count shown next to a tab label. Neutral ground, light text. */
+const CountBadge: React.FC<{ count: number; active?: boolean; title?: string }> = ({
+  count,
+  active = false,
+  title,
+}) =>
+  count > 0 ? (
+    <span
+      title={title}
+      className={`inline-flex items-center justify-center min-w-[14px] h-[14px] px-1 rounded-[3px] text-[9px] font-mono leading-none tabular-nums ${
+        active ? 'bg-zinc-700 text-zinc-100' : 'bg-zinc-800 text-zinc-300'
+      }`}
+    >
+      {count}
+    </span>
+  ) : null;
 
 const HTTP_METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'] as const;
 
@@ -89,6 +140,8 @@ const SCRIPT_MODES: Array<{ value: WorkflowScriptOverrideMode; label: string }> 
 ];
 
 interface WorkflowInspectorPanelProps {
+  /** Scopes the per-node "last opened tab" memory. */
+  workflowId?: string;
   workflowDescription: string;
   definition: WorkflowDefinition;
   selectedNode: WorkflowNode | null;
@@ -148,7 +201,36 @@ function extractEndpointMetadataList(cfg?: Record<string, any>): [string, string
   return [];
 }
 
-export const WorkflowInspectorPanel: React.FC<WorkflowInspectorPanelProps> = ({
+/**
+ * Provides workflow variables (for `{{var}}` hover / highlighting in node settings) and the
+ * variable catalog for the Workflow Variables list.
+ */
+export const WorkflowInspectorPanel: React.FC<WorkflowInspectorPanelProps> = (props) => {
+  const runtime = useWorkflowRunStore(
+    (s) => (props.workflowId ? s.runs[props.workflowId] : undefined) ?? EMPTY_WORKFLOW_RUNTIME
+  );
+  const variableCatalog = useMemo(
+    () => buildWorkflowVariableCatalog(props.definition, runtime),
+    [props.definition, runtime]
+  );
+  const variableContext = useMemo(
+    () => ({
+      lookup: createWorkflowVariableLookup(variableCatalog),
+      keys: listWorkflowVariableKeys(variableCatalog),
+    }),
+    [variableCatalog]
+  );
+  return (
+    <WorkflowVariableContext.Provider value={variableContext}>
+      <WorkflowInspectorPanelBody {...props} variableCatalog={variableCatalog} />
+    </WorkflowVariableContext.Provider>
+  );
+};
+
+const WorkflowInspectorPanelBody: React.FC<
+  WorkflowInspectorPanelProps & { variableCatalog: WorkflowVariableCatalogGroup[] }
+> = ({
+  variableCatalog,
   workflowDescription,
   definition,
   selectedNode,
@@ -167,16 +249,85 @@ export const WorkflowInspectorPanel: React.FC<WorkflowInspectorPanelProps> = ({
   onDeleteNode,
   onOpenEndpointInTab,
   onOpenFilesDrawer,
+  workflowId,
 }) => {
   const [tab, setTab] = useState<WorkflowInspectorTab>('config');
-  const [inputSubTab, setInputSubTab] = useState<'general' | 'params' | 'headers' | 'body' | 'auth'>('body');
+  const [inputSubTab, setInputSubTab] = useState<InspectorInputSubTab>('body');
   const [scriptSubTab, setScriptSubTab] = useState<'pre' | 'post'>('pre');
 
-  useEffect(() => {
-    if (requestedTab) {
-      setTab(requestedTab);
+  // Last opened tab / sub-tab per (workflow, node), persisted to localStorage.
+  const tabMemoryRef = useRef<InspectorTabMemory | null>(null);
+  if (tabMemoryRef.current === null) tabMemoryRef.current = loadInspectorTabMemory();
+  const memoryWorkflowId = workflowId || 'default';
+  const selectedNodeId = selectedNode?.id;
+  const selectedNodeType = selectedNode?.type;
+
+  const rememberTab = (patch: Parameters<typeof rememberInspectorTab>[3]) => {
+    if (!selectedNodeId || !tabMemoryRef.current) return;
+    const next = rememberInspectorTab(tabMemoryRef.current, memoryWorkflowId, selectedNodeId, patch);
+    if (next !== tabMemoryRef.current) {
+      tabMemoryRef.current = next;
+      saveInspectorTabMemory(next);
     }
-  }, [requestedTab, requestedTabNonce]);
+  };
+  const selectTab = (next: WorkflowInspectorTab) => {
+    setTab(next);
+    rememberTab({ tab: next });
+  };
+  const selectInputSubTab = (next: InspectorInputSubTab) => {
+    setInputSubTab(next);
+    rememberTab({ tab: 'inputs', inputSubTab: next });
+  };
+  const selectScriptSubTab = (next: 'pre' | 'post') => {
+    setScriptSubTab(next);
+    rememberTab({ tab: 'scripts', scriptSubTab: next });
+  };
+
+  // Restore the remembered tab when the node changes or settings are (re)opened.
+  // An explicit request for a non-default tab (e.g. the Vars row) wins over memory.
+  const lastRestoreRef = useRef<{ nodeId?: string; nonce?: number }>({});
+  useEffect(() => {
+    const prev = lastRestoreRef.current;
+    const nodeChanged = prev.nodeId !== selectedNodeId;
+    const nonceChanged = prev.nonce !== requestedTabNonce;
+    lastRestoreRef.current = { nodeId: selectedNodeId, nonce: requestedTabNonce };
+    if (!nodeChanged && !nonceChanged) return;
+
+    const remembered =
+      selectedNodeId && tabMemoryRef.current
+        ? recallInspectorTab(tabMemoryRef.current, memoryWorkflowId, selectedNodeId)
+        : undefined;
+    if (nonceChanged && requestedTab) {
+      const defaultTab = selectedNodeType
+        ? getDefaultSettingsTabForNodeType(selectedNodeType)
+        : 'config';
+      const resolved = resolveRequestedInspectorTab({ requestedTab, defaultTab, remembered });
+      setTab(resolved);
+      if (resolved !== remembered?.tab) rememberTab({ tab: resolved });
+    } else if (remembered) {
+      setTab(remembered.tab);
+    }
+    if (remembered?.inputSubTab) setInputSubTab(remembered.inputSubTab);
+    if (remembered?.scriptSubTab) setScriptSubTab(remembered.scriptSubTab);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedNodeId, requestedTabNonce]);
+
+  // Forget remembered tabs of nodes that were deleted from this workflow.
+  const nodeIdsKey = definition.nodes.map((n) => n.id).join('|');
+  useEffect(() => {
+    // An empty definition is usually a workflow that has not loaded yet.
+    if (!tabMemoryRef.current || definition.nodes.length === 0) return;
+    const pruned = pruneInspectorTabMemory(
+      tabMemoryRef.current,
+      memoryWorkflowId,
+      definition.nodes.map((n) => n.id)
+    );
+    if (pruned !== tabMemoryRef.current) {
+      tabMemoryRef.current = pruned;
+      saveInspectorTabMemory(pruned);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [nodeIdsKey, memoryWorkflowId]);
 
   useEffect(() => {
     if (!selectedNode) return;
@@ -270,7 +421,6 @@ export const WorkflowInspectorPanel: React.FC<WorkflowInspectorPanelProps> = ({
 
   // Workflow-level settings when no node is selected
   if (!selectedNode) {
-    const wfVars = definition.variables || [];
     const animateEdges = definition.settings?.animate_edges !== false;
     const stopOnFailure = definition.settings?.stop_on_failure !== false;
 
@@ -338,80 +488,11 @@ export const WorkflowInspectorPanel: React.FC<WorkflowInspectorPanelProps> = ({
             </label>
           </div>
 
-          {/* Workflow-level variables */}
-          <div className="space-y-2 border-t border-zinc-800/70 pt-3">
-            <div className="flex items-center justify-between">
-              <span className="text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
-                Workflow Variables
-              </span>
-              <button
-                type="button"
-                onClick={() =>
-                  onUpdateDefinition((prev) => ({
-                    ...prev,
-                    variables: [
-                      ...(prev.variables || []),
-                      { id: createWorkflowId('var'), key: '', value: '', enabled: true },
-                    ],
-                  }))
-                }
-                className="flex items-center gap-1 px-1.5 py-0.5 rounded-[4px] text-[10px] bg-zinc-900 hover:bg-zinc-800 text-zinc-300 border border-zinc-800"
-              >
-                <Plus size={10} />
-                Add
-              </button>
-            </div>
-            {wfVars.length === 0 ? (
-              <p className="text-[11px] text-zinc-500">
-                Variables defined here override workspace environment variables during runs.
-              </p>
-            ) : (
-              <div className="space-y-1.5">
-                {wfVars.map((v, idx) => (
-                  <div key={v.id} className="flex items-center gap-1">
-                    <input
-                      value={v.key}
-                      onChange={(e) =>
-                        onUpdateDefinition((prev) => ({
-                          ...prev,
-                          variables: (prev.variables || []).map((item, i) =>
-                            i === idx ? { ...item, key: e.target.value } : item
-                          ),
-                        }))
-                      }
-                      placeholder="key"
-                      className="w-28 bg-zinc-900 border border-zinc-800 rounded-[4px] px-2 py-1 text-[11px] font-mono text-zinc-200 focus:outline-none focus:border-zinc-700"
-                    />
-                    <input
-                      value={v.value}
-                      onChange={(e) =>
-                        onUpdateDefinition((prev) => ({
-                          ...prev,
-                          variables: (prev.variables || []).map((item, i) =>
-                            i === idx ? { ...item, value: e.target.value } : item
-                          ),
-                        }))
-                      }
-                      placeholder="value"
-                      className="flex-1 min-w-0 bg-zinc-900 border border-zinc-800 rounded-[4px] px-2 py-1 text-[11px] font-mono text-zinc-200 focus:outline-none focus:border-zinc-700"
-                    />
-                    <button
-                      type="button"
-                      onClick={() =>
-                        onUpdateDefinition((prev) => ({
-                          ...prev,
-                          variables: (prev.variables || []).filter((_, i) => i !== idx),
-                        }))
-                      }
-                      className="p-1 text-zinc-500 hover:text-red-400"
-                    >
-                      <Trash2 size={11} />
-                    </button>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
+          <WorkflowVariablesPanel
+            definition={definition}
+            groups={variableCatalog}
+            onUpdateDefinition={onUpdateDefinition}
+          />
 
           <div className="border-t border-zinc-800/70 pt-3 flex items-center justify-between">
             <span className="text-[11px] text-zinc-400">
@@ -841,7 +922,9 @@ export const WorkflowInspectorPanel: React.FC<WorkflowInspectorPanelProps> = ({
   );
   const preScriptMode: WorkflowScriptOverrideMode = data.pre_script_mode || 'inherit';
   const postScriptMode: WorkflowScriptOverrideMode = data.post_script_mode || 'inherit';
-  const hasScriptOverrides = preScriptMode !== 'inherit' || postScriptMode !== 'inherit';
+  const tabCounts = getInspectorTabCounts(node.type, data);
+  const varsAssertCounts = countVarsAndAsserts(node.type, data);
+  const inputSubTabCounts = countInputSubTabOverrides(node.type, data);
 
   const handleResetAllInputs = () => {
     onUpdateNodeData(node.id, {
@@ -908,34 +991,41 @@ export const WorkflowInspectorPanel: React.FC<WorkflowInspectorPanelProps> = ({
       <div className="flex items-center border-b border-zinc-800/80 bg-zinc-950 px-1.5 flex-shrink-0 overflow-x-auto scrollbar-none">
         {(
           [
-            { id: 'config', label: 'Config', show: true, dot: false },
-            { id: 'inputs', label: 'Inputs', show: isEndpointNode, dot: false },
-            { id: 'scripts', label: 'Scripts', show: hasScriptsTab, dot: hasScriptOverrides },
+            { id: 'config', label: 'Config', show: true, hint: undefined },
+            { id: 'inputs', label: 'Inputs', show: isEndpointNode, hint: 'overridden inputs' },
+            { id: 'scripts', label: 'Scripts', show: hasScriptsTab, hint: 'script overrides' },
             {
               id: 'assert',
               label: 'Vars & Assert',
               show: isEndpointNode || node.type === 'assert' || node.type === 'condition' || node.type === 'transform',
-              dot: false,
+              hint: describeVarsAssertCount(varsAssertCounts),
             },
-            { id: 'output', label: 'Output', show: node.type !== 'note', dot: false },
+            { id: 'output', label: 'Output', show: node.type !== 'note', hint: undefined },
           ] as const
         )
           .filter((t) => t.show)
-          .map((t) => (
-            <button
-              key={t.id}
-              type="button"
-              onClick={() => setTab(t.id)}
-              className={`px-2.5 py-1.5 text-[11px] font-medium border-b-2 transition-colors whitespace-nowrap flex items-center gap-1 ${
-                tab === t.id
-                  ? 'border-b-primary text-zinc-100'
-                  : 'border-b-transparent text-zinc-400 hover:text-zinc-200'
-              }`}
-            >
-              <span>{t.label}</span>
-              {t.dot && <span className="w-1.5 h-1.5 rounded-full bg-primary" />}
-            </button>
-          ))}
+          .map((t) => {
+            const count = tabCounts[t.id] ?? 0;
+            return (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => selectTab(t.id)}
+                className={`px-2.5 py-1.5 text-[11px] font-medium border-b-2 transition-colors whitespace-nowrap flex items-center gap-1 ${
+                  tab === t.id
+                    ? 'border-b-primary text-zinc-100'
+                    : 'border-b-transparent text-zinc-400 hover:text-zinc-200'
+                }`}
+              >
+                <span>{t.label}</span>
+                <CountBadge
+                  count={count}
+                  active={tab === t.id}
+                  title={t.id === 'assert' ? t.hint : `${count} ${t.hint ?? ''}`.trim()}
+                />
+              </button>
+            );
+          })}
       </div>
 
       {/* Body */}
@@ -1046,21 +1136,44 @@ export const WorkflowInspectorPanel: React.FC<WorkflowInspectorPanelProps> = ({
                     Display Format
                   </label>
                   <select
-                    value={data.display_format || 'auto'}
+                    value={normalizeWorkflowDisplayFormat(data.display_format)}
                     onChange={(e) =>
-                      onUpdateNodeData(node.id, {
-                        display_format: e.target.value as WorkflowDisplayFormat,
-                      })
+                      onUpdateNodeData(
+                        node.id,
+                        buildDisplayFormatPatch(e.target.value as WorkflowDisplayFormat, data)
+                      )
                     }
                     className="w-full bg-zinc-900 border border-zinc-800 rounded-[4px] px-2 py-1.5 text-xs text-zinc-200"
                   >
-                    <option value="auto">Text (Auto)</option>
-                    <option value="tests">Tests</option>
-                    <option value="json">JSON</option>
-                    <option value="table">Table</option>
-                    <option value="text">Raw Text</option>
+                    {WORKFLOW_DISPLAY_FORMAT_OPTIONS.map((o) => (
+                      <option key={o.value} value={o.value}>
+                        {o.label}
+                      </option>
+                    ))}
                   </select>
                 </div>
+                {normalizeWorkflowDisplayFormat(data.display_format) === 'custom' && (
+                  <div className="space-y-1.5">
+                    <span className="text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+                      Display Script
+                    </span>
+                    <div className="h-56 border border-zinc-800 rounded-[4px] overflow-hidden">
+                      <JavaScriptEditor
+                        value={data.display_script ?? ''}
+                        onChange={(val) => onUpdateNodeData(node.id, { display_script: val })}
+                        completionContext="workflow-display"
+                        placeholder={DEFAULT_DISPLAY_SCRIPT}
+                      />
+                    </div>
+                    <p className="text-[10px] leading-snug text-zinc-500">
+                      <span className="font-mono text-zinc-400">pm.workflow.display.show(label, value)</span>{' '}
+                      adds a row. Read the upstream output with{' '}
+                      <span className="font-mono text-zinc-400">pm.workflow.input.json()</span>,{' '}
+                      <span className="font-mono text-zinc-400">.get(path)</span> or{' '}
+                      <span className="font-mono text-zinc-400">.text()</span>.
+                    </p>
+                  </div>
+                )}
                 <label className="flex items-center justify-between gap-2 cursor-pointer">
                   <span className="text-zinc-300">Wrap long lines</span>
                   <input
@@ -1389,14 +1502,19 @@ export const WorkflowInspectorPanel: React.FC<WorkflowInspectorPanelProps> = ({
                   <button
                     key={st.id}
                     type="button"
-                    onClick={() => setInputSubTab(st.id)}
-                    className={`px-2 py-0.5 rounded-[3px] transition-colors ${
+                    onClick={() => selectInputSubTab(st.id)}
+                    className={`px-2 py-0.5 rounded-[3px] transition-colors flex items-center gap-1 ${
                       inputSubTab === st.id
                         ? 'bg-zinc-800 text-zinc-100 font-medium'
                         : 'text-zinc-400 hover:text-zinc-200'
                     }`}
                   >
-                    {st.label}
+                    <span>{st.label}</span>
+                    <CountBadge
+                      count={inputSubTabCounts[st.id]}
+                      active={inputSubTab === st.id}
+                      title={`${inputSubTabCounts[st.id]} overridden`}
+                    />
                   </button>
                 ))}
               </div>
@@ -1801,8 +1919,10 @@ export const WorkflowInspectorPanel: React.FC<WorkflowInspectorPanelProps> = ({
                       </div>
                       {(data.override_body_type || boundEndpoint?.config?.body_type || 'json') ===
                       'json' ? (
-                        <div className="h-44 border border-zinc-800 rounded-[4px] overflow-hidden">
+                        <div>
                           <JsonEditor
+                            resizeStorageKey="workflow-node-body"
+                            defaultHeight={176}
                             value={data.override_body || ''}
                             onChange={(val) =>
                               onUpdateNodeData(node.id, {
@@ -1854,14 +1974,19 @@ export const WorkflowInspectorPanel: React.FC<WorkflowInspectorPanelProps> = ({
                   <button
                     key={st.id}
                     type="button"
-                    onClick={() => setInputSubTab(st.id)}
-                    className={`px-2 py-0.5 rounded-[3px] transition-colors ${
+                    onClick={() => selectInputSubTab(st.id)}
+                    className={`px-2 py-0.5 rounded-[3px] transition-colors flex items-center gap-1 ${
                       inputSubTab === st.id
                         ? 'bg-zinc-800 text-zinc-100 font-medium'
                         : 'text-zinc-400 hover:text-zinc-200'
                     }`}
                   >
-                    {st.label}
+                    <span>{st.label}</span>
+                    <CountBadge
+                      count={inputSubTabCounts[st.id]}
+                      active={inputSubTab === st.id}
+                      title={`${inputSubTabCounts[st.id]} overridden`}
+                    />
                   </button>
                 ))}
               </div>
@@ -1987,8 +2112,10 @@ export const WorkflowInspectorPanel: React.FC<WorkflowInspectorPanelProps> = ({
                     </button>
                   )}
                 </div>
-                <div className="h-48 border border-zinc-800 rounded-[4px] overflow-hidden">
+                <div>
                   <JsonEditor
+                    resizeStorageKey="workflow-node-payload"
+                    defaultHeight={192}
                     value={data.override_payload || ''}
                     onChange={(val) => onUpdateNodeData(node.id, { override_payload: val })}
                     variables={activeVariables}
@@ -2070,7 +2197,7 @@ export const WorkflowInspectorPanel: React.FC<WorkflowInspectorPanelProps> = ({
             <div className="flex items-center gap-1 border-b border-zinc-800/80 pb-2">
               <button
                 type="button"
-                onClick={() => setScriptSubTab('pre')}
+                onClick={() => selectScriptSubTab('pre')}
                 className={`px-2.5 py-1 rounded-[4px] text-[11px] font-medium flex items-center gap-1.5 transition-colors ${
                   scriptSubTab === 'pre'
                     ? 'bg-zinc-800 text-zinc-100'
@@ -2084,7 +2211,7 @@ export const WorkflowInspectorPanel: React.FC<WorkflowInspectorPanelProps> = ({
               </button>
               <button
                 type="button"
-                onClick={() => setScriptSubTab('post')}
+                onClick={() => selectScriptSubTab('post')}
                 className={`px-2.5 py-1 rounded-[4px] text-[11px] font-medium flex items-center gap-1.5 transition-colors ${
                   scriptSubTab === 'post'
                     ? 'bg-zinc-800 text-zinc-100'

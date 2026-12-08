@@ -5,6 +5,7 @@ import {
   type WorkflowExpressionContext,
   type WorkflowNodeOutput,
 } from './workflowExpressions.ts';
+import { createPmWorkflowApi } from './workflowScriptApi.ts';
 import type { WorkflowAssertionResult } from './workflowAssertions.ts';
 
 export interface EvaluateNodeExecutionResult {
@@ -15,6 +16,8 @@ export interface EvaluateNodeExecutionResult {
   updatedVariables: Record<string, string>;
   environmentUpdates?: Record<string, string>;
   localUpdates?: Record<string, string>;
+  /** `pm.workflow.variables.set` writes (persistent write-back candidates). */
+  workflowUpdates?: Record<string, string>;
   error?: string;
 }
 
@@ -115,8 +118,10 @@ export async function executeEvaluateScript(params: {
   inputs?: WorkflowEvaluateInputBinding[];
   prevOutput?: WorkflowNodeOutput;
   ctx: WorkflowExpressionContext;
+  /** Extra members merged into `pm.workflow` (e.g. `input` / `display` for Display node scripts). */
+  workflowExtensions?: Record<string, unknown>;
 }): Promise<EvaluateNodeExecutionResult> {
-  const { script, language = 'ts', inputs, prevOutput, ctx } = params;
+  const { script, language = 'ts', inputs, prevOutput, ctx, workflowExtensions } = params;
   const trimmed = (script || '').trim();
   if (!trimmed) {
     return {
@@ -132,6 +137,7 @@ export async function executeEvaluateScript(params: {
   const varMap: Record<string, string> = { ...baseVars };
   const environmentUpdates: Record<string, string> = {};
   const localUpdates: Record<string, string> = {};
+  const workflowUpdates: Record<string, string> = {};
   const tests: WorkflowAssertionResult[] = [];
   const logs: string[] = [];
   const pendingPromises: Promise<void>[] = [];
@@ -252,6 +258,10 @@ export async function executeEvaluateScript(params: {
     variables: pmVariables,
     environment: pmEnvironment,
     response: pmResponse,
+    workflow: {
+      ...createPmWorkflowApi(varMap, { localUpdates, workflowUpdates }),
+      ...(workflowExtensions ?? {}),
+    },
     test: (name: string, fn: () => void | Promise<void>) => {
       currentAssertionCount = 0;
       const testId = `eval_test_${tests.length}`;
@@ -397,6 +407,7 @@ export async function executeEvaluateScript(params: {
       updatedVariables,
       environmentUpdates,
       localUpdates,
+      workflowUpdates,
     };
   } catch (err: any) {
     const message = err?.message || String(err);
@@ -426,6 +437,7 @@ export async function executeEvaluateScript(params: {
       updatedVariables,
       environmentUpdates,
       localUpdates,
+      workflowUpdates,
       error: message,
     };
   }

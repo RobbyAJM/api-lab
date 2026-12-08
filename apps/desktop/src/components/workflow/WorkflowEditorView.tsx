@@ -162,15 +162,18 @@ import {
   type QuickStartActionKind,
 } from './WorkflowEmptyQuickStart';
 import { WorkflowNodePickerModal } from './WorkflowNodePickerModal';
+import { applyQuickAddNode, canQuickAddFromNode } from '../../utils/workflowQuickAdd';
 import { WorkflowCollectionImportModal } from './WorkflowCollectionImportModal';
 import { WorkflowFilesDrawer } from './WorkflowFilesDrawer';
 import { WorkflowInspectorPanel } from './WorkflowInspectorPanel';
+import { WorkflowResizablePanel } from './WorkflowResizablePanel';
 import { WorkflowExecutionConsole } from './WorkflowExecutionConsole';
 import { WorkflowCollabCursors } from './WorkflowCollabCursors';
 import { EndpointConflictAlert } from '../request/EndpointConflictAlert';
 import { useWorkflowCollab } from '../../hooks/useWorkflowCollab';
 import { clientToFlowPoint } from '../../utils/workflowCollab';
 import { effectiveValue } from '../../utils/variableResolution';
+import { applyPersistentVariableUpdates } from '../../utils/workflowPersistentVariables';
 
 const NODE_TYPES = {
   workflowNode: WorkflowNodeCard,
@@ -296,6 +299,8 @@ interface PendingAutoConnect {
   sourceNodeId: string;
   sourceHandle: string | null;
   position: { x: number; y: number };
+  /** Opened from a node's "+" button: place right of the source (overlap-free) and wire it. */
+  quickAdd?: boolean;
 }
 
 const WorkflowEditorInner: React.FC<{ workflow: Workflow }> = ({ workflow }) => {
@@ -994,6 +999,24 @@ const WorkflowEditorInner: React.FC<{ workflow: Workflow }> = ({ workflow }) => 
   const insertNodeWithOptionalAutoConnect = useCallback(
     (node: WorkflowNode, explicitConnect?: PendingAutoConnect | null) => {
       const connect = explicitConnect !== undefined ? explicitConnect : pendingAutoConnect;
+
+      if (connect?.quickAdd) {
+        const result = applyQuickAddNode(
+          definitionRef.current,
+          connect.sourceNodeId,
+          connect.sourceHandle,
+          node,
+          resolveNodeSize
+        );
+        updateDefinition(result.definition, { recordHistory: true });
+        if (!result.connected && result.reason && node.type !== 'note') {
+          showToast(result.reason, 2600);
+        }
+        setPendingAutoConnect(null);
+        selectSingleNode(node.id);
+        return;
+      }
+
       const wasEmpty = isWorkflowEmpty(definitionRef.current);
 
       updateDefinition(
@@ -1043,7 +1066,23 @@ const WorkflowEditorInner: React.FC<{ workflow: Workflow }> = ({ workflow }) => 
       setPendingAutoConnect(null);
       selectSingleNode(node.id);
     },
-    [pendingAutoConnect, updateDefinition, selectSingleNode]
+    [pendingAutoConnect, updateDefinition, selectSingleNode, resolveNodeSize, showToast]
+  );
+
+  const handleQuickAddNode = useCallback(
+    (nodeId: string) => {
+      if (canvasLocked) return;
+      const source = definitionRef.current.nodes.find((n) => n.id === nodeId);
+      if (!source || !canQuickAddFromNode(source)) return;
+      setPendingAutoConnect({
+        sourceNodeId: source.id,
+        sourceHandle: null,
+        position: source.position,
+        quickAdd: true,
+      });
+      setPickerOpen(true);
+    },
+    [canvasLocked]
   );
 
   const handleAddEndpointNode = useCallback(
@@ -1401,6 +1440,15 @@ const WorkflowEditorInner: React.FC<{ workflow: Workflow }> = ({ workflow }) => 
         envVariables: envMap,
         adapter,
         onFinished: (result) => {
+          // Persistent variables: write the new values back into the definition so they
+          // survive the run and reach the server / collaborators via the normal save + collab path.
+          if (result.persistentUpdates?.length) {
+            updateDefinition(
+              (prev) => applyPersistentVariableUpdates(prev, result.persistentUpdates),
+              { recordHistory: true }
+            );
+          }
+
           const envUpdates = result.environmentUpdates || {};
           const envKeys = Object.keys(envUpdates);
           if (envKeys.length > 0) {
@@ -1480,6 +1528,7 @@ const WorkflowEditorInner: React.FC<{ workflow: Workflow }> = ({ workflow }) => 
     markEnvironmentVarsSynced,
     appendLog,
     showToast,
+    updateDefinition,
   ]);
 
   const handleDeleteRun = useCallback(
@@ -1659,6 +1708,7 @@ const WorkflowEditorInner: React.FC<{ workflow: Workflow }> = ({ workflow }) => 
       connectingFrom,
       canDeleteNode,
       onDuplicateNode: handleDuplicateNode,
+      onQuickAddNode: handleQuickAddNode,
       onDeleteNode: handleDeleteNode,
       onUpdateNodeData: handleUpdateNodeData,
       onOpenNodeSettings: handleOpenNodeSettings,
@@ -1677,6 +1727,7 @@ const WorkflowEditorInner: React.FC<{ workflow: Workflow }> = ({ workflow }) => 
       connectingFrom,
       canDeleteNode,
       handleDuplicateNode,
+      handleQuickAddNode,
       handleDeleteNode,
       handleUpdateNodeData,
       handleOpenNodeSettings,
@@ -2292,32 +2343,35 @@ const WorkflowEditorInner: React.FC<{ workflow: Workflow }> = ({ workflow }) => 
           )}
 
           {(rightDrawer === 'inspector' || rightDrawer === 'settings') && (
-            <WorkflowInspectorPanel
-              workflowDescription={description}
-              definition={definition}
-              selectedNode={rightDrawer === 'settings' ? null : selectedNode}
-              requestedTab={inspectorRequestedTab}
-              requestedTabNonce={inspectorTabNonce}
-              liveState={
-                rightDrawer === 'inspector' && selectedNode
-                  ? runtime.nodeStates[selectedNode.id]
-                  : undefined
-              }
-              upstreamLiveOutput={
-                rightDrawer === 'inspector' && selectedNode ? upstreamLiveOutput : undefined
-              }
-              workspaceEndpoints={workspaceEndpoints}
-              workflowFiles={workflowFiles}
-              activeVariables={activeVariables}
-              onClose={() => setRightDrawer('none')}
-              onUpdateDescription={setDescription}
-              onUpdateDefinition={(updater) => updateDefinition(updater, { recordHistory: true })}
-              onUpdateNodeData={handleUpdateNodeData}
-              onDuplicateNode={handleDuplicateNode}
-              onDeleteNode={handleDeleteNode}
-              onOpenEndpointInTab={(ep) => openEndpoint(ep)}
-              onOpenFilesDrawer={() => setRightDrawer('files')}
-            />
+            <WorkflowResizablePanel>
+              <WorkflowInspectorPanel
+                workflowId={workflow.id}
+                workflowDescription={description}
+                definition={definition}
+                selectedNode={rightDrawer === 'settings' ? null : selectedNode}
+                requestedTab={inspectorRequestedTab}
+                requestedTabNonce={inspectorTabNonce}
+                liveState={
+                  rightDrawer === 'inspector' && selectedNode
+                    ? runtime.nodeStates[selectedNode.id]
+                    : undefined
+                }
+                upstreamLiveOutput={
+                  rightDrawer === 'inspector' && selectedNode ? upstreamLiveOutput : undefined
+                }
+                workspaceEndpoints={workspaceEndpoints}
+                workflowFiles={workflowFiles}
+                activeVariables={activeVariables}
+                onClose={() => setRightDrawer('none')}
+                onUpdateDescription={setDescription}
+                onUpdateDefinition={(updater) => updateDefinition(updater, { recordHistory: true })}
+                onUpdateNodeData={handleUpdateNodeData}
+                onDuplicateNode={handleDuplicateNode}
+                onDeleteNode={handleDeleteNode}
+                onOpenEndpointInTab={(ep) => openEndpoint(ep)}
+                onOpenFilesDrawer={() => setRightDrawer('files')}
+              />
+            </WorkflowResizablePanel>
           )}
         </div>
 

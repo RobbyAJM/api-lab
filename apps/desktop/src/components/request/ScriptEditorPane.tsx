@@ -193,6 +193,7 @@ export const ScriptEditorPane: React.FC<ScriptEditorPaneProps> = ({
               key={activeSubTab}
               value={currentScript}
               onChange={setScript}
+              completionContext={`${protocol}-${activeSubTab}`}
               placeholder={
                 activeSubTab === 'pre'
                   ? '// Add JavaScript to run before request execution'

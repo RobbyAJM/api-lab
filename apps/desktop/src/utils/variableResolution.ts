@@ -36,3 +36,42 @@ export function buildMaskedVariableMap(
   }
   return map;
 }
+
+type KeyedVariableSource =
+  | Record<string, string>
+  | Set<string>
+  | Map<string, string>
+  | ResolvableVariable[]
+  | null
+  | undefined;
+
+function sourceHasKey(source: KeyedVariableSource, key: string): boolean {
+  if (!source) return false;
+  if (Array.isArray(source)) return source.some((v) => v.key === key);
+  if (source instanceof Set || source instanceof Map) return source.has(key);
+  return Object.prototype.hasOwnProperty.call(source, key);
+}
+
+/**
+ * Adds workflow variable names (e.g. values extracted by nodes that have not run yet) to a
+ * variable source so `{{name}}` is not highlighted as undefined. Existing values win; added
+ * names get an empty value. Returns the source unchanged when nothing is missing.
+ */
+export function withExtraVariableKeys(
+  source: KeyedVariableSource,
+  extraKeys: readonly string[] | null | undefined
+): KeyedVariableSource {
+  const missing = (extraKeys ?? []).filter((k) => k && !sourceHasKey(source, k));
+  if (missing.length === 0) return source;
+  if (source instanceof Set) return new Set([...source, ...missing]);
+  const map = new Map<string, string>();
+  if (Array.isArray(source)) {
+    for (const v of source) if (v.key) map.set(v.key, effectiveValue(v));
+  } else if (source instanceof Map) {
+    for (const [k, v] of source) map.set(k, v);
+  } else if (source) {
+    for (const [k, v] of Object.entries(source)) map.set(k, v);
+  }
+  for (const k of missing) map.set(k, '');
+  return map;
+}

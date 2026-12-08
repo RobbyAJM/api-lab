@@ -16,12 +16,23 @@ interface CompletionMenuProps {
 
 const ROW_HEIGHT = 22;
 const VISIBLE_ROWS = 10;
+// Room for the signature + wrapped doc footer of script suggestions.
+const FOOTER_HEIGHT = 48;
 
 function kindGlyph(kind: CompletionItem['kind']): string {
   if (kind === 'enum') return 'E';
   if (kind === 'variable') return 'V';
   if (kind === 'value') return '·';
+  if (kind === 'method') return 'M';
+  if (kind === 'property') return 'P';
+  if (kind === 'namespace') return 'N';
   return 'F';
+}
+
+function kindColor(kind: CompletionItem['kind']): string {
+  if (kind === 'enum' || kind === 'method') return 'text-emerald-400';
+  if (kind === 'variable' || kind === 'property') return 'text-sky-400';
+  return 'text-secondary';
 }
 
 /**
@@ -56,7 +67,7 @@ export const CompletionMenu: React.FC<CompletionMenuProps> = ({
       onClose={onClose}
       minWidth={208}
       maxWidth={420}
-      maxHeight={ROW_HEIGHT * VISIBLE_ROWS + 30}
+      maxHeight={ROW_HEIGHT * VISIBLE_ROWS + FOOTER_HEIGHT}
       offset={2}
       animate={false}
       role="listbox"
@@ -93,9 +104,7 @@ export const CompletionMenu: React.FC<CompletionMenuProps> = ({
                 >
                   <span
                     aria-hidden="true"
-                    className={`w-2.5 flex-shrink-0 text-center text-[9px] font-semibold ${
-                      item.kind === 'enum' ? 'text-emerald-400' : item.kind === 'variable' ? 'text-sky-400' : 'text-secondary'
-                    }`}
+                    className={`w-2.5 flex-shrink-0 text-center text-[9px] font-semibold ${kindColor(item.kind)}`}
                   >
                     {kindGlyph(item.kind)}
                   </span>
@@ -116,10 +125,21 @@ export const CompletionMenu: React.FC<CompletionMenuProps> = ({
               );
             })}
           </div>
-          {active?.description && (
-            <div className="truncate border-t border-zinc-800 px-2 py-1 font-sans text-[10px] text-zinc-400" title={active.description}>
-              {active.description}
+          {active?.signature ? (
+            <div className="border-t border-zinc-800 px-2 py-1">
+              <div className="truncate text-[10px] text-zinc-200" title={active.signature}>
+                {active.signature}
+              </div>
+              {active.description && (
+                <div className="font-sans text-[10px] leading-4 text-zinc-400">{active.description}</div>
+              )}
             </div>
+          ) : (
+            active?.description && (
+              <div className="truncate border-t border-zinc-800 px-2 py-1 font-sans text-[10px] text-zinc-400" title={active.description}>
+                {active.description}
+              </div>
+            )
           )}
         </>
       )}

@@ -478,7 +478,7 @@ export type WorkflowRunStatus = 'passed' | 'failed' | 'stopped' | 'error';
 export type WorkflowScriptOverrideMode = 'inherit' | 'override' | 'append' | 'disable';
 export type WorkflowKeyValueOverrideMode = 'merge' | 'replace';
 export type WorkflowTriggerType = 'manual' | 'test' | 'live';
-export type WorkflowDisplayFormat = 'auto' | 'tests' | 'json' | 'text' | 'table';
+export type WorkflowDisplayFormat = 'auto' | 'tests' | 'json' | 'text' | 'table' | 'custom';
 
 export interface WorkflowEvaluateInputBinding {
   id: string;
@@ -523,11 +523,29 @@ export interface WorkflowExtractorRule {
   source: string;
 }
 
+/**
+ * `temporary` (default): reset to its defined value at the start of every run.
+ * `persistent`: the value survives runs and is written back into the workflow definition
+ * after each run (via its `rule` and/or `pm.workflow.variables.set`).
+ */
+export type WorkflowVariableType = 'temporary' | 'persistent';
+
+/** Built-in update applied to a persistent variable after each run. */
+export interface WorkflowVariableRule {
+  type: 'increment';
+  /** Amount added to the numeric value after each run (may be negative). */
+  step: number;
+}
+
 export interface WorkflowVariableItem {
   id: string;
   key: string;
   value: string;
   enabled?: boolean;
+  /** Missing = `temporary` (back-compat with definitions saved before variable types). */
+  type?: WorkflowVariableType;
+  /** Only used when `type === 'persistent'`. */
+  rule?: WorkflowVariableRule | null;
 }
 
 export interface WorkflowMultipartFileBinding {
@@ -612,6 +630,8 @@ export interface WorkflowNodeData {
   /** Display node */
   display_format?: WorkflowDisplayFormat;
   display_wrap?: boolean;
+  /** Custom display script (`display_format: 'custom'`), see `pm.workflow.display.show`. */
+  display_script?: string;
 
   /** Note / Text annotation node */
   note_text?: string;
