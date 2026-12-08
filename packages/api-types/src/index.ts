@@ -198,11 +198,33 @@ export interface CollectionHeaderSetting {
   description?: string;
 }
 
+/** The three script hooks a request goes through. */
+export type ScriptPhase = 'pre_request' | 'before_response' | 'post_response';
+
+/** One global script on a collection or folder. */
+export interface ScriptSetting {
+  code: string;
+  /** Higher runs first. Equal priority: collection → outer folder → inner folder → request. Default 0. */
+  priority?: number;
+}
+
+/** Global scripts on a collection or folder; they chain with every ancestor and the request. */
+export interface ScriptSettings {
+  pre_request?: ScriptSetting;
+  before_response?: ScriptSetting;
+  post_response?: ScriptSetting;
+}
+
+/** Per-phase priority of a request's own scripts (`endpoint.config.script_priorities`). */
+export type ScriptPriorities = Partial<Record<ScriptPhase, number>>;
+
 export interface CollectionSettings {
   auth?: CollectionAuthSettings;
   headers?: CollectionHeaderSetting[];
   timeout_ms?: number;
   description?: string;
+  /** Global scripts (also used for folder `settings`). */
+  scripts?: ScriptSettings;
 }
 
 export interface Collection {
@@ -226,6 +248,44 @@ export interface CollectionFolder {
   sort_order: number;
   created_at: string;
   updated_at: string;
+}
+
+/** Per-phase script execution priority: a whole number, default 0, higher runs first (ties: collection → folders → request). Set in the request's Scripts tab. */
+export interface EndpointScriptPriorities {
+  pre_request?: number;
+  before_response?: number;
+  post_response?: number;
+}
+
+/**
+ * Script keys of an endpoint's JSONB `config`. `config` stays `Record<string, any>`;
+ * this documents the typed shape of the script fields.
+ */
+export interface EndpointScriptConfig {
+  /** Runs before the request is sent; may override method/url/body/headers (gRPC payload/metadata). */
+  pre_request_script?: string;
+  /** Runs after the response arrives, before the viewer and the post-response script; may rewrite the response. */
+  before_response_script?: string;
+  post_response_script?: string;
+  /** Legacy alias of `post_response_script`. */
+  post_request_script?: string;
+  script_priorities?: EndpointScriptPriorities;
+}
+
+/**
+ * Wire response kept next to a Before Response-modified one (`original_response`), so the
+ * viewer can show the Raw toggle. Absent when no script changed the response.
+ */
+export interface HttpOriginalResponse {
+  headers: Record<string, string>;
+  body: string;
+  response_size_bytes: number;
+}
+
+export interface GrpcOriginalResponse {
+  metadata: Record<string, string>;
+  body: any;
+  response_size_bytes: number;
 }
 
 export interface Endpoint {
@@ -304,6 +364,8 @@ export interface HttpExecutionResponse {
   headers: Record<string, string>;
   body: string;
   error?: string;
+  /** Present when a Before Response script changed this response; holds the response as received. */
+  original_response?: HttpOriginalResponse;
 }
 
 export interface GrpcExecutionRequest {
@@ -325,6 +387,8 @@ export interface GrpcExecutionResponse {
   metadata: Record<string, string>;
   body: any;
   error?: string;
+  /** Present when a Before Response script changed this response; holds the response as received. */
+  original_response?: GrpcOriginalResponse;
 }
 
 export interface GrpcReflectionRequest {
@@ -607,8 +671,16 @@ export interface WorkflowNodeData {
   /** Pre-request / Post-response script overrides */
   pre_script_mode?: WorkflowScriptOverrideMode;
   override_pre_script?: string;
+  before_response_script_mode?: WorkflowScriptOverrideMode;
+  override_before_response_script?: string;
   post_script_mode?: WorkflowScriptOverrideMode;
   override_post_script?: string;
+  /**
+   * Global-script chain entries switched off on this node, by id
+   * `<sourceType>:<sourceId>:<phase>` (e.g. `collection:<id>:pre_request`). Everything
+   * not listed runs (checked by default).
+   */
+  disabled_inherited_scripts?: string[];
 
   /** Stream / FIX listener settings */
   on_logon_messages?: string[];

@@ -548,9 +548,9 @@ export async function cascadeUpdateFolderSwaggerBaseUrl(
   folders: CollectionFolder[],
   endpoints: Endpoint[],
   api: EndpointPatchCaller
-): Promise<{ updatedCount: number; updatedEndpoints: Endpoint[] }> {
+): Promise<{ updatedCount: number; updatedEndpoints: Endpoint[]; updatedIds: string[] }> {
   const cleanBase = normalizeBaseUrlTemplate(newBaseUrl);
-  if (!cleanBase) return { updatedCount: 0, updatedEndpoints: [] };
+  if (!cleanBase) return { updatedCount: 0, updatedEndpoints: [], updatedIds: [] };
 
   const targetFolderIds = getDescendantFolderIds(folders, folderId);
   const matchingEndpoints = endpoints.filter(
@@ -562,6 +562,7 @@ export async function cascadeUpdateFolderSwaggerBaseUrl(
 
   let updatedCount = 0;
   const updatedEndpoints: Endpoint[] = [];
+  const updatedIds: string[] = [];
 
   for (const ep of matchingEndpoints) {
     const currentUrl = ep.config?.url || '';
@@ -582,10 +583,11 @@ export async function cascadeUpdateFolderSwaggerBaseUrl(
     if (updated && typeof updated === 'object' && updated.id) {
       updatedEndpoints.push(updated as Endpoint);
     }
+    updatedIds.push(ep.id);
     updatedCount++;
   }
 
-  return { updatedCount, updatedEndpoints };
+  return { updatedCount, updatedEndpoints, updatedIds };
 }
 
 /**
@@ -736,6 +738,28 @@ export interface EndpointPatchCaller {
 }
 
 /**
+ * Descendant gRPC endpoints whose address differs from `newAddress`, i.e. the ones
+ * `cascadeUpdateFolderGrpcAddress` patches. Empty for a blank address.
+ */
+export function grpcAddressCascadeTargets(
+  folderId: string,
+  newAddress: string,
+  folders: CollectionFolder[],
+  endpoints: Endpoint[]
+): Endpoint[] {
+  const cleanAddr = newAddress.trim();
+  if (!cleanAddr) return [];
+  const targetFolderIds = getDescendantFolderIds(folders, folderId);
+  return endpoints.filter(
+    (ep) =>
+      ep.protocol === 'grpc' &&
+      ep.folder_id &&
+      targetFolderIds.has(ep.folder_id) &&
+      ep.config?.server_address !== cleanAddr
+  );
+}
+
+/**
  * Cascades updated gRPC address to all descendant gRPC endpoints under a folder hierarchy.
  * Returns count of endpoints updated.
  */
@@ -749,14 +773,7 @@ export async function cascadeUpdateFolderGrpcAddress(
   const cleanAddr = newAddress.trim();
   if (!cleanAddr) return 0;
 
-  const targetFolderIds = getDescendantFolderIds(folders, folderId);
-  const matchingEndpoints = endpoints.filter(
-    (ep) =>
-      ep.protocol === 'grpc' &&
-      ep.folder_id &&
-      targetFolderIds.has(ep.folder_id) &&
-      ep.config?.server_address !== cleanAddr
-  );
+  const matchingEndpoints = grpcAddressCascadeTargets(folderId, cleanAddr, folders, endpoints);
 
   let updatedCount = 0;
   for (const ep of matchingEndpoints) {

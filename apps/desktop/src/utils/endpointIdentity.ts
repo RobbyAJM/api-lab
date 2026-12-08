@@ -11,6 +11,7 @@ import type { Endpoint } from '@api-lab/api-types';
 export const USER_DATA_CONFIG_KEYS = [
   'auth',
   'pre_request_script',
+  'before_response_script',
   'post_request_script',
   'post_response_script',
   'examples',

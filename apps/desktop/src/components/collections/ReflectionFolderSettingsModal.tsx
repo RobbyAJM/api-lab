@@ -3,7 +3,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useAppStore } from '../../store/useAppStore';
 import { apiRequest } from '../../api/client';
 import { VariableInput } from '../common/VariableInput';
-import { getFolderGrpcUrl, cascadeUpdateFolderGrpcAddress, getDescendantFolderIds } from '../../utils/folderTree';
+import { getFolderGrpcUrl, cascadeUpdateFolderGrpcAddress, grpcAddressCascadeTargets } from '../../utils/folderTree';
 import { DEFAULT_GRPC_SERVER_ADDRESS } from '../../utils/grpcReflectionGenerator';
 import type {
   Collection,
@@ -14,7 +14,14 @@ import type {
 } from '@api-lab/api-types';
 import { resolveInheritedAuth } from '../../utils/folderSettings';
 import { authFormFromSettings, withFolderAuth, type AuthFormState } from '../../utils/folderAuth';
-import { FolderAuthPanel, FolderSettingsTabs } from './FolderAuthPanel';
+import { FolderAuthPanel, FolderSettingsTabs, type FolderSettingsTab } from './FolderAuthPanel';
+import { ScriptSettingsPanel } from './ScriptSettingsPanel';
+import {
+  countConfiguredScripts,
+  scriptFormFromSettings,
+  withScriptSettings,
+  type ScriptFormState,
+} from '../../utils/scriptChain';
 import { X, Settings, Save, Info } from 'lucide-react';
 
 export const ReflectionFolderSettingsModal: React.FC = () => {
@@ -66,7 +73,8 @@ export const ReflectionFolderSettingsModal: React.FC = () => {
   const [folderName, setFolderName] = useState('');
   const [serverAddress, setServerAddress] = useState('');
   const [error, setError] = useState<string | null>(null);
-  const [activeTab, setActiveTab] = useState<'general' | 'auth'>('general');
+  const [activeTab, setActiveTab] = useState<FolderSettingsTab>('general');
+  const [scriptForm, setScriptForm] = useState<ScriptFormState>(() => scriptFormFromSettings(undefined));
   const [authForm, setAuthForm] = useState<AuthFormState>(() => authFormFromSettings(undefined));
 
   useEffect(() => {
@@ -78,10 +86,17 @@ export const ReflectionFolderSettingsModal: React.FC = () => {
       setFolderName(folder.name || '');
       const addr = getFolderGrpcUrl(folder, collection?.settings) || '';
       setServerAddress(addr);
-      setAuthForm(authFormFromSettings(folder.settings?.auth as CollectionAuthSettings | undefined));
       setError(null);
     }
   }, [folder, collection]);
+
+  // Auth and scripts depend only on the folder: a late collection response must not reset edits.
+  useEffect(() => {
+    if (folder) {
+      setAuthForm(authFormFromSettings(folder.settings?.auth as CollectionAuthSettings | undefined));
+      setScriptForm(scriptFormFromSettings(folder.settings));
+    }
+  }, [folder]);
 
   // What this folder would inherit when its auth is set to "inherit"
   const parentResolvedAuth = useMemo(
@@ -106,7 +121,10 @@ export const ReflectionFolderSettingsModal: React.FC = () => {
         body: JSON.stringify({
           name: trimmedName,
           grpc_url: trimmedAddr,
-          settings: withFolderAuth(folder?.settings as Record<string, any> | undefined, authForm),
+          settings: withScriptSettings(
+            withFolderAuth(folder?.settings as Record<string, any> | undefined, authForm),
+            scriptForm
+          ),
         }),
       });
 
@@ -136,20 +154,15 @@ export const ReflectionFolderSettingsModal: React.FC = () => {
         patch: (path: string, body: any) =>
           apiRequest(path, { method: 'PATCH', body: JSON.stringify(body) }),
       };
+      const changedIds = grpcAddressCascadeTargets(folderId!, trimmedAddr, folders, endpoints).map((ep) => ep.id);
       await cascadeUpdateFolderGrpcAddress(folderId!, trimmedAddr, folders, endpoints, apiCaller);
 
-      return updatedFolder;
+      return { updatedFolder, changedIds };
     },
-    onSuccess: () => {
-      // Clear stale drafts for endpoints in this reflection folder hierarchy
-      if (folderId) {
-        const descendantIds = getDescendantFolderIds(folders, folderId);
-        for (const ep of endpoints) {
-          if (ep.folder_id && descendantIds.has(ep.folder_id)) {
-            clearEndpointDraft(ep.id);
-          }
-        }
-      }
+    onSuccess: ({ changedIds }) => {
+      // Clear stale drafts only for endpoints whose address the cascade changed; a script-,
+      // auth- or name-only save keeps open request drafts.
+      for (const id of changedIds) clearEndpointDraft(id);
       queryClient.invalidateQueries({ queryKey: ['folders', collectionId] });
       queryClient.invalidateQueries({ queryKey: ['collection', collectionId] });
       queryClient.invalidateQueries({ queryKey: ['endpoints', collectionId] });
@@ -175,7 +188,7 @@ export const ReflectionFolderSettingsModal: React.FC = () => {
       }}
     >
       <div
-        className="w-full max-w-md bg-zinc-950 border border-zinc-800 rounded-md shadow-2xl overflow-hidden flex flex-col text-zinc-100 overlay-modal-enter"
+        className={`w-full bg-zinc-950 border border-zinc-800 rounded-md shadow-2xl overflow-hidden flex flex-col max-h-[85vh] text-zinc-100 overlay-modal-enter ${activeTab === 'scripts' ? 'max-w-2xl' : 'max-w-md'}`}
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
@@ -201,14 +214,25 @@ export const ReflectionFolderSettingsModal: React.FC = () => {
           onChange={setActiveTab}
           authType={authForm.authType}
           generalIcon={<Settings size={12} />}
+          scriptCount={countConfiguredScripts(scriptForm)}
         />
 
         {/* Form Body */}
-        <div className="p-4 space-y-3.5 text-xs">
+        <div className="p-4 space-y-3.5 text-xs overflow-y-auto flex-1 min-h-0">
           {error && (
             <div className="p-2.5 rounded bg-rose-950/50 border border-rose-800/60 text-rose-300 text-[11px]">
               {error}
             </div>
+          )}
+
+          {activeTab === 'scripts' && (
+            <ScriptSettingsPanel
+              value={scriptForm}
+              onChange={setScriptForm}
+              level={{ type: 'folder', folderId: folder.id }}
+              collection={collection}
+              folders={folders}
+            />
           )}
 
           {activeTab === 'auth' && (

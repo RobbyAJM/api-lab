@@ -268,6 +268,12 @@ test('isConfigDirty: accurately detects HTTP and gRPC unsaved changes', () => {
     true
   );
 
+  // 7b. Changed Before Response script returns true
+  assert.equal(
+    isConfigDirty(baseHttp, { ...baseHttp, before_response_script: 'pm.response.setBody("x");' }),
+    true
+  );
+
   // 8. gRPC payload change
   const baseGrpc = {
     server_address: 'localhost:50051',
@@ -1014,3 +1020,10 @@ test('syncOpenEndpointsInTabs: refreshes matching open tabs and activeEndpoint w
   assert.equal(synced.activeEndpoint?.config.url, '{{BASE_URL}}/client/api/v1/login');
 });
 
+
+test('isConfigDirty: a priority-only edit is dirty; a zero priority equals none', () => {
+  const base = { method: 'GET', url: 'https://example.test', pre_request_script: 'x' };
+  assert.equal(isConfigDirty(base, { ...base, script_priorities: { pre_request: -100 } }), true);
+  assert.equal(isConfigDirty(base, { ...base, script_priorities: { pre_request: 0 } }), false);
+  assert.equal(isConfigDirty({ ...base, script_priorities: { post_response: 2 } }, { ...base, script_priorities: { post_response: 2 } }), false);
+});

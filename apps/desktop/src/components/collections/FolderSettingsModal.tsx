@@ -10,8 +10,8 @@ import {
   isSwaggerFolder,
   getFolderSwaggerConfig,
   cascadeUpdateFolderGrpcAddress,
+  grpcAddressCascadeTargets,
   cascadeUpdateFolderSwaggerBaseUrl,
-  getDescendantFolderIds,
 } from '../../utils/folderTree';
 import { resolveInheritedAuth } from '../../utils/folderSettings';
 import { DEFAULT_GRPC_SERVER_ADDRESS } from '../../utils/grpcReflectionGenerator';
@@ -27,7 +27,14 @@ import type {
   Endpoint,
   VariableResponse,
 } from '@api-lab/api-types';
-import { X, Settings, Shield, Save, Folder } from 'lucide-react';
+import { X, Settings, Shield, Save, Folder, FileCode } from 'lucide-react';
+import { ScriptSettingsPanel } from './ScriptSettingsPanel';
+import {
+  countConfiguredScripts,
+  scriptFormFromSettings,
+  withScriptSettings,
+  type ScriptFormState,
+} from '../../utils/scriptChain';
 import { effectiveValue } from '../../utils/variableResolution';
 
 export const FolderSettingsModal: React.FC = () => {
@@ -85,7 +92,8 @@ export const FolderSettingsModal: React.FC = () => {
 
   const folder = folders.find((f) => f.id === folderId);
 
-  const [activeTab, setActiveTab] = useState<'general' | 'auth'>('general');
+  const [activeTab, setActiveTab] = useState<'general' | 'auth' | 'scripts'>('general');
+  const [scriptForm, setScriptForm] = useState<ScriptFormState>(() => scriptFormFromSettings(undefined));
   const [folderName, setFolderName] = useState('');
   const [serverAddress, setServerAddress] = useState('');
   const [swaggerBaseUrl, setSwaggerBaseUrl] = useState('');
@@ -130,6 +138,11 @@ export const FolderSettingsModal: React.FC = () => {
     }
   }, [folder, collection]);
 
+  // Scripts depend only on the folder: a late collection response must not reset script edits.
+  useEffect(() => {
+    if (folder) setScriptForm(scriptFormFromSettings(folder.settings));
+  }, [folder]);
+
   // Compute what parent auth would be if inherit is chosen
   const parentResolvedAuth = React.useMemo(() => {
     if (!folder) return null;
@@ -165,10 +178,10 @@ export const FolderSettingsModal: React.FC = () => {
       };
 
       const existingSettings = (folder?.settings as Record<string, any>) || {};
-      const newSettings: Record<string, any> = {
-        ...existingSettings,
-        auth: authPayload,
-      };
+      const newSettings: Record<string, any> = withScriptSettings(
+        { ...existingSettings, auth: authPayload },
+        scriptForm
+      );
       if (isSwagger) {
         newSettings.swagger_base_url = swaggerBaseUrl.trim();
         newSettings.swagger_path = swaggerPath.trim();
@@ -235,6 +248,7 @@ export const FolderSettingsModal: React.FC = () => {
       }
 
       let updatedEndpoints: Endpoint[] = [];
+      let changedIds: string[] = [];
 
       // Cascade gRPC address to all child endpoints under this reflection folder
       if (isReflection && folderId) {
@@ -242,6 +256,7 @@ export const FolderSettingsModal: React.FC = () => {
           patch: (path: string, body: any) =>
             apiRequest(path, { method: 'PATCH', body: JSON.stringify(body) }),
         };
+        changedIds = grpcAddressCascadeTargets(folderId, serverAddress.trim(), folders, endpoints).map((ep) => ep.id);
         await cascadeUpdateFolderGrpcAddress(folderId, serverAddress.trim(), folders, endpoints, apiCaller);
       }
 
@@ -259,20 +274,15 @@ export const FolderSettingsModal: React.FC = () => {
           apiCaller
         );
         updatedEndpoints = cascadeRes.updatedEndpoints;
+        changedIds = cascadeRes.updatedIds;
       }
 
-      return { updated, updatedEndpoints };
+      return { updated, updatedEndpoints, changedIds };
     },
     onSuccess: (res) => {
-      // Clear stale drafts for endpoints in reflection/swagger folder hierarchy
-      if ((isReflection || isSwagger) && folderId) {
-        const descendantIds = getDescendantFolderIds(folders, folderId);
-        for (const ep of endpoints) {
-          if (ep.folder_id && descendantIds.has(ep.folder_id)) {
-            clearEndpointDraft(ep.id);
-          }
-        }
-      }
+      // Clear stale drafts only for endpoints whose address the cascade changed; a script-,
+      // auth- or name-only save keeps open request drafts.
+      for (const id of res?.changedIds || []) clearEndpointDraft(id);
       if (res?.updatedEndpoints?.length) {
         syncOpenEndpoints(res.updatedEndpoints);
       }
@@ -307,7 +317,7 @@ export const FolderSettingsModal: React.FC = () => {
       }}
     >
       <div
-        className="w-full max-w-md bg-zinc-950 border border-zinc-800 rounded-md shadow-2xl overflow-hidden flex flex-col text-zinc-100 overlay-modal-enter"
+        className={`w-full bg-zinc-950 border border-zinc-800 rounded-md shadow-2xl overflow-hidden flex flex-col max-h-[85vh] text-zinc-100 overlay-modal-enter ${activeTab === 'scripts' ? 'max-w-2xl' : 'max-w-md'}`}
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
@@ -357,10 +367,25 @@ export const FolderSettingsModal: React.FC = () => {
               <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
             )}
           </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('scripts')}
+            className={`py-2 px-3 font-medium border-b-2 transition flex items-center gap-1.5 ${
+              activeTab === 'scripts'
+                ? 'border-primary text-zinc-100'
+                : 'border-transparent text-zinc-400 hover:text-zinc-200'
+            }`}
+          >
+            <FileCode size={12} />
+            <span>Scripts</span>
+            {countConfiguredScripts(scriptForm) > 0 && (
+              <span className="text-[10px] font-mono text-zinc-500">{countConfiguredScripts(scriptForm)}</span>
+            )}
+          </button>
         </div>
 
         {/* Form Body */}
-        <div className="p-4 space-y-3.5 text-xs">
+        <div className="p-4 space-y-3.5 text-xs overflow-y-auto flex-1 min-h-0">
           {error && (
             <div className="p-2.5 rounded bg-rose-950/50 border border-rose-800/60 text-rose-300 text-[11px]">
               {error}
@@ -435,6 +460,16 @@ export const FolderSettingsModal: React.FC = () => {
                 </>
               )}
             </div>
+          )}
+
+          {activeTab === 'scripts' && (
+            <ScriptSettingsPanel
+              value={scriptForm}
+              onChange={setScriptForm}
+              level={{ type: 'folder', folderId: folder.id }}
+              collection={collection}
+              folders={folders}
+            />
           )}
 
           {activeTab === 'auth' && (

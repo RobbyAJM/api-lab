@@ -1,4 +1,12 @@
 import { createPmWorkflowApi } from './workflowScriptApi.ts';
+import {
+  createScriptRequestApi,
+  createScriptResponseApi,
+  isGrpcResponseShape,
+  measureBodyBytes,
+  normalizeResponseBody,
+  replaceVariablesLikeSender,
+} from './scriptMessageApi.ts';
 
 export interface HookTestResult {
   name: string;
@@ -55,9 +63,19 @@ export interface HookExecutionResult<TReq> {
   localUpdates?: Record<string, string>;
   /** `pm.workflow.variables.set` writes (only when run with `{ workflow: true }`). */
   workflowUpdates?: Record<string, string>;
+  /** The `pm.context` object after the script (same object as `options.context` when given). */
+  context: ScriptSendContext;
   tests: HookTestResult[];
   logs: string[];
   error?: string;
+}
+
+/** Result of {@link runBeforeResponseHook}: the hook result plus the (possibly) modified response. */
+export interface BeforeResponseHookResult<TReq, TRes> extends HookExecutionResult<TReq> {
+  /** The response after the script ran (a copy; the input response is never mutated). */
+  response: TRes;
+  /** True when the script changed the body or the headers/metadata. */
+  responseModified: boolean;
 }
 
 function collectLocalDirectUpdates(
@@ -74,38 +92,80 @@ function collectLocalDirectUpdates(
   }
 }
 
+/**
+ * `pm.context`: per-send, in-memory values shared by every script of one send
+ * (Pre-request -> Before Response -> Post-response, and across a script chain).
+ * Holds any value (e.g. a `CryptoKey`); never persisted or synced. Create a fresh `{}`
+ * per send (per node execution in workflows) and pass the same object to every phase.
+ */
+export type ScriptSendContext = Record<string, any>;
+
+/** Fresh `pm.context` for one send. */
+export function createScriptSendContext(): ScriptSendContext {
+  return {};
+}
+
 export interface HookRunOptions {
   /** Expose `pm.workflow` (workflow runner scripts only). */
   workflow?: boolean;
+  /** Shared `pm.context` for this send; used by reference. A new `{}` is used when omitted. */
+  context?: ScriptSendContext;
 }
+
+/** Script phases, in the order they run around one send. */
+export type HookPhase = 'pre-request' | 'before-response' | 'post-response';
+
+const PHASE_ERROR_PREFIX: Record<HookPhase, string> = {
+  'pre-request': 'Pre-request Script Error',
+  'before-response': 'Before-response Script Error',
+  'post-response': 'Post-response Script Error',
+};
 
 function isGrpcResponse(res: any): res is GrpcResponseContext {
-  return 'status_message' in res || ('metadata' in res && !('headers' in res));
+  return isGrpcResponseShape(res);
 }
 
-/**
- * Runs a Before (Pre-request) hook script written in JavaScript.
- * Allows modifying request parameters and reading/writing environment variables.
- */
-export async function runBeforeHook<TReq extends HookRequestContext>(
-  script: string,
+function cloneJson<T>(value: T): T {
+  return value === undefined ? value : (JSON.parse(JSON.stringify(value)) as T);
+}
+
+function emptyResult<TReq>(
   request: TReq,
   variables: Record<string, string>,
   options?: HookRunOptions
-): Promise<HookExecutionResult<TReq>> {
-  if (!script || !script.trim()) {
-    return {
-      request,
-      variables: { ...variables },
-      environmentUpdates: {},
-      localUpdates: {},
-      tests: [],
-      logs: [],
-    };
-  }
+): HookExecutionResult<TReq> {
+  return {
+    request,
+    variables: { ...variables },
+    context: options?.context ?? createScriptSendContext(),
+    environmentUpdates: {},
+    localUpdates: {},
+    tests: [],
+    logs: [],
+  };
+}
 
-  // Deep clone request and variables so mutations are controlled
-  const reqClone = JSON.parse(JSON.stringify(request)) as TReq;
+/** Values the plain `request.x = ...` form can leave behind are normalized like `pm.request` writes. */
+function normalizeRequestAfterScript(req: Record<string, any>): void {
+  if (typeof req.method === 'string' && 'url' in req) req.method = req.method.trim().toUpperCase();
+  if ('url' in req && req.body !== undefined && req.body !== null && typeof req.body !== 'string') {
+    req.body = JSON.stringify(req.body);
+  }
+}
+
+/**
+ * Shared executor: runs `script` with `pm`, the plain-object aliases and a captured console.
+ * `res` (when given) is the response the script sees; it is mutated only when `writableResponse`.
+ */
+async function executeHookScript<TReq extends HookRequestContext>(
+  phase: HookPhase,
+  script: string,
+  reqClone: TReq,
+  res: HookResponseContext | undefined,
+  variables: Record<string, string>,
+  options: HookRunOptions | undefined,
+  writableResponse: boolean
+): Promise<HookExecutionResult<TReq>> {
   const varMap = { ...variables };
   const environmentUpdates: Record<string, string> = {};
   const localUpdates: Record<string, string> = {};
@@ -113,68 +173,153 @@ export async function runBeforeHook<TReq extends HookRequestContext>(
   const tests: HookTestResult[] = [];
   const logs: string[] = [];
   const pendingPromises: Promise<void>[] = [];
+  const context = options?.context ?? createScriptSendContext();
 
   const pm = buildPmContext(
     reqClone,
-    undefined,
+    res,
     varMap,
     tests,
     pendingPromises,
     environmentUpdates,
     localUpdates,
-    workflowUpdates
+    workflowUpdates,
+    writableResponse,
+    context
   );
 
+  const safeConsole = {
+    log: (...args: any[]) => logs.push(args.map(formatLogArg).join(' ')),
+    warn: (...args: any[]) => logs.push('[WARN] ' + args.map(formatLogArg).join(' ')),
+    error: (...args: any[]) => logs.push('[ERROR] ' + args.map(formatLogArg).join(' ')),
+  };
+
+  let error: string | undefined;
   try {
     const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
-    const runner = new AsyncFunction(
-      'pm',
-      'request',
-      'variables',
-      'console',
-      script
-    );
-
-    const safeConsole = {
-      log: (...args: any[]) => logs.push(args.map(formatLogArg).join(' ')),
-      warn: (...args: any[]) => logs.push('[WARN] ' + args.map(formatLogArg).join(' ')),
-      error: (...args: any[]) => logs.push('[ERROR] ' + args.map(formatLogArg).join(' ')),
-    };
-
-    await runner(pm, reqClone, varMap, safeConsole);
-    if (pendingPromises.length > 0) {
-      await Promise.all(pendingPromises);
+    if (res) {
+      const runner = new AsyncFunction('pm', 'request', 'response', 'variables', 'console', script);
+      await runner(pm, reqClone, writableResponse ? createWritableResponseAlias(res) : res, varMap, safeConsole);
+    } else {
+      const runner = new AsyncFunction('pm', 'request', 'variables', 'console', script);
+      await runner(pm, reqClone, varMap, safeConsole);
     }
-
-    collectLocalDirectUpdates(variables, varMap, environmentUpdates, localUpdates);
-
-    return {
-      request: reqClone,
-      variables: varMap,
-      environmentUpdates,
-      localUpdates,
-      workflowUpdates,
-      tests,
-      logs,
-    };
   } catch (err: any) {
-    collectLocalDirectUpdates(variables, varMap, environmentUpdates, localUpdates);
-    return {
-      request: reqClone,
-      variables: varMap,
-      environmentUpdates,
-      localUpdates,
-      workflowUpdates,
-      tests,
-      logs,
-      error: `Pre-request Script Error: ${err.message}`,
-    };
+    error = `${PHASE_ERROR_PREFIX[phase]}: ${formatScriptError(err)}`;
+  }
+  // Async pm.test callbacks settle before the result is built, also when the script threw,
+  // so none of them can write into a response that was already returned.
+  if (pendingPromises.length > 0) {
+    await Promise.allSettled(pendingPromises);
+  }
+
+  if (phase === 'pre-request') normalizeRequestAfterScript(reqClone as Record<string, any>);
+  collectLocalDirectUpdates(variables, varMap, environmentUpdates, localUpdates);
+
+  return {
+    request: reqClone,
+    variables: varMap,
+    context,
+    environmentUpdates,
+    localUpdates,
+    workflowUpdates,
+    tests,
+    logs,
+    ...(error ? { error } : {}),
+  };
+}
+
+/** Message of a thrown value; never throws itself (e.g. `throw Object.create(null)`). */
+export function formatScriptError(err: unknown): string {
+  try {
+    const message = (err as any)?.message;
+    if (message !== undefined && message !== null) return String(message);
+    return String(err);
+  } catch {
+    return 'Script threw a value that cannot be converted to text';
   }
 }
 
 /**
- * Runs an After (Post-response / Test) hook script written in JavaScript.
- * Allows assertions, inspecting response data, and updating environment variables.
+ * The plain `response` alias in Before Response: a body written through it is normalized
+ * once, at write time, exactly like `pm.response.body = ...` / `setBody(...)`.
+ */
+function createWritableResponseAlias(res: HookResponseContext): HookResponseContext {
+  const grpc = isGrpcResponse(res);
+  return new Proxy(res, {
+    set(target, prop, value) {
+      (target as any)[prop] = prop === 'body' ? normalizeResponseBody(value, grpc) : value;
+      return true;
+    },
+  });
+}
+
+/**
+ * Pre Request phase. Runs before the request is sent; the returned `request` is the one
+ * to send (method, url, body, body type, headers / gRPC payload and metadata may all have
+ * been overridden). The input request is never mutated.
+ */
+export async function runBeforeHook<TReq extends HookRequestContext>(
+  script: string,
+  request: TReq,
+  variables: Record<string, string>,
+  options?: HookRunOptions
+): Promise<HookExecutionResult<TReq>> {
+  if (!script || !script.trim()) return emptyResult(request, variables, options);
+  return executeHookScript('pre-request', script, cloneJson(request), undefined, variables, options, false);
+}
+
+/**
+ * Before Response phase. Runs after the response arrives and before the viewer and the
+ * After Response phase. `pm.response` is writable (`body`, `setBody`, headers/metadata);
+ * the returned `response` carries the changes with `response_size_bytes` recomputed when
+ * the body changed. The input response is never mutated.
+ */
+export async function runBeforeResponseHook<
+  TReq extends HookRequestContext,
+  TRes extends HookResponseContext,
+>(
+  script: string,
+  request: TReq,
+  response: TRes,
+  variables: Record<string, string>,
+  options?: HookRunOptions
+): Promise<BeforeResponseHookResult<TReq, TRes>> {
+  if (!script || !script.trim()) {
+    return { ...emptyResult(request, variables, options), response, responseModified: false };
+  }
+  const resClone = cloneJson(response);
+  const result = await executeHookScript(
+    'before-response',
+    script,
+    cloneJson(request),
+    resClone,
+    variables,
+    options,
+    true
+  );
+  const grpc = isGrpcResponse(resClone);
+  // Every body write was normalized when it happened (pm.response and the plain alias), so an
+  // untouched body (e.g. a gRPC string) stays exactly as received.
+  const bodyChanged = !deepEqual(resClone.body, response.body);
+  const mapKey = grpc ? 'metadata' : 'headers';
+  const headersChanged = !deepEqual(
+    (resClone as any)[mapKey] || {},
+    (response as any)[mapKey] || {}
+  );
+  // Only the body and headers / metadata can be rewritten. Status, error and timing stay as
+  // received (a write to them through the plain `response` alias is ignored), so a script
+  // can never turn a failed call into a successful one for the workflow runner.
+  const finalResponse = cloneJson(response);
+  finalResponse.body = resClone.body;
+  (finalResponse as any)[mapKey] = (resClone as any)[mapKey];
+  if (bodyChanged) finalResponse.response_size_bytes = measureBodyBytes(resClone.body);
+  return { ...result, response: finalResponse, responseModified: bodyChanged || headersChanged };
+}
+
+/**
+ * Post Response phase. Runs after Before Response; `pm.response` is read-only and should be
+ * the response returned by {@link runBeforeResponseHook}.
  */
 export async function runAfterHook<
   TReq extends HookRequestContext,
@@ -186,86 +331,50 @@ export async function runAfterHook<
   variables: Record<string, string>,
   options?: HookRunOptions
 ): Promise<HookExecutionResult<TReq>> {
-  if (!script || !script.trim()) {
-    return {
-      request,
-      variables: { ...variables },
-      environmentUpdates: {},
-      localUpdates: {},
-      tests: [],
-      logs: [],
-    };
-  }
+  if (!script || !script.trim()) return emptyResult(request, variables, options);
+  // A copy: nested writes (e.g. `response.body.items.length = 0`) never reach the stored
+  // response or the next script of the chain.
+  return executeHookScript('post-response', script, cloneJson(request), cloneJson(response), variables, options, false);
+}
 
-  const reqClone = JSON.parse(JSON.stringify(request)) as TReq;
-  const varMap = { ...variables };
-  const environmentUpdates: Record<string, string> = {};
-  const localUpdates: Record<string, string> = {};
-  const workflowUpdates: Record<string, string> | undefined = options?.workflow ? {} : undefined;
-  const tests: HookTestResult[] = [];
-  const logs: string[] = [];
-  const pendingPromises: Promise<void>[] = [];
+/**
+ * Original (wire) response kept next to the script-modified one so the viewer can offer a
+ * Raw toggle. Present on a stored response only when a Before Response script changed it.
+ */
+export interface ScriptOriginalResponse {
+  headers?: Record<string, string>;
+  metadata?: Record<string, string>;
+  body: any;
+  response_size_bytes: number;
+}
 
-  const pm = buildPmContext(
-    reqClone,
-    response,
-    varMap,
-    tests,
-    pendingPromises,
-    environmentUpdates,
-    localUpdates,
-    workflowUpdates
-  );
-
-  try {
-    const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
-    const runner = new AsyncFunction(
-      'pm',
-      'request',
-      'response',
-      'variables',
-      'console',
-      script
-    );
-
-    const safeConsole = {
-      log: (...args: any[]) => logs.push(args.map(formatLogArg).join(' ')),
-      warn: (...args: any[]) => logs.push('[WARN] ' + args.map(formatLogArg).join(' ')),
-      error: (...args: any[]) => logs.push('[ERROR] ' + args.map(formatLogArg).join(' ')),
-    };
-
-    await runner(pm, reqClone, response, varMap, safeConsole);
-    if (pendingPromises.length > 0) {
-      await Promise.all(pendingPromises);
-    }
-
-    collectLocalDirectUpdates(variables, varMap, environmentUpdates, localUpdates);
-
-    return {
-      request: reqClone,
-      variables: varMap,
-      environmentUpdates,
-      localUpdates,
-      workflowUpdates,
-      tests,
-      logs,
-    };
-  } catch (err: any) {
-    collectLocalDirectUpdates(variables, varMap, environmentUpdates, localUpdates);
-    return {
-      request: reqClone,
-      variables: varMap,
-      environmentUpdates,
-      localUpdates,
-      workflowUpdates,
-      tests,
-      logs,
-      error: `Post-response Script Error: ${err.message}`,
-    };
-  }
+/**
+ * Builds the response to store/show: the modified response, plus `original_response` when
+ * the Before Response script changed it (absent otherwise).
+ */
+export function withOriginalResponse<TRes extends HookResponseContext>(
+  original: TRes,
+  result: Pick<BeforeResponseHookResult<unknown, TRes>, 'response' | 'responseModified'>
+): TRes & { original_response?: ScriptOriginalResponse } {
+  if (!result.responseModified) return original;
+  const grpc = isGrpcResponse(original);
+  const kept: ScriptOriginalResponse = grpc
+    ? {
+        metadata: (original as GrpcResponseContext).metadata || {},
+        body: original.body,
+        response_size_bytes: original.response_size_bytes ?? measureBodyBytes(original.body),
+      }
+    : {
+        headers: (original as HttpResponseContext).headers || {},
+        body: original.body,
+        response_size_bytes: original.response_size_bytes ?? measureBodyBytes(original.body),
+      };
+  return { ...result.response, original_response: kept };
 }
 
 function formatLogArg(arg: any): string {
+  // String objects (e.g. pm.request.url) log as their text, not as JSON.
+  if (arg instanceof String) return String(arg);
   if (typeof arg === 'object' && arg !== null) {
     try {
       return JSON.stringify(arg);
@@ -500,7 +609,9 @@ function buildPmContext(
   pendingPromises?: Promise<void>[],
   environmentUpdates?: Record<string, string>,
   localUpdates?: Record<string, string>,
-  workflowUpdates?: Record<string, string>
+  workflowUpdates?: Record<string, string>,
+  writableResponse = false,
+  context: ScriptSendContext = createScriptSendContext()
 ) {
   let currentAssertionCount = 0;
   const countAssertion = () => {
@@ -516,6 +627,7 @@ function buildPmContext(
     },
     has: (key: string) => Object.prototype.hasOwnProperty.call(varMap, key),
     toObject: () => ({ ...varMap }),
+    replaceIn: (text: unknown) => replaceVariablesLikeSender(text, varMap),
   };
 
   const pmEnvironment = {
@@ -527,86 +639,21 @@ function buildPmContext(
     },
     has: (key: string) => Object.prototype.hasOwnProperty.call(varMap, key),
     toObject: () => ({ ...varMap }),
+    replaceIn: (text: unknown) => replaceVariablesLikeSender(text, varMap),
   };
 
-  const pmRequest: any = { ...req };
-  if ('headers' in req) {
-    if (!req.headers) (req as any).headers = {};
-    const rawHeaders = req.headers;
-    pmRequest.headers = new Proxy(rawHeaders, {
-      get(target: any, prop: string | symbol) {
-        if (prop === 'get') {
-          return (k: string) => {
-            if (target[k] !== undefined) return target[k];
-            const lower = String(k).toLowerCase();
-            for (const key of Object.keys(target)) {
-              if (key.toLowerCase() === lower) return target[key];
-            }
-            return undefined;
-          };
-        }
-        if (prop === 'set') return (k: string, v: any) => { target[k] = String(v); };
-        if (prop === 'add') return (k: string, v: any) => { target[k] = String(v); };
-        return target[prop as string];
-      },
-      set(target: any, prop: string | symbol, value: any) {
-        target[prop as string] = String(value);
-        return true;
-      },
-    });
-  }
-  if ('metadata' in req) {
-    if (!req.metadata) (req as any).metadata = {};
-    const rawMetadata = req.metadata;
-    pmRequest.metadata = new Proxy(rawMetadata, {
-      get(target: any, prop: string | symbol) {
-        if (prop === 'get') {
-          return (k: string) => {
-            if (target[k] !== undefined) return target[k];
-            const lower = String(k).toLowerCase();
-            for (const key of Object.keys(target)) {
-              if (key.toLowerCase() === lower) return target[key];
-            }
-            return undefined;
-          };
-        }
-        if (prop === 'set') return (k: string, v: any) => { target[k] = String(v); };
-        return target[prop as string];
-      },
-      set(target: any, prop: string | symbol, value: any) {
-        target[prop as string] = String(value);
-        return true;
-      },
-    });
-  }
+  const pmRequest = createScriptRequestApi(req as Record<string, any>, { variables: varMap });
 
   let pmResponse: any = undefined;
   if (res) {
     const isGrpc = isGrpcResponse(res);
-    pmResponse = {
-      code: res.status_code,
-      status: isGrpc
-        ? (res as GrpcResponseContext).status_message || ''
-        : (res as HttpResponseContext).status_text || '',
-      responseTime: res.response_time_ms || 0,
-      headers: isGrpc
-        ? (res as GrpcResponseContext).metadata || {}
-        : (res as HttpResponseContext).headers || {},
-      text: () => {
-        if (typeof res.body === 'string') return res.body;
-        return JSON.stringify(res.body);
-      },
-      json: () => {
-        if (typeof res.body === 'object' && res.body !== null) {
-          return res.body;
-        }
-        if (typeof res.body === 'string') {
-          return JSON.parse(res.body || '{}');
-        }
-        return res.body;
-      },
-    };
-    pmResponse.to = createResponseAssertions(pmResponse.code, pmResponse.status, countAssertion);
+    const statusText = isGrpc
+      ? (res as GrpcResponseContext).status_message || ''
+      : (res as HttpResponseContext).status_text || '';
+    pmResponse = createScriptResponseApi(res, {
+      writable: writableResponse,
+      assertions: createResponseAssertions(res.status_code, statusText, countAssertion),
+    });
   }
 
   const pm = {
@@ -614,6 +661,7 @@ function buildPmContext(
     environment: pmEnvironment,
     request: pmRequest,
     response: pmResponse,
+    context,
     test: (name: string, fn: () => void | Promise<void>) => {
       currentAssertionCount = 0;
       try {

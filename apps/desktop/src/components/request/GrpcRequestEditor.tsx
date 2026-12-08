@@ -17,6 +17,7 @@ import type {
   Collection,
   CollectionFolder,
   HttpAuth,
+  ScriptPriorities,
 } from '@api-lab/api-types';
 import {
   Save,
@@ -42,8 +43,24 @@ import { Select } from '../common/Select';
 import { FloatingPortal } from '../common/FloatingPortal';
 import { resolveInheritedGrpcAddress, getFolderPath } from '../../utils/folderTree';
 import { KeyValueTable } from '../common/KeyValueTable';
-import { ScriptEditorPane } from './ScriptEditorPane';
-import { runBeforeHook, runAfterHook, type HookTestResult } from '../../utils/hookRunner';
+import { ScriptEditorPane, type ScriptSubTab } from './ScriptEditorPane';
+import {
+  withOriginalResponse,
+  createScriptSendContext,
+  type HookTestResult,
+} from '../../utils/hookRunner';
+import {
+  loadScriptScope,
+  preRequestBlockedMessage,
+  runBeforeResponseChain,
+  runPostResponseChain,
+  runPreRequestChain,
+} from '../../utils/scriptChainRunner';
+import {
+  getScriptPriorities,
+  resolveScriptChains,
+  withScriptPriorities,
+} from '../../utils/scriptChain';
 import { applyCollectionSettingsToGrpc } from '../../utils/collectionSettings';
 import { syncEnvironmentVariables } from '../../utils/envSync';
 import { shouldAutoDetectTls } from '../../utils/grpcReflectionGenerator';
@@ -350,12 +367,32 @@ export const GrpcRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
   const [preRequestScript, setPreRequestScript] = useState<string>(
     initialConfig.pre_request_script || ''
   );
+  const [beforeResponseScript, setBeforeResponseScript] = useState<string>(
+    initialConfig.before_response_script || ''
+  );
   const [postResponseScript, setPostResponseScript] = useState<string>(
     initialConfig.post_response_script || initialConfig.post_request_script || ''
   );
-  const [hookScriptTab, setHookScriptTab] = useState<'pre' | 'post'>('pre');
+  const [hookScriptTab, setHookScriptTab] = useState<ScriptSubTab>('pre');
+  // Priority of this request's own script per phase in the global-script chain (endpoint config `script_priorities`)
+  const [scriptPriorities, setScriptPriorities] = useState<ScriptPriorities>(() =>
+    getScriptPriorities(initialConfig)
+  );
   const [hookTests, setHookTests] = useState<HookTestResult[]>([]);
   const [hookLogs, setHookLogs] = useState<string[]>([]);
+
+  // Global-script chains (collection -> folders -> this request, by priority) for each phase
+  const buildScriptChains = (coll: Collection | null | undefined, chainFolders: CollectionFolder[] = folders) =>
+    resolveScriptChains(coll, chainFolders, endpoint.folder_id, {
+      pre_request: { code: preRequestScript, priority: scriptPriorities.pre_request },
+      before_response: { code: beforeResponseScript, priority: scriptPriorities.before_response },
+      post_response: { code: postResponseScript, priority: scriptPriorities.post_response },
+    });
+  const scriptChains = React.useMemo(
+    () => buildScriptChains(collection),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [collection, folders, endpoint.folder_id, preRequestScript, beforeResponseScript, postResponseScript, scriptPriorities]
+  );
 
   const [activeTab, setActiveTab] = useState<'payload' | 'metadata' | 'authorization' | 'scripts' | 'options' | 'specification'>('payload');
   const [specSamplePayload, setSpecSamplePayload] = useState<any>(null);
@@ -421,9 +458,11 @@ export const GrpcRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
           : '{}'
       );
       setPreRequestScript(cfg.pre_request_script || '');
+      setBeforeResponseScript(cfg.before_response_script || '');
       setPostResponseScript(
         cfg.post_request_script || cfg.post_response_script || ''
       );
+      setScriptPriorities(getScriptPriorities(cfg));
       setHookTests([]);
       setHookLogs([]);
     }
@@ -623,7 +662,7 @@ export const GrpcRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
       payloadJson = payloadStr;
     }
 
-    return {
+    return withScriptPriorities({
       server_address: inheritedInfo.isInherited ? (inheritedInfo.inheritedAddress || serverAddress) : serverAddress,
       service: selectedService,
       method: selectedMethod,
@@ -639,9 +678,10 @@ export const GrpcRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
       auth,
       payload: payloadJson,
       pre_request_script: preRequestScript,
+      before_response_script: beforeResponseScript,
       post_request_script: postResponseScript,
       post_response_script: postResponseScript,
-    };
+    }, scriptPriorities);
   }
 
   const saveChanges = async (options?: { silent?: boolean }) => {
@@ -750,7 +790,9 @@ export const GrpcRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
     }
     setAuth(cfg.auth || { auth_type: 'inherit' });
     setPreRequestScript(cfg.pre_request_script || '');
+    setBeforeResponseScript(cfg.before_response_script || '');
     setPostResponseScript(cfg.post_response_script || cfg.post_request_script || '');
+    setScriptPriorities(getScriptPriorities(cfg));
     setConflictModalData(null);
     setStatusMessage('Discarded local edits and loaded remote server version');
     setTimeout(() => setStatusMessage(null), 2000);
@@ -777,7 +819,9 @@ export const GrpcRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
     auth,
     payloadStr,
     preRequestScript,
+    beforeResponseScript,
     postResponseScript,
+    scriptPriorities,
   ]);
 
   // Keyboard shortcuts: Ctrl+S to save, Ctrl+Enter to invoke / stream
@@ -803,7 +847,7 @@ export const GrpcRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [currentVersion, isStreamingRpc, isCurrentEndpointStreaming, streamType, activeStreamId, selectedService, selectedMethod, preRequestScript, postResponseScript, payloadStr, serverAddress, useTls, metadata, auth]);
+  }, [currentVersion, isStreamingRpc, isCurrentEndpointStreaming, streamType, activeStreamId, selectedService, selectedMethod, preRequestScript, beforeResponseScript, postResponseScript, scriptPriorities, collection, folders, payloadStr, serverAddress, useTls, metadata, auth]);
 
   // Execute unary gRPC
   async function handleSend() {
@@ -860,29 +904,52 @@ export const GrpcRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
     try {
       const currentVars = await resolveVariables();
 
-      // 1. Run Pre-request Hook (Before)
-      const beforeResult = await runBeforeHook(preRequestScript, execReq, currentVars);
-      if (beforeResult.error) {
-        setStatusMessage(beforeResult.error);
-      }
-      setHookLogs(beforeResult.logs);
+      // pm.context: in-memory values shared by every script of this send (all phases, whole chain)
+      const scriptContext = createScriptSendContext();
 
-      // 2. Apply Inherited Collection Authorization if applicable
-      let currentColl = collection;
-      if (!currentColl && endpoint.collection_id) {
-        try {
-          currentColl = await queryClient.fetchQuery({
+      // Collection + folders must be loaded before the chains are resolved: an inherited
+      // script (e.g. encryption) must never be skipped because a query had not finished.
+      const scope = await loadScriptScope<Collection, CollectionFolder>(endpoint.collection_id, {
+        collection: () =>
+          queryClient.ensureQueryData({
             queryKey: ['collection', endpoint.collection_id],
             queryFn: () => apiRequest<Collection>(`/collections/${endpoint.collection_id}`),
-          });
-        } catch {
-          // ignore
-        }
+          }),
+        folders: () =>
+          queryClient.ensureQueryData({
+            queryKey: ['folders', endpoint.collection_id],
+            queryFn: () => apiRequest<CollectionFolder[]>(`/collections/${endpoint.collection_id}/folders`),
+          }),
+      });
+      const currentColl = scope.collection;
+      const sendFolders = scope.folders;
+      // Collection, folder and request scripts chained by priority. Collection / folder scripts
+      // run only here: mergeFolderSettings strips `scripts`, so nothing runs twice.
+      const chains = buildScriptChains(currentColl, sendFolders);
+
+      // 1. Pre Request chain. An error stops the chain AND the call (like the workflow runner).
+      const beforeResult = await runPreRequestChain(chains.pre_request, execReq, currentVars, {
+        context: scriptContext,
+      });
+      setHookLogs(beforeResult.logs);
+      setHookTests(beforeResult.tests);
+      if (beforeResult.error) {
+        setStatusMessage(beforeResult.error);
+        setLastGrpcResponse({
+          status_code: 2,
+          status_message: 'Pre-request Script Error',
+          response_time_ms: 0,
+          response_size_bytes: 0,
+          metadata: {},
+          body: null,
+          error: preRequestBlockedMessage(beforeResult.error),
+        }, endpoint.id);
+        return;
       }
 
       let finalReq = applyCollectionSettingsToGrpc(
         beforeResult.request,
-        mergeFolderSettings(currentColl?.settings, folders, endpoint.folder_id),
+        mergeFolderSettings(currentColl?.settings, sendFolders, endpoint.folder_id),
         beforeResult.variables
       );
 
@@ -923,18 +990,29 @@ export const GrpcRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
       });
 
       // 3. Execute gRPC Request
-      const resp = await executeNativeGrpc(finalReq, beforeResult.variables);
-      setLastGrpcResponse(resp, endpoint.id);
+      const wireResp = await executeNativeGrpc(finalReq, beforeResult.variables);
 
-      // 4. Run Post-response Hook (After)
-      const afterResult = await runAfterHook(
-        postResponseScript,
+      // 4. Run Before-response Hook: may rewrite body/metadata before anyone sees it
+      const beforeResResult = await runBeforeResponseChain(
+        chains.before_response,
+        finalReq,
+        wireResp,
+        beforeResult.variables,
+        { context: scriptContext }
+      );
+      const resp = beforeResResult.response;
+      setLastGrpcResponse(withOriginalResponse(wireResp, beforeResResult), endpoint.id);
+
+      // 5. Run Post-response Hook (After) on the modified response
+      const afterResult = await runPostResponseChain(
+        chains.post_response,
         finalReq,
         resp,
-        beforeResult.variables
+        beforeResResult.variables,
+        { context: scriptContext }
       );
-      setHookTests(afterResult.tests);
-      setHookLogs((prev) => [...prev, ...afterResult.logs]);
+      setHookTests([...beforeResult.tests, ...beforeResResult.tests, ...afterResult.tests]);
+      setHookLogs((prev) => [...prev, ...beforeResResult.logs, ...afterResult.logs]);
       setHookVariableOverrides(afterResult.variables);
 
       // Sync variables modified by pm.environment.set to the active environment (Bug 2 Fix)
@@ -950,9 +1028,13 @@ export const GrpcRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
       );
       if (syncRes.syncedCount > 0) {
         queryClient.invalidateQueries({ queryKey: ['variables', activeEnvironmentId] });
+      }
+      // A script error wins over the "saved to environment" notice.
+      const scriptError = beforeResResult.error || afterResult.error;
+      if (scriptError) {
+        setStatusMessage(scriptError);
+      } else if (syncRes.syncedCount > 0) {
         setStatusMessage(`Saved ${syncRes.syncedKeys.join(', ')} to environment`);
-      } else if (afterResult.error) {
-        setStatusMessage(afterResult.error);
       }
     } catch (err: any) {
        setLastGrpcResponse({
@@ -1017,24 +1099,48 @@ export const GrpcRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
 
     try {
       const currentVars = await resolveVariables();
-      const beforeResult = await runBeforeHook(preRequestScript, execReq, currentVars);
-      setHookLogs(beforeResult.logs);
-
-      let currentColl = collection;
-      if (!currentColl && endpoint.collection_id) {
-        try {
-          currentColl = await queryClient.fetchQuery({
+      const scriptContext = createScriptSendContext();
+      // Collection + folders must be loaded before the chains are resolved: an inherited
+      // script (e.g. encryption) must never be skipped because a query had not finished.
+      const scope = await loadScriptScope<Collection, CollectionFolder>(endpoint.collection_id, {
+        collection: () =>
+          queryClient.ensureQueryData({
             queryKey: ['collection', endpoint.collection_id],
             queryFn: () => apiRequest<Collection>(`/collections/${endpoint.collection_id}`),
-          });
-        } catch {
-          // ignore
-        }
+          }),
+        folders: () =>
+          queryClient.ensureQueryData({
+            queryKey: ['folders', endpoint.collection_id],
+            queryFn: () => apiRequest<CollectionFolder[]>(`/collections/${endpoint.collection_id}/folders`),
+          }),
+      });
+      const currentColl = scope.collection;
+      const sendFolders = scope.folders;
+      // Streams run the Pre Request and After Response chains (no Before Response phase).
+      const chains = buildScriptChains(currentColl, sendFolders);
+      const beforeResult = await runPreRequestChain(chains.pre_request, execReq, currentVars, {
+        context: scriptContext,
+      });
+      setHookLogs(beforeResult.logs);
+      setHookTests(beforeResult.tests);
+      if (beforeResult.error) {
+        // The stream is not opened (finally resets the streaming state).
+        setStatusMessage(beforeResult.error);
+        setLastGrpcResponse({
+          status_code: 2,
+          status_message: 'Pre-request Script Error',
+          response_time_ms: 0,
+          response_size_bytes: 0,
+          metadata: {},
+          body: null,
+          error: preRequestBlockedMessage(beforeResult.error),
+        }, endpoint.id);
+        return;
       }
 
       let finalReq = applyCollectionSettingsToGrpc(
         beforeResult.request,
-        mergeFolderSettings(currentColl?.settings, folders, endpoint.folder_id),
+        mergeFolderSettings(currentColl?.settings, sendFolders, endpoint.folder_id),
         beforeResult.variables
       );
 
@@ -1084,13 +1190,14 @@ export const GrpcRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
       );
       setLastGrpcResponse(resp, endpoint.id);
 
-      const afterResult = await runAfterHook(
-        postResponseScript,
+      const afterResult = await runPostResponseChain(
+        chains.post_response,
         finalReq,
         resp,
-        beforeResult.variables
+        beforeResult.variables,
+        { context: scriptContext }
       );
-      setHookTests(afterResult.tests);
+      setHookTests([...beforeResult.tests, ...afterResult.tests]);
       setHookLogs((prev) => [...prev, ...afterResult.logs]);
       setHookVariableOverrides(afterResult.variables);
 
@@ -1523,7 +1630,7 @@ export const GrpcRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
             }`}
           >
             <span>Scripts</span>
-            {Boolean(preRequestScript.trim() || postResponseScript.trim()) && (
+            {Boolean(preRequestScript.trim() || beforeResponseScript.trim() || postResponseScript.trim()) && (
               <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
             )}
             {hookTests.length > 0 && (
@@ -1753,8 +1860,20 @@ export const GrpcRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
             onSubTabChange={setHookScriptTab}
             preScript={preRequestScript}
             onPreScriptChange={setPreRequestScript}
+            beforeResponseScript={beforeResponseScript}
+            onBeforeResponseScriptChange={setBeforeResponseScript}
             postScript={postResponseScript}
             onPostScriptChange={setPostResponseScript}
+            priorities={scriptPriorities}
+            onPriorityChange={(phase, value) =>
+              setScriptPriorities((prev) => {
+                const next = { ...prev };
+                if (value === 0) delete next[phase];
+                else next[phase] = value;
+                return next;
+              })
+            }
+            chains={scriptChains}
             tests={hookTests}
             logs={hookLogs}
           />

@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import type {
+  Collection,
+  CollectionFolder,
   HttpAuth,
   SavedResponse,
   WorkflowAssertionOperator,
@@ -45,12 +47,14 @@ import { VariableInput } from '../common/VariableInput';
 import { JavaScriptEditor } from '../common/JavaScriptEditor';
 import { JsonEditor } from '../common/JsonEditor';
 import { ResponsePathCombobox } from './ResponsePathCombobox';
+import { SCRIPT_SUB_TABS, getScriptSnippets } from '../request/ScriptEditorPane';
+import { ScriptDictionaryButton } from '../request/ScriptDictionary';
+import { ScriptChainList } from '../common/ScriptChainList';
+import { SCRIPT_PHASE_LABELS, effectiveWorkflowScriptSubTab, inheritedScriptListState, scriptPhaseFromSubTab, workflowNodeScriptSubTabs } from '../../utils/scriptChain';
 import {
-  GRPC_POST_SNIPPETS,
-  GRPC_PRE_SNIPPETS,
-  HTTP_POST_SNIPPETS,
-  HTTP_PRE_SNIPPETS,
-} from '../request/ScriptEditorPane';
+  resolveWorkflowNodeScriptChain,
+  toggleDisabledInheritedScript,
+} from '../../utils/workflowRequestBuilders';
 import {
   createWorkflowId,
   formatEndpointSummaryTarget,
@@ -82,6 +86,7 @@ import {
   rememberInspectorTab,
   resolveRequestedInspectorTab,
   saveInspectorTabMemory,
+  type InspectorScriptSubTab,
   type InspectorTabMemory,
 } from '../../utils/workflowInspectorMemory';
 
@@ -235,7 +240,7 @@ const WorkflowInspectorPanelBody: React.FC<
 }) => {
   const [tab, setTab] = useState<WorkflowInspectorTab>('config');
   const [inputSubTab, setInputSubTab] = useState<InspectorInputSubTab>('body');
-  const [scriptSubTab, setScriptSubTab] = useState<'pre' | 'post'>('pre');
+  const [rawScriptSubTab, setScriptSubTab] = useState<InspectorScriptSubTab>('pre');
 
   // Last opened tab / sub-tab per (workflow, node), persisted to localStorage.
   const tabMemoryRef = useRef<InspectorTabMemory | null>(null);
@@ -260,7 +265,7 @@ const WorkflowInspectorPanelBody: React.FC<
     setInputSubTab(next);
     rememberTab({ tab: 'inputs', inputSubTab: next });
   };
-  const selectScriptSubTab = (next: 'pre' | 'post') => {
+  const selectScriptSubTab = (next: InspectorScriptSubTab) => {
     setScriptSubTab(next);
     rememberTab({ tab: 'scripts', scriptSubTab: next });
   };
@@ -369,6 +374,22 @@ const WorkflowInspectorPanelBody: React.FC<
     },
     enabled: Boolean(sampleEndpointId) && tab === 'assert',
     staleTime: 30_000,
+  });
+
+  // Collection + folders of the bound endpoint, for the inherited global-script list (Scripts tab).
+  // Same query keys as the request editors, so the cache is shared.
+  const scriptsCollectionId =
+    workspaceEndpoints.find((ep) => ep.id === selectedNode?.data?.endpoint_id)?.collection_id || '';
+  const scriptsTabOpen = tab === 'scripts' && Boolean(scriptsCollectionId);
+  const { data: scriptsCollection, isPending: scriptsCollectionPending, isError: scriptsCollectionError } = useQuery<Collection>({
+    queryKey: ['collection', scriptsCollectionId],
+    queryFn: () => apiRequest<Collection>(`/collections/${scriptsCollectionId}`),
+    enabled: scriptsTabOpen,
+  });
+  const { data: scriptsFolders = [], isPending: scriptsFoldersPending, isError: scriptsFoldersError } = useQuery<CollectionFolder[]>({
+    queryKey: ['folders', scriptsCollectionId],
+    queryFn: () => apiRequest<CollectionFolder[]>(`/collections/${scriptsCollectionId}/folders`),
+    enabled: scriptsTabOpen,
   });
 
   const sampleResponse = useMemo(() => {
@@ -902,7 +923,10 @@ const WorkflowInspectorPanelBody: React.FC<
       boundEndpoint?.config?.post_request_script ||
       ''
   );
+  const inheritedBeforeResponseScript = String(boundEndpoint?.config?.before_response_script || '');
   const preScriptMode: WorkflowScriptOverrideMode = data.pre_script_mode || 'inherit';
+  const beforeResponseScriptMode: WorkflowScriptOverrideMode =
+    data.before_response_script_mode || 'inherit';
   const postScriptMode: WorkflowScriptOverrideMode = data.post_script_mode || 'inherit';
   const tabCounts = getInspectorTabCounts(node.type, data);
   const varsAssertCounts = countVarsAndAsserts(node.type, data);
@@ -2173,66 +2197,92 @@ const WorkflowInspectorPanelBody: React.FC<
         )}
 
         {/* === PRE / POST SCRIPT OVERRIDES TAB === */}
-        {tab === 'scripts' && hasScriptsTab && (
+        {tab === 'scripts' && hasScriptsTab && (() => {
+          // gRPC stream nodes run the Pre Request chain only; a remembered other tab shows Pre.
+          const scriptSubTab = effectiveWorkflowScriptSubTab(node.type, rawScriptSubTab);
+          const nodeScriptSubTabs = workflowNodeScriptSubTabs(node.type);
+          return (
           <div className="space-y-3">
             {/* Pre / Post Sub-Tab Switcher */}
             <div className="flex items-center gap-1 border-b border-zinc-800/80 pb-2">
-              <button
-                type="button"
-                onClick={() => selectScriptSubTab('pre')}
-                className={`px-2.5 py-1 rounded-[4px] text-[11px] font-medium flex items-center gap-1.5 transition-colors ${
-                  scriptSubTab === 'pre'
-                    ? 'bg-zinc-800 text-zinc-100'
-                    : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-900'
-                }`}
-              >
-                <span>Pre-request</span>
-                {preScriptMode !== 'inherit' && (
-                  <span className="w-1.5 h-1.5 rounded-full bg-primary" />
-                )}
-              </button>
-              <button
-                type="button"
-                onClick={() => selectScriptSubTab('post')}
-                className={`px-2.5 py-1 rounded-[4px] text-[11px] font-medium flex items-center gap-1.5 transition-colors ${
-                  scriptSubTab === 'post'
-                    ? 'bg-zinc-800 text-zinc-100'
-                    : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-900'
-                }`}
-              >
-                <span>Post-response</span>
-                {postScriptMode !== 'inherit' && (
-                  <span className="w-1.5 h-1.5 rounded-full bg-primary" />
-                )}
-              </button>
+              {SCRIPT_SUB_TABS.filter((sub) => nodeScriptSubTabs.includes(sub.id)).map((sub) => {
+                const subMode =
+                  sub.id === 'pre'
+                    ? preScriptMode
+                    : sub.id === 'before-response'
+                    ? beforeResponseScriptMode
+                    : postScriptMode;
+                return (
+                  <button
+                    key={sub.id}
+                    type="button"
+                    onClick={() => selectScriptSubTab(sub.id)}
+                    className={`px-2.5 py-1 rounded-[4px] text-[11px] font-medium flex items-center gap-1.5 transition-colors ${
+                      scriptSubTab === sub.id
+                        ? 'bg-zinc-800 text-zinc-100'
+                        : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-900'
+                    }`}
+                  >
+                    <span>{sub.label}</span>
+                    {subMode !== 'inherit' && <span className="w-1.5 h-1.5 rounded-full bg-primary" />}
+                  </button>
+                );
+              })}
+              <ScriptDictionaryButton
+                protocol={node.type === 'http_request' ? 'http' : 'grpc'}
+                className="ml-auto"
+              />
             </div>
 
             {(() => {
               const isPre = scriptSubTab === 'pre';
-              const mode = isPre ? preScriptMode : postScriptMode;
-              const inherited = isPre ? inheritedPreScript : inheritedPostScript;
-              const value = isPre ? data.override_pre_script || '' : data.override_post_script || '';
-              const snippets =
-                node.type === 'http_request'
-                  ? isPre
-                    ? HTTP_PRE_SNIPPETS
-                    : HTTP_POST_SNIPPETS
-                  : isPre
-                  ? GRPC_PRE_SNIPPETS
-                  : GRPC_POST_SNIPPETS;
+              const isBeforeResponse = scriptSubTab === 'before-response';
+              const mode = isPre ? preScriptMode : isBeforeResponse ? beforeResponseScriptMode : postScriptMode;
+              const inherited = isPre
+                ? inheritedPreScript
+                : isBeforeResponse
+                ? inheritedBeforeResponseScript
+                : inheritedPostScript;
+              const value = isPre
+                ? data.override_pre_script || ''
+                : isBeforeResponse
+                ? data.override_before_response_script || ''
+                : data.override_post_script || '';
+              const phaseLabel =
+                SCRIPT_SUB_TABS.find((t) => t.id === scriptSubTab)?.label ?? 'Pre-request';
+              const snippets = getScriptSnippets(node.type === 'http_request' ? 'http' : 'grpc', scriptSubTab);
+              const modeKey = isPre
+                ? 'pre_script_mode'
+                : isBeforeResponse
+                ? 'before_response_script_mode'
+                : 'post_script_mode';
+              const valueKey = isPre
+                ? 'override_pre_script'
+                : isBeforeResponse
+                ? 'override_before_response_script'
+                : 'override_post_script';
 
               const setMode = (nextMode: WorkflowScriptOverrideMode) => {
-                onUpdateNodeData(
-                  node.id,
-                  isPre ? { pre_script_mode: nextMode } : { post_script_mode: nextMode }
-                );
+                onUpdateNodeData(node.id, { [modeKey]: nextMode } as Partial<WorkflowNodeData>);
               };
               const setVal = (nextVal: string) => {
-                onUpdateNodeData(
-                  node.id,
-                  isPre ? { override_pre_script: nextVal } : { override_post_script: nextVal }
-                );
+                onUpdateNodeData(node.id, { [valueKey]: nextVal } as Partial<WorkflowNodeData>);
               };
+              // Global-script chain for this phase, unchecked entries included (shown struck through)
+              const chainPhase = scriptPhaseFromSubTab(scriptSubTab);
+              const nodeChain = resolveWorkflowNodeScriptChain(
+                node,
+                boundEndpoint
+                  ? { endpoint: boundEndpoint, collection: scriptsCollection, folders: scriptsFolders }
+                  : null,
+                chainPhase,
+                { includeDisabled: true }
+              );
+              const disabledInherited = data.disabled_inherited_scripts || [];
+              const inheritedScriptsState = inheritedScriptListState(Boolean(boundEndpoint?.collection_id), {
+                pending: scriptsCollectionPending || scriptsFoldersPending,
+                error: scriptsCollectionError || scriptsFoldersError,
+              });
 
               return (
                 <div className="space-y-3">
@@ -2259,6 +2309,48 @@ const WorkflowInspectorPanelBody: React.FC<
                     </div>
                   </div>
 
+                  {/* Global-script chain: one checkbox per script, all checked by default */}
+                  <div className="space-y-1">
+                    <span className="text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+                      Execution Order
+                    </span>
+                    {inheritedScriptsState === 'error' && (
+                      <p className="text-[11px] text-rose-400" role="alert">
+                        Could not load the collection and folder scripts; this list may be incomplete.
+                      </p>
+                    )}
+                    {inheritedScriptsState === 'loading' ? (
+                      <p className="text-[11px] text-zinc-500">Loading collection and folder scripts…</p>
+                    ) : nodeChain.length === 0 ? (
+                      inheritedScriptsState === 'ready' && (
+                        <p className="text-[11px] text-zinc-500">
+                          No {SCRIPT_PHASE_LABELS[chainPhase]} scripts for this step.
+                        </p>
+                      )
+                    ) : (
+                      <ScriptChainList
+                        chain={nodeChain}
+                        isHighlighted={(entry) => entry.sourceType === 'request'}
+                        highlightLabel={mode === 'inherit' ? 'endpoint' : mode === 'disable' ? undefined : mode}
+                        checkable={{
+                          disabledIds: disabledInherited,
+                          onToggle: (entryId, enabled) =>
+                            onUpdateNodeData(node.id, {
+                              disabled_inherited_scripts: toggleDisabledInheritedScript(
+                                disabledInherited,
+                                entryId,
+                                enabled
+                              ),
+                            }),
+                        }}
+                      />
+                    )}
+                    <p className="text-[10px] text-zinc-500 leading-snug">
+                      Unchecked scripts are skipped on this step only. The mode above only decides what runs in
+                      the Request slot; collection and folder scripts keep running unless unchecked.
+                    </p>
+                  </div>
+
                   {/* Inherited Script Preview */}
                   {(mode === 'inherit' || mode === 'append') && (
                     <div className="space-y-1">
@@ -2270,12 +2362,7 @@ const WorkflowInspectorPanelBody: React.FC<
                           <button
                             type="button"
                             onClick={() =>
-                              onUpdateNodeData(
-                                node.id,
-                                isPre
-                                  ? { pre_script_mode: 'override', override_pre_script: inherited }
-                                  : { post_script_mode: 'override', override_post_script: inherited }
-                              )
+                              onUpdateNodeData(node.id, { [modeKey]: 'override', [valueKey]: inherited } as Partial<WorkflowNodeData>)
                             }
                             className="text-[10px] text-primary hover:underline"
                           >
@@ -2291,8 +2378,8 @@ const WorkflowInspectorPanelBody: React.FC<
 
                   {mode === 'disable' && (
                     <p className="text-[11px] text-zinc-400 bg-zinc-900/60 border border-zinc-800 rounded-[4px] px-2.5 py-2">
-                      Endpoint {isPre ? 'Pre-request' : 'Post-response'} script is disabled for this
-                      workflow step.
+                      Endpoint {phaseLabel} script is disabled for this
+                      workflow step. Collection and folder scripts still run unless unchecked above.
                     </p>
                   )}
 
@@ -2319,7 +2406,9 @@ const WorkflowInspectorPanelBody: React.FC<
                           onChange={setVal}
                           placeholder={
                             isPre
-                              ? '// Mutate pm.request.headers or pm.variables.set(...)'
+                              ? '// Override pm.request (method, url, body, headers) or pm.variables.set(...)'
+                              : isBeforeResponse
+                              ? '// Rewrite pm.response.body / headers before assertions and extraction'
                               : '// Run pm.test(...) or extract variables from pm.response.json()'
                           }
                         />
@@ -2352,7 +2441,8 @@ const WorkflowInspectorPanelBody: React.FC<
               );
             })()}
           </div>
-        )}
+          );
+        })()}
 
         {/* === VARS & ASSERT TAB === */}
         {tab === 'assert' && (

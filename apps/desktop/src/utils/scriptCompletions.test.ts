@@ -16,7 +16,7 @@ import {
   type ScriptContext,
 } from './scriptCompletions.ts';
 
-const ALL_CONTEXTS: ScriptContext[] = ['http-pre', 'http-post', 'grpc-pre', 'grpc-post', 'workflow-script', 'workflow-evaluate', 'workflow-display'];
+const ALL_CONTEXTS: ScriptContext[] = ['http-pre', 'http-before-response', 'http-post', 'grpc-pre', 'grpc-before-response', 'grpc-post', 'workflow-script', 'workflow-evaluate', 'workflow-display'];
 
 /** Completes `src` where `|` marks the caret. */
 function complete(src: string, context: ScriptCompletionContext = 'any', variableNames?: string[]) {
@@ -70,6 +70,56 @@ test('getScriptMembers: http vs grpc request members', () => {
   assert.ok(grpc.includes('pm.request.metadata'));
   assert.ok(grpc.includes('pm.request.payload'));
   assert.ok(!grpc.includes('pm.request.headers'));
+});
+
+test('getScriptMembers: Pre Request override members', () => {
+  const req = getScriptMembers('pm.request', 'http-pre').map((e) => e.path);
+  for (const p of ['pm.request.method', 'pm.request.url', 'pm.request.bodyType', 'pm.request.body']) assert.ok(req.includes(p), p);
+  const body = getScriptMembers('pm.request.body', 'http-pre').map((e) => e.path);
+  assert.deepEqual(
+    ['pm.request.body.raw', 'pm.request.body.mode', 'pm.request.body.update'].filter((p) => !body.includes(p)),
+    []
+  );
+  const headers = getScriptMembers('pm.request.headers', 'http-pre').map((e) => e.path);
+  for (const p of ['upsert', 'add', 'remove', 'get', 'set']) assert.ok(headers.includes(`pm.request.headers.${p}`), p);
+  const meta = getScriptMembers('pm.request.metadata', 'grpc-pre').map((e) => e.path);
+  for (const p of ['upsert', 'add', 'remove']) assert.ok(meta.includes(`pm.request.metadata.${p}`), p);
+  assert.ok(getScriptMembers('pm.request', 'grpc-pre').some((e) => e.path === 'pm.request.body'));
+});
+
+test('getScriptMembers: pm.request.url query API', () => {
+  const url = getScriptMembers('pm.request.url', 'http-pre').map((e) => e.path);
+  for (const p of ['query', 'getQueryString', 'getPath']) assert.ok(url.includes(`pm.request.url.${p}`), p);
+  const q = getScriptMembers('pm.request.url.query', 'http-pre').map((e) => e.path.split('.').pop());
+  assert.deepEqual(
+    ['all', 'get', 'toObject', 'add', 'upsert', 'remove', 'clear', 'count'].filter((m) => !q.includes(m)),
+    []
+  );
+});
+
+test('getScriptMembers: pm.context and replaceIn exist in request script phases', () => {
+  for (const ctx of ['http-pre', 'http-before-response', 'http-post', 'grpc-pre'] as const) {
+    assert.ok(getScriptMembers('pm', ctx).some((e) => e.path === 'pm.context'), ctx);
+    assert.ok(getScriptMembers('pm.variables', ctx).some((e) => e.path === 'pm.variables.replaceIn'), ctx);
+  }
+  assert.ok(!getScriptMembers('pm', 'workflow-evaluate').some((e) => e.path === 'pm.context'));
+});
+
+test('getScriptMembers: Before Response contexts expose a writable pm.response', () => {
+  const pmHttp = getScriptMembers('pm', 'http-before-response').map((e) => e.path);
+  assert.ok(pmHttp.includes('pm.response'));
+  assert.ok(pmHttp.includes('pm.request'));
+  assert.ok(pmHttp.includes('pm.test'));
+  const resp = getScriptMembers('pm.response', 'http-before-response').map((e) => e.path);
+  assert.ok(resp.includes('pm.response.setBody'));
+  assert.ok(resp.includes('pm.response.body'));
+  const headers = getScriptMembers('pm.response.headers', 'http-before-response').map((e) => e.path);
+  for (const p of ['upsert', 'set', 'remove', 'get']) assert.ok(headers.includes(`pm.response.headers.${p}`), p);
+  assert.ok(getScriptMembers('pm.response', 'grpc-before-response').some((e) => e.path === 'pm.response.metadata'));
+  // After Response keeps pm.response read-only
+  assert.ok(!getScriptMembers('pm.response', 'http-post').some((e) => e.path === 'pm.response.setBody'));
+  assert.ok(!getScriptMembers('pm.response.headers', 'http-post').some((e) => e.path === 'pm.response.headers.upsert'));
+  assert.ok(getScriptMembers('pm.response.headers', 'http-post').some((e) => e.path === 'pm.response.headers.get'));
 });
 
 test('getScriptMembers: "any" dedupes labels that exist in several contexts', () => {

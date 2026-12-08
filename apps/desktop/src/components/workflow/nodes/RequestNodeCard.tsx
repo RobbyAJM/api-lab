@@ -107,6 +107,7 @@ export const RequestNodeCard: React.FC<RequestNodeCardProps> = ({
   const extractorCount = (data.extractors || []).filter((e) => e.enabled !== false).length;
   const hasScriptOverride =
     (data.pre_script_mode && data.pre_script_mode !== 'inherit') ||
+    (data.before_response_script_mode && data.before_response_script_mode !== 'inherit') ||
     (data.post_script_mode && data.post_script_mode !== 'inherit');
 
   const headerIcon =

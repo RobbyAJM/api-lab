@@ -22,6 +22,7 @@ import {
   getFolderPath,
   isCollectionHighlighted,
   cascadeUpdateFolderGrpcAddress,
+  grpcAddressCascadeTargets,
 } from './folderTree.ts';
 import type { CollectionFolder, Endpoint } from '@api-lab/api-types';
 
@@ -917,9 +918,29 @@ test('cascadeUpdateFolderSwaggerBaseUrl: cascades variable baseUrl template to d
 
   assert.equal(res.updatedCount, 1);
   assert.equal(res.updatedEndpoints.length, 1);
+  assert.deepEqual(res.updatedIds, ['ep-1']);
   assert.equal(patches.length, 1);
   assert.equal(patches[0].path, '/endpoints/ep-1');
   assert.equal(patches[0].body.config.url, '{{BASE_URL}}/client/api/v1/login?v=1');
 });
 
 
+
+test('grpcAddressCascadeTargets: only descendant gRPC endpoints whose address changes (script-only saves change none)', () => {
+  const folders = [
+    { id: 'root', collection_id: 'c', parent_folder_id: null, name: 'Root', sort_order: 0, created_at: '', updated_at: '' },
+    { id: 'child', collection_id: 'c', parent_folder_id: 'root', name: 'Child', sort_order: 0, created_at: '', updated_at: '' },
+  ] as unknown as CollectionFolder[];
+  const ep = (id: string, folder_id: string, protocol: string, server_address?: string) =>
+    ({ id, collection_id: 'c', folder_id, name: id, protocol, config: { server_address }, sort_order: 0, version: 1, created_at: '', updated_at: '' }) as unknown as Endpoint;
+  const endpoints = [
+    ep('same', 'child', 'grpc', 'host:1'),
+    ep('stale', 'child', 'grpc', 'old:1'),
+    ep('http', 'child', 'http'),
+    ep('outside', 'elsewhere', 'grpc', 'old:1'),
+  ];
+  assert.deepEqual(grpcAddressCascadeTargets('root', ' host:1 ', folders, endpoints).map((e) => e.id), ['stale']);
+  // Unchanged address (e.g. a script-only save once all endpoints match): nothing to patch or clear.
+  assert.deepEqual(grpcAddressCascadeTargets('root', 'host:1', folders, [endpoints[0]]), []);
+  assert.deepEqual(grpcAddressCascadeTargets('root', '  ', folders, endpoints), []);
+});

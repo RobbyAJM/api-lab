@@ -43,6 +43,7 @@ export function buildEmptyHttpConfig(): Record<string, any> {
     body: '',
     auth: { auth_type: 'none' },
     pre_request_script: '',
+    before_response_script: '',
     post_request_script: '',
     post_response_script: '',
   };

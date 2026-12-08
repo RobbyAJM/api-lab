@@ -12,7 +12,7 @@ API Lab is a desktop gRPC client (a GUI alternative to `grpcurl`, grpcui, BloomR
 - **Metadata, auth and deadlines.** Send custom metadata, use Bearer or custom-header auth (or inherit it from the folder), and set a deadline after which the call is cancelled.
 - **TLS.** TLS is chosen from the address (`https://`, `grpcs://` or port 443), or you can set it explicitly.
 - **Variables.** Server addresses and payloads accept `{{VARIABLES}}` from the active environment, highlighted and resolved inline.
-- **Scripts.** Pre-request and post-response scripts can read and change `pm.request.metadata` and `pm.request.payload`, and test `pm.response`. See [migrating from Postman](migrating-from-postman.md).
+- **Scripts.** Pre-request scripts can change `pm.request.payload` (alias `pm.request.body`) and `pm.request.metadata` (`upsert`/`add`/`remove`) for the current call. Before Response scripts (unary calls) can rewrite the response body and metadata before it is shown; post-response scripts test `pm.response`. See [migrating from Postman](migrating-from-postman.md).
 
 ## Reflection folders that stay in sync
 
