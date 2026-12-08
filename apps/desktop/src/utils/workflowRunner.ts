@@ -32,7 +32,12 @@ import {
   type EndpointResolutionContext,
   type ResolvedWorkflowFilePayload,
 } from './workflowRequestBuilders.ts';
-import { runBeforeResponseChain, runPostResponseChain, runPreRequestChain } from './scriptChainRunner.ts';
+import {
+  effectiveLocalOverrides,
+  runBeforeResponseChain,
+  runPostResponseChain,
+  runPreRequestChain,
+} from './scriptChainRunner.ts';
 import type { ScriptChainEntry } from './scriptChain.ts';
 import {
   createScriptSendContext,
@@ -543,11 +548,13 @@ export async function executeWorkflow(
     envUpdates?: Record<string, string>;
     localUpdates?: Record<string, string>;
     workflowUpdates?: Record<string, string>;
+    /** A script chain's final variable map: a later direct write beats an earlier env write. */
+    finalVariables?: Record<string, string>;
     source: string;
     nodeId?: string;
     ctx?: WorkflowLocalContext;
   }) => {
-    const { targetLocalVars, envUpdates, localUpdates, workflowUpdates, source, nodeId, ctx } = params;
+    const { targetLocalVars, envUpdates, localUpdates, workflowUpdates, finalVariables, source, nodeId, ctx } = params;
     const scope = ctx?.scope ?? GLOBAL_VARIABLE_SCOPE;
     if (workflowUpdates) {
       for (const [k, v] of Object.entries(workflowUpdates)) {
@@ -598,6 +605,17 @@ export async function executeWorkflow(
       }
     }
 
+    // Env write followed by a later direct write in the same chain: the env keeps its value
+    // for persistence, the run sees the later value.
+    if (finalVariables) {
+      for (const [k, val] of Object.entries(effectiveLocalOverrides(envUpdates, localUpdates, finalVariables))) {
+        targetLocalVars[k] = val;
+        if (scopeVars && scopeVars !== targetLocalVars) scopeVars[k] = val;
+        sharedVariables[k] = val;
+        changed = true;
+      }
+    }
+
     if (changed) {
       emit({
         type: 'variables_updated',
@@ -628,11 +646,13 @@ export async function executeWorkflow(
     label: string;
     /** This node execution's pm.context. */
     context: ScriptSendContext;
-  }): Promise<{ response: TRes; assertions: WorkflowAssertionResult[]; failed: boolean }> => {
+  }): Promise<{ response: TRes; assertions: WorkflowAssertionResult[]; failed: boolean; aborted?: boolean }> => {
     const { chain, request, response, exprCtx: ctx, localCtx: lctx, stepLogs, nodeId, label, context } = params;
     if (chain.length === 0) return { response, assertions: [], failed: false };
     const vars = buildMergedVariableMap({ ...ctx, variables: lctx.variables });
     const res = await runBeforeResponseChain(chain, request, response, vars, { workflow: true, context });
+    // Stopped while the scripts ran: publish nothing (no variables, logs or results).
+    if (options.signal.aborted) return { response, assertions: [], failed: false, aborted: true };
     stepLogs.push(...res.logs);
     for (const line of res.logs) emitLog('info', `[BeforeRes] ${line}`, nodeId);
     if (res.responseModified) emitLog('info', `[BeforeRes] ${label}: response modified by script`, nodeId);
@@ -642,6 +662,7 @@ export async function executeWorkflow(
       envUpdates: res.environmentUpdates,
       workflowUpdates: res.workflowUpdates,
       localUpdates: res.localUpdates,
+      finalVariables: res.variables,
       source: `Before-response script · ${label}`,
       nodeId,
     });
@@ -837,6 +858,7 @@ export async function executeWorkflow(
             envUpdates: preRes.environmentUpdates,
             workflowUpdates: preRes.workflowUpdates,
             localUpdates: preRes.localUpdates,
+            finalVariables: preRes.variables,
             source: `Pre-script · ${node.data.label}`,
             nodeId: node.id,
           });
@@ -867,6 +889,7 @@ export async function executeWorkflow(
           label: node.data.label,
           context: scriptContext,
         });
+        if (beforeResPhase.aborted) return;
         const resp = beforeResPhase.response;
 
         let parsedBody: any = resp.body;
@@ -913,6 +936,7 @@ export async function executeWorkflow(
             envUpdates: postRes.environmentUpdates,
             workflowUpdates: postRes.workflowUpdates,
             localUpdates: postRes.localUpdates,
+            finalVariables: postRes.variables,
             source: `Post-script · ${node.data.label}`,
             nodeId: node.id,
           });
@@ -1117,6 +1141,7 @@ export async function executeWorkflow(
             envUpdates: preRes.environmentUpdates,
             workflowUpdates: preRes.workflowUpdates,
             localUpdates: preRes.localUpdates,
+            finalVariables: preRes.variables,
             source: `Pre-script · ${node.data.label}`,
             nodeId: node.id,
           });
@@ -1149,6 +1174,7 @@ export async function executeWorkflow(
           label: node.data.label,
           context: scriptContext,
         });
+        if (beforeResPhase.aborted) return;
         const resp = beforeResPhase.response;
 
         const output: WorkflowNodeOutput = {
@@ -1187,6 +1213,7 @@ export async function executeWorkflow(
             envUpdates: postRes.environmentUpdates,
             workflowUpdates: postRes.workflowUpdates,
             localUpdates: postRes.localUpdates,
+            finalVariables: postRes.variables,
             source: `Post-script · ${node.data.label}`,
             nodeId: node.id,
           });
@@ -2067,6 +2094,7 @@ export async function executeWorkflow(
         envUpdates: preRes.environmentUpdates,
         workflowUpdates: preRes.workflowUpdates,
         localUpdates: preRes.localUpdates,
+        finalVariables: preRes.variables,
         source: `Pre-script · ${node.data.label}`,
         nodeId: node.id,
       });
@@ -2085,6 +2113,8 @@ export async function executeWorkflow(
     };
     grpcReq = finalizeWorkflowGrpcRequest(grpcReq, postPreExprCtx);
     requestSnapshot = buildGrpcRequestSnapshot(grpcReq);
+    // Stop pressed while the Pre Request scripts ran: never open the stream.
+    if (options.signal.aborted) return;
     activeGrpcStreamIds.add(streamId);
     emit({ type: 'node_status', nodeId: node.id, status: 'listening', detail: 'Connecting stream...', messageCount: 0 });
 

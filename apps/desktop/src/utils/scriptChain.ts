@@ -339,6 +339,36 @@ export function scriptPhaseFromSubTab(tab: 'pre' | 'before-response' | 'post'): 
 }
 
 /**
+ * Script sub-tabs a workflow node supports. gRPC stream nodes run only the Pre Request chain
+ * (a stream has no single response to rewrite or test), so they show only that tab.
+ */
+export function workflowNodeScriptSubTabs(nodeType: string): ('pre' | 'before-response' | 'post')[] {
+  return nodeType === 'grpc_stream' ? ['pre'] : ['pre', 'before-response', 'post'];
+}
+
+/** The sub-tab to show: a remembered tab the node does not support falls back to Pre Request. */
+export function effectiveWorkflowScriptSubTab(
+  nodeType: string,
+  tab: 'pre' | 'before-response' | 'post'
+): 'pre' | 'before-response' | 'post' {
+  return workflowNodeScriptSubTabs(nodeType).includes(tab) ? tab : 'pre';
+}
+
+/**
+ * State of an inherited-script list (collection + folders). With no bound collection there is
+ * nothing to load; otherwise "No scripts" may only be shown once both queries succeeded.
+ */
+export function inheritedScriptListState(
+  hasCollection: boolean,
+  queries: { pending: boolean; error: boolean }
+): 'ready' | 'loading' | 'error' {
+  if (!hasCollection) return 'ready';
+  if (queries.error) return 'error';
+  if (queries.pending) return 'loading';
+  return 'ready';
+}
+
+/**
  * Text shown in a priority input: the in-progress draft while it still means the stored
  * value (so "-" or "-1" mid-typing survive), otherwise the stored value.
  */

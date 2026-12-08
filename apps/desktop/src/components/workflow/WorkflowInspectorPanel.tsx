@@ -50,7 +50,7 @@ import { ResponsePathCombobox } from './ResponsePathCombobox';
 import { SCRIPT_SUB_TABS, getScriptSnippets } from '../request/ScriptEditorPane';
 import { ScriptDictionaryButton } from '../request/ScriptDictionary';
 import { ScriptChainList } from '../common/ScriptChainList';
-import { SCRIPT_PHASE_LABELS, scriptPhaseFromSubTab } from '../../utils/scriptChain';
+import { SCRIPT_PHASE_LABELS, effectiveWorkflowScriptSubTab, inheritedScriptListState, scriptPhaseFromSubTab, workflowNodeScriptSubTabs } from '../../utils/scriptChain';
 import {
   resolveWorkflowNodeScriptChain,
   toggleDisabledInheritedScript,
@@ -240,7 +240,7 @@ const WorkflowInspectorPanelBody: React.FC<
 }) => {
   const [tab, setTab] = useState<WorkflowInspectorTab>('config');
   const [inputSubTab, setInputSubTab] = useState<InspectorInputSubTab>('body');
-  const [scriptSubTab, setScriptSubTab] = useState<InspectorScriptSubTab>('pre');
+  const [rawScriptSubTab, setScriptSubTab] = useState<InspectorScriptSubTab>('pre');
 
   // Last opened tab / sub-tab per (workflow, node), persisted to localStorage.
   const tabMemoryRef = useRef<InspectorTabMemory | null>(null);
@@ -381,12 +381,12 @@ const WorkflowInspectorPanelBody: React.FC<
   const scriptsCollectionId =
     workspaceEndpoints.find((ep) => ep.id === selectedNode?.data?.endpoint_id)?.collection_id || '';
   const scriptsTabOpen = tab === 'scripts' && Boolean(scriptsCollectionId);
-  const { data: scriptsCollection } = useQuery<Collection>({
+  const { data: scriptsCollection, isPending: scriptsCollectionPending, isError: scriptsCollectionError } = useQuery<Collection>({
     queryKey: ['collection', scriptsCollectionId],
     queryFn: () => apiRequest<Collection>(`/collections/${scriptsCollectionId}`),
     enabled: scriptsTabOpen,
   });
-  const { data: scriptsFolders = [] } = useQuery<CollectionFolder[]>({
+  const { data: scriptsFolders = [], isPending: scriptsFoldersPending, isError: scriptsFoldersError } = useQuery<CollectionFolder[]>({
     queryKey: ['folders', scriptsCollectionId],
     queryFn: () => apiRequest<CollectionFolder[]>(`/collections/${scriptsCollectionId}/folders`),
     enabled: scriptsTabOpen,
@@ -2197,11 +2197,15 @@ const WorkflowInspectorPanelBody: React.FC<
         )}
 
         {/* === PRE / POST SCRIPT OVERRIDES TAB === */}
-        {tab === 'scripts' && hasScriptsTab && (
+        {tab === 'scripts' && hasScriptsTab && (() => {
+          // gRPC stream nodes run the Pre Request chain only; a remembered other tab shows Pre.
+          const scriptSubTab = effectiveWorkflowScriptSubTab(node.type, rawScriptSubTab);
+          const nodeScriptSubTabs = workflowNodeScriptSubTabs(node.type);
+          return (
           <div className="space-y-3">
             {/* Pre / Post Sub-Tab Switcher */}
             <div className="flex items-center gap-1 border-b border-zinc-800/80 pb-2">
-              {SCRIPT_SUB_TABS.map((sub) => {
+              {SCRIPT_SUB_TABS.filter((sub) => nodeScriptSubTabs.includes(sub.id)).map((sub) => {
                 const subMode =
                   sub.id === 'pre'
                     ? preScriptMode
@@ -2275,6 +2279,10 @@ const WorkflowInspectorPanelBody: React.FC<
                 { includeDisabled: true }
               );
               const disabledInherited = data.disabled_inherited_scripts || [];
+              const inheritedScriptsState = inheritedScriptListState(Boolean(boundEndpoint?.collection_id), {
+                pending: scriptsCollectionPending || scriptsFoldersPending,
+                error: scriptsCollectionError || scriptsFoldersError,
+              });
 
               return (
                 <div className="space-y-3">
@@ -2306,10 +2314,19 @@ const WorkflowInspectorPanelBody: React.FC<
                     <span className="text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
                       Execution Order
                     </span>
-                    {nodeChain.length === 0 ? (
-                      <p className="text-[11px] text-zinc-500">
-                        No {SCRIPT_PHASE_LABELS[chainPhase]} scripts for this step.
+                    {inheritedScriptsState === 'error' && (
+                      <p className="text-[11px] text-rose-400" role="alert">
+                        Could not load the collection and folder scripts; this list may be incomplete.
                       </p>
+                    )}
+                    {inheritedScriptsState === 'loading' ? (
+                      <p className="text-[11px] text-zinc-500">Loading collection and folder scripts…</p>
+                    ) : nodeChain.length === 0 ? (
+                      inheritedScriptsState === 'ready' && (
+                        <p className="text-[11px] text-zinc-500">
+                          No {SCRIPT_PHASE_LABELS[chainPhase]} scripts for this step.
+                        </p>
+                      )
                     ) : (
                       <ScriptChainList
                         chain={nodeChain}
@@ -2424,7 +2441,8 @@ const WorkflowInspectorPanelBody: React.FC<
               );
             })()}
           </div>
-        )}
+          );
+        })()}
 
         {/* === VARS & ASSERT TAB === */}
         {tab === 'assert' && (

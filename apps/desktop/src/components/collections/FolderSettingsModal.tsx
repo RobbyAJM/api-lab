@@ -10,8 +10,8 @@ import {
   isSwaggerFolder,
   getFolderSwaggerConfig,
   cascadeUpdateFolderGrpcAddress,
+  grpcAddressCascadeTargets,
   cascadeUpdateFolderSwaggerBaseUrl,
-  getDescendantFolderIds,
 } from '../../utils/folderTree';
 import { resolveInheritedAuth } from '../../utils/folderSettings';
 import { DEFAULT_GRPC_SERVER_ADDRESS } from '../../utils/grpcReflectionGenerator';
@@ -134,10 +134,14 @@ export const FolderSettingsModal: React.FC = () => {
       setPassword(existingAuth?.password || '');
       setHeaderName(existingAuth?.header_name || 'Authorization');
       setHeaderValue(existingAuth?.header_value || '');
-      setScriptForm(scriptFormFromSettings(folder.settings));
       setError(null);
     }
   }, [folder, collection]);
+
+  // Scripts depend only on the folder: a late collection response must not reset script edits.
+  useEffect(() => {
+    if (folder) setScriptForm(scriptFormFromSettings(folder.settings));
+  }, [folder]);
 
   // Compute what parent auth would be if inherit is chosen
   const parentResolvedAuth = React.useMemo(() => {
@@ -244,6 +248,7 @@ export const FolderSettingsModal: React.FC = () => {
       }
 
       let updatedEndpoints: Endpoint[] = [];
+      let changedIds: string[] = [];
 
       // Cascade gRPC address to all child endpoints under this reflection folder
       if (isReflection && folderId) {
@@ -251,6 +256,7 @@ export const FolderSettingsModal: React.FC = () => {
           patch: (path: string, body: any) =>
             apiRequest(path, { method: 'PATCH', body: JSON.stringify(body) }),
         };
+        changedIds = grpcAddressCascadeTargets(folderId, serverAddress.trim(), folders, endpoints).map((ep) => ep.id);
         await cascadeUpdateFolderGrpcAddress(folderId, serverAddress.trim(), folders, endpoints, apiCaller);
       }
 
@@ -268,20 +274,15 @@ export const FolderSettingsModal: React.FC = () => {
           apiCaller
         );
         updatedEndpoints = cascadeRes.updatedEndpoints;
+        changedIds = cascadeRes.updatedIds;
       }
 
-      return { updated, updatedEndpoints };
+      return { updated, updatedEndpoints, changedIds };
     },
     onSuccess: (res) => {
-      // Clear stale drafts for endpoints in reflection/swagger folder hierarchy
-      if ((isReflection || isSwagger) && folderId) {
-        const descendantIds = getDescendantFolderIds(folders, folderId);
-        for (const ep of endpoints) {
-          if (ep.folder_id && descendantIds.has(ep.folder_id)) {
-            clearEndpointDraft(ep.id);
-          }
-        }
-      }
+      // Clear stale drafts only for endpoints whose address the cascade changed; a script-,
+      // auth- or name-only save keeps open request drafts.
+      for (const id of res?.changedIds || []) clearEndpointDraft(id);
       if (res?.updatedEndpoints?.length) {
         syncOpenEndpoints(res.updatedEndpoints);
       }
@@ -316,7 +317,7 @@ export const FolderSettingsModal: React.FC = () => {
       }}
     >
       <div
-        className={`w-full bg-zinc-950 border border-zinc-800 rounded-md shadow-2xl overflow-hidden flex flex-col text-zinc-100 overlay-modal-enter ${activeTab === 'scripts' ? 'max-w-2xl' : 'max-w-md'}`}
+        className={`w-full bg-zinc-950 border border-zinc-800 rounded-md shadow-2xl overflow-hidden flex flex-col max-h-[85vh] text-zinc-100 overlay-modal-enter ${activeTab === 'scripts' ? 'max-w-2xl' : 'max-w-md'}`}
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
@@ -384,7 +385,7 @@ export const FolderSettingsModal: React.FC = () => {
         </div>
 
         {/* Form Body */}
-        <div className="p-4 space-y-3.5 text-xs">
+        <div className="p-4 space-y-3.5 text-xs overflow-y-auto flex-1 min-h-0">
           {error && (
             <div className="p-2.5 rounded bg-rose-950/50 border border-rose-800/60 text-rose-300 text-[11px]">
               {error}

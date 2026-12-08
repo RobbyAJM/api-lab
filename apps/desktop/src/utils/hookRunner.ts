@@ -199,16 +199,18 @@ async function executeHookScript<TReq extends HookRequestContext>(
     const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
     if (res) {
       const runner = new AsyncFunction('pm', 'request', 'response', 'variables', 'console', script);
-      await runner(pm, reqClone, res, varMap, safeConsole);
+      await runner(pm, reqClone, writableResponse ? createWritableResponseAlias(res) : res, varMap, safeConsole);
     } else {
       const runner = new AsyncFunction('pm', 'request', 'variables', 'console', script);
       await runner(pm, reqClone, varMap, safeConsole);
     }
-    if (pendingPromises.length > 0) {
-      await Promise.all(pendingPromises);
-    }
   } catch (err: any) {
-    error = `${PHASE_ERROR_PREFIX[phase]}: ${err?.message ?? String(err)}`;
+    error = `${PHASE_ERROR_PREFIX[phase]}: ${formatScriptError(err)}`;
+  }
+  // Async pm.test callbacks settle before the result is built, also when the script threw,
+  // so none of them can write into a response that was already returned.
+  if (pendingPromises.length > 0) {
+    await Promise.allSettled(pendingPromises);
   }
 
   if (phase === 'pre-request') normalizeRequestAfterScript(reqClone as Record<string, any>);
@@ -225,6 +227,31 @@ async function executeHookScript<TReq extends HookRequestContext>(
     logs,
     ...(error ? { error } : {}),
   };
+}
+
+/** Message of a thrown value; never throws itself (e.g. `throw Object.create(null)`). */
+export function formatScriptError(err: unknown): string {
+  try {
+    const message = (err as any)?.message;
+    if (message !== undefined && message !== null) return String(message);
+    return String(err);
+  } catch {
+    return 'Script threw a value that cannot be converted to text';
+  }
+}
+
+/**
+ * The plain `response` alias in Before Response: a body written through it is normalized
+ * once, at write time, exactly like `pm.response.body = ...` / `setBody(...)`.
+ */
+function createWritableResponseAlias(res: HookResponseContext): HookResponseContext {
+  const grpc = isGrpcResponse(res);
+  return new Proxy(res, {
+    set(target, prop, value) {
+      (target as any)[prop] = prop === 'body' ? normalizeResponseBody(value, grpc) : value;
+      return true;
+    },
+  });
 }
 
 /**
@@ -272,18 +299,22 @@ export async function runBeforeResponseHook<
     true
   );
   const grpc = isGrpcResponse(resClone);
-  // Plain `response.body = {...}` writes skip the pm.response normalization.
-  resClone.body = normalizeResponseBody(resClone.body, grpc) as any;
+  // Every body write was normalized when it happened (pm.response and the plain alias), so an
+  // untouched body (e.g. a gRPC string) stays exactly as received.
   const bodyChanged = !deepEqual(resClone.body, response.body);
-  if (bodyChanged) {
-    resClone.response_size_bytes = measureBodyBytes(resClone.body);
-  }
   const mapKey = grpc ? 'metadata' : 'headers';
   const headersChanged = !deepEqual(
     (resClone as any)[mapKey] || {},
     (response as any)[mapKey] || {}
   );
-  return { ...result, response: resClone, responseModified: bodyChanged || headersChanged };
+  // Only the body and headers / metadata can be rewritten. Status, error and timing stay as
+  // received (a write to them through the plain `response` alias is ignored), so a script
+  // can never turn a failed call into a successful one for the workflow runner.
+  const finalResponse = cloneJson(response);
+  finalResponse.body = resClone.body;
+  (finalResponse as any)[mapKey] = (resClone as any)[mapKey];
+  if (bodyChanged) finalResponse.response_size_bytes = measureBodyBytes(resClone.body);
+  return { ...result, response: finalResponse, responseModified: bodyChanged || headersChanged };
 }
 
 /**
@@ -301,7 +332,9 @@ export async function runAfterHook<
   options?: HookRunOptions
 ): Promise<HookExecutionResult<TReq>> {
   if (!script || !script.trim()) return emptyResult(request, variables, options);
-  return executeHookScript('post-response', script, cloneJson(request), response, variables, options, false);
+  // A copy: nested writes (e.g. `response.body.items.length = 0`) never reach the stored
+  // response or the next script of the chain.
+  return executeHookScript('post-response', script, cloneJson(request), cloneJson(response), variables, options, false);
 }
 
 /**
@@ -609,7 +642,7 @@ function buildPmContext(
     replaceIn: (text: unknown) => replaceVariablesLikeSender(text, varMap),
   };
 
-  const pmRequest = createScriptRequestApi(req as Record<string, any>);
+  const pmRequest = createScriptRequestApi(req as Record<string, any>, { variables: varMap });
 
   let pmResponse: any = undefined;
   if (res) {

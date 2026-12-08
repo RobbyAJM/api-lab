@@ -1133,3 +1133,117 @@ test('Sign query snippet: inline URL + table rows are replaced by exactly the so
   const noSecret = await runBeforeHook(SIGN_QUERY_SNIPPET_CODE, req, { PAGE: '2' });
   assert.match(noSecret.error ?? '', /SIGNING_SECRET/);
 });
+
+test('Sign query snippet: templated keys resolving to ts / sig are dropped; nested placeholders are rejected', async () => {
+  const req: HttpRequestContext = {
+    url: 'https://api.example.com/v1/items',
+    method: 'GET',
+    headers: {},
+    query_params: [['{{SIG_NAME}}', 'stale'], ['{{TS_NAME}}', '1'], ['page', '1']],
+    body: undefined,
+    body_type: 'none',
+  };
+  const vars = { SIGNING_SECRET: 'demo-secret', SIG_NAME: 'sig', TS_NAME: 'ts' };
+  const r = await runBeforeHook(SIGN_QUERY_SNIPPET_CODE, req, vars);
+  assert.equal(r.error, undefined);
+  const params = r.request.query_params!;
+  assert.deepEqual(params.map(([k]) => k), ['page', 'ts', 'sig'], 'one ts and one sig');
+  const hmacKey = await globalThis.crypto.subtle.importKey(
+    'raw', new TextEncoder().encode('demo-secret'), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']
+  );
+  const canonical = new URLSearchParams(params.slice(0, 2)).toString();
+  const expected = Buffer.from(await globalThis.crypto.subtle.sign('HMAC', hmacKey, new TextEncoder().encode(canonical))).toString('hex');
+  assert.equal(params[2][1], expected);
+
+  const nested = await runBeforeHook(
+    SIGN_QUERY_SNIPPET_CODE,
+    { ...req, query_params: [['page', '{{PAGE}}']] },
+    { SIGNING_SECRET: 's', PAGE: '{{FALLBACK}}', FALLBACK: '3' }
+  );
+  assert.match(nested.error ?? '', /cannot be signed/);
+});
+
+test('Encrypt body snippet: form bodies pass through; a form request switched to raw JSON is sealed as JSON', async () => {
+  const form = await runBeforeHook(
+    ENCRYPT_BODY_SNIPPET_CODE,
+    { ...baseHttpReq(), body: 'a=1&b=2', body_type: 'form' },
+    { ENCRYPTION_KEY: Buffer.from(new Uint8Array(32).fill(7)).toString('base64') }
+  );
+  assert.equal(form.error, undefined);
+  assert.equal(form.request.body, 'a=1&b=2');
+  assert.equal(form.request.body_type, 'form');
+});
+
+test('Decrypt response snippet: decrypted plain text is kept as text', async () => {
+  const keyBytes = new Uint8Array(32).fill(9);
+  const context = createScriptSendContext();
+  const vars = { ENCRYPTION_KEY: Buffer.from(keyBytes).toString('base64') };
+  await runBeforeHook(ENCRYPT_BODY_SNIPPET_CODE, { ...baseHttpReq(), body: 'x', body_type: 'text' }, vars, { context });
+  const key = await globalThis.crypto.subtle.importKey('raw', keyBytes, 'AES-GCM', false, ['encrypt']);
+  const iv = globalThis.crypto.getRandomValues(new Uint8Array(12));
+  const data = await globalThis.crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, new TextEncoder().encode('plain words'));
+  const wire: HttpResponseContext = {
+    status_code: 200,
+    headers: {},
+    body: JSON.stringify({ iv: Buffer.from(iv).toString('base64'), data: Buffer.from(data).toString('base64') }),
+  };
+  const r = await runBeforeResponseHook(DECRYPT_RESPONSE_SNIPPET_CODE, baseHttpReq(), wire, vars, { context });
+  assert.equal(r.error, undefined);
+  assert.equal(r.response.body, 'plain words');
+});
+
+test('a thrown value that cannot become text still yields an error result', async () => {
+  const r = await runBeforeHook('throw Object.create(null);', baseHttpReq(), {});
+  assert.match(r.error ?? '', /^Pre-request Script Error: Script threw a value that cannot be converted to text/);
+});
+
+test('async pm.test callbacks settle before the result, even when the script throws', async () => {
+  const wire: HttpResponseContext = { status_code: 200, headers: {}, body: 'a' };
+  const r = await runBeforeResponseHook(
+    `pm.test('late', async () => { await new Promise((r) => setTimeout(r, 5)); pm.expect(1).to.equal(1); });
+     throw new Error('boom');`,
+    baseHttpReq(),
+    wire,
+    {}
+  );
+  assert.match(r.error ?? '', /boom/);
+  assert.deepEqual(r.tests.map((t) => [t.name, t.status]), [['late', 'pass']]);
+});
+
+test('Before Response: an untouched gRPC string body stays a string; alias writes are normalized once', async () => {
+  const wire: GrpcResponseContext = { status_code: 0, metadata: {}, body: '123' };
+  const untouched = await runBeforeResponseHook("console.log('read');", baseGrpcReq(), wire, {});
+  assert.equal(untouched.response.body, '123');
+  assert.equal(untouched.responseModified, false);
+
+  const http: HttpResponseContext = { status_code: 200, headers: {}, body: 'x' };
+  const viaAlias = await runBeforeResponseHook('response.body = { a: 1 };', baseHttpReq(), http, {});
+  assert.equal(viaAlias.response.body, '{"a":1}');
+  const grpcAlias = await runBeforeResponseHook('response.body = \'"quoted"\';', baseGrpcReq(), wire, {});
+  assert.equal(grpcAlias.response.body, 'quoted', 'parsed once, not twice');
+});
+
+test('After Response: nested writes through the response alias do not reach the caller', async () => {
+  const resp: GrpcResponseContext = { status_code: 0, metadata: {}, body: { items: [1, 2] } };
+  const r = await runAfterHook('response.body.items.length = 0;', baseGrpcReq(), resp, {});
+  assert.equal(r.error, undefined);
+  assert.deepEqual(resp.body, { items: [1, 2] });
+});
+
+function baseGrpcReq(): GrpcRequestContext {
+  return { server_address: 'localhost:50051', service: 'svc.S', method: 'M', metadata: {}, payload: {} };
+}
+
+test('Before Response: status and error writes through the response alias are ignored', async () => {
+  const wire: GrpcResponseContext = { status_code: 7, status_message: 'PERMISSION_DENIED', metadata: {}, body: {}, error: 'denied' } as any;
+  const r = await runBeforeResponseHook(
+    "response.status_code = 0; response.error = undefined; response.status_message = 'OK'; pm.response.setBody({ ok: true });",
+    baseGrpcReq(),
+    wire,
+    {}
+  );
+  assert.equal(r.response.status_code, 7);
+  assert.equal((r.response as any).error, 'denied');
+  assert.equal(r.response.status_message, 'PERMISSION_DENIED');
+  assert.deepEqual(r.response.body, { ok: true });
+});

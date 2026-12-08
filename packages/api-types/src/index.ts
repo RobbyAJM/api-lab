@@ -250,7 +250,7 @@ export interface CollectionFolder {
   updated_at: string;
 }
 
-/** Per-phase script execution priority (lower runs first). No UI yet; read by the script pipeline. */
+/** Per-phase script execution priority: a whole number, default 0, higher runs first (ties: collection → folders → request). Set in the request's Scripts tab. */
 export interface EndpointScriptPriorities {
   pre_request?: number;
   before_response?: number;

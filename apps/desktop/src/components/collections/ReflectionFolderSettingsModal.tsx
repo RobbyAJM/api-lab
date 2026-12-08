@@ -3,7 +3,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useAppStore } from '../../store/useAppStore';
 import { apiRequest } from '../../api/client';
 import { VariableInput } from '../common/VariableInput';
-import { getFolderGrpcUrl, cascadeUpdateFolderGrpcAddress, getDescendantFolderIds } from '../../utils/folderTree';
+import { getFolderGrpcUrl, cascadeUpdateFolderGrpcAddress, grpcAddressCascadeTargets } from '../../utils/folderTree';
 import { DEFAULT_GRPC_SERVER_ADDRESS } from '../../utils/grpcReflectionGenerator';
 import type {
   Collection,
@@ -86,11 +86,17 @@ export const ReflectionFolderSettingsModal: React.FC = () => {
       setFolderName(folder.name || '');
       const addr = getFolderGrpcUrl(folder, collection?.settings) || '';
       setServerAddress(addr);
-      setAuthForm(authFormFromSettings(folder.settings?.auth as CollectionAuthSettings | undefined));
-      setScriptForm(scriptFormFromSettings(folder.settings));
       setError(null);
     }
   }, [folder, collection]);
+
+  // Auth and scripts depend only on the folder: a late collection response must not reset edits.
+  useEffect(() => {
+    if (folder) {
+      setAuthForm(authFormFromSettings(folder.settings?.auth as CollectionAuthSettings | undefined));
+      setScriptForm(scriptFormFromSettings(folder.settings));
+    }
+  }, [folder]);
 
   // What this folder would inherit when its auth is set to "inherit"
   const parentResolvedAuth = useMemo(
@@ -148,20 +154,15 @@ export const ReflectionFolderSettingsModal: React.FC = () => {
         patch: (path: string, body: any) =>
           apiRequest(path, { method: 'PATCH', body: JSON.stringify(body) }),
       };
+      const changedIds = grpcAddressCascadeTargets(folderId!, trimmedAddr, folders, endpoints).map((ep) => ep.id);
       await cascadeUpdateFolderGrpcAddress(folderId!, trimmedAddr, folders, endpoints, apiCaller);
 
-      return updatedFolder;
+      return { updatedFolder, changedIds };
     },
-    onSuccess: () => {
-      // Clear stale drafts for endpoints in this reflection folder hierarchy
-      if (folderId) {
-        const descendantIds = getDescendantFolderIds(folders, folderId);
-        for (const ep of endpoints) {
-          if (ep.folder_id && descendantIds.has(ep.folder_id)) {
-            clearEndpointDraft(ep.id);
-          }
-        }
-      }
+    onSuccess: ({ changedIds }) => {
+      // Clear stale drafts only for endpoints whose address the cascade changed; a script-,
+      // auth- or name-only save keeps open request drafts.
+      for (const id of changedIds) clearEndpointDraft(id);
       queryClient.invalidateQueries({ queryKey: ['folders', collectionId] });
       queryClient.invalidateQueries({ queryKey: ['collection', collectionId] });
       queryClient.invalidateQueries({ queryKey: ['endpoints', collectionId] });
@@ -187,7 +188,7 @@ export const ReflectionFolderSettingsModal: React.FC = () => {
       }}
     >
       <div
-        className={`w-full bg-zinc-950 border border-zinc-800 rounded-md shadow-2xl overflow-hidden flex flex-col text-zinc-100 overlay-modal-enter ${activeTab === 'scripts' ? 'max-w-2xl' : 'max-w-md'}`}
+        className={`w-full bg-zinc-950 border border-zinc-800 rounded-md shadow-2xl overflow-hidden flex flex-col max-h-[85vh] text-zinc-100 overlay-modal-enter ${activeTab === 'scripts' ? 'max-w-2xl' : 'max-w-md'}`}
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
@@ -217,7 +218,7 @@ export const ReflectionFolderSettingsModal: React.FC = () => {
         />
 
         {/* Form Body */}
-        <div className="p-4 space-y-3.5 text-xs">
+        <div className="p-4 space-y-3.5 text-xs overflow-y-auto flex-1 min-h-0">
           {error && (
             <div className="p-2.5 rounded bg-rose-950/50 border border-rose-800/60 text-rose-300 text-[11px]">
               {error}

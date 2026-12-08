@@ -11,6 +11,7 @@ import {
   formatScriptPhases,
   formatScriptProtocols,
   isScriptDictionaryShortcut,
+  scriptDictionaryShortcutAction,
   scriptDictionaryEntryToMarkdown,
   scriptDictionarySectionToMarkdown,
   scriptDictionaryToMarkdown,
@@ -362,9 +363,16 @@ export const ScriptDictionaryButton: React.FC<ScriptDictionaryButtonProps> = ({ 
       const active = document.activeElement;
       const inScope = !!active && !!scope?.contains(active);
       const inPanel = !!active && !!panelRef.current?.contains(active);
-      if (!inScope && !inPanel) return;
+      const action = scriptDictionaryShortcutAction({ inScope, inPanel });
+      if (!action) return;
       e.preventDefault();
-      setOpen((v) => !v);
+      if (action === 'close-and-refocus') {
+        // Same path as Escape: the search field unmounts, so focus goes back to the button.
+        setOpen(false);
+        button.focus();
+      } else {
+        setOpen((v) => !v);
+      }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);

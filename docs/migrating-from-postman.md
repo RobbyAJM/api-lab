@@ -31,9 +31,10 @@ Collections and folders have a **Scripts** tab in their settings with the same t
 
 - The request's own priority is set in its Scripts tab, next to the phase tabs; the **Execution order** list beside the editor shows the resolved chain.
 - Logs and test names are prefixed with their source, e.g. `[Collection: Payments]`, `[Folder: Orders]`, `[Request]`.
-- A script that throws stops the rest of that phase's chain and the error names its source. The request editors still send the request after a Pre-request error; a workflow node fails.
+- A script that throws stops the rest of that phase's chain and the error names its source. A Pre-request error stops the send: the request editors show the error instead of a response and send nothing, and a workflow node fails. A Before Response error drops that script's partial response rewrite.
+- Collection and folder scripts run with your credentials: they can change the URL, headers and body of every request below them, including requests that carry inherited auth, so they decide where those credentials go. Only use scripts you trust.
 - Workflow request nodes (HTTP, gRPC unary) run the same chains. Their Scripts tab lists every script of the chain with a checkbox, checked by default; unchecked scripts are skipped on that node only. The node's Inherit / Override / Append / Disable mode only changes the request's own slot, so collection and folder scripts keep running under Override or Disable unless unchecked.
-- gRPC streams run the Pre-request and Post-response chains (no Before Response).
+- gRPC streams run the Pre-request and Post-response chains (no Before Response). Workflow gRPC stream nodes run the Pre-request chain only, so their Scripts tab shows only Pre-request.
 
 ### `pm.environment` and `pm.variables`
 

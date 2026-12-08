@@ -58,7 +58,7 @@ export const HTTP_PRE_SNIPPETS: ScriptSnippet[] = [
   {
     title: 'Override JSON body',
     description: 'Replace the body with a JSON object',
-    code: `pm.request.body = {\n  id: pm.variables.get("USER_ID"),\n  sentAt: new Date().toISOString(),\n};\n`,
+    code: `// Raw JSON whatever the current body type (form bodies included).\npm.request.body.update({\n  mode: "raw",\n  raw: JSON.stringify({\n    id: pm.variables.get("USER_ID"),\n    sentAt: new Date().toISOString(),\n  }),\n  options: { raw: { language: "json" } },\n});\n`,
   },
   {
     title: 'Form body (urlencoded)',

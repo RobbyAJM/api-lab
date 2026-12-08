@@ -7,6 +7,7 @@ import {
   allScriptDictionaryEntries,
   filterScriptDictionary,
   isScriptDictionaryShortcut,
+  scriptDictionaryShortcutAction,
   matchesScriptDictionaryEntry,
   scriptDictionaryEntryToMarkdown,
   scriptDictionarySectionToMarkdown,
@@ -327,4 +328,10 @@ test('sign query recipe: adds ts and a verifiable HMAC-SHA256 sig over sorted pa
   const ok = await subtle.verify('HMAC', key, Buffer.from(sig, 'hex'), new TextEncoder().encode(canonical));
   assert.equal(ok, true, 'signature verifies with the shared secret');
   await assert.rejects(runScript('recipe.sign.query', mockPreRequest({ vars: {} }).pm), /SIGNING_SECRET/);
+});
+
+test('F1 inside the open panel closes it through the focus-restoring path', () => {
+  assert.equal(scriptDictionaryShortcutAction({ inScope: false, inPanel: true }), 'close-and-refocus');
+  assert.equal(scriptDictionaryShortcutAction({ inScope: true, inPanel: false }), 'toggle');
+  assert.equal(scriptDictionaryShortcutAction({ inScope: false, inPanel: false }), null);
 });

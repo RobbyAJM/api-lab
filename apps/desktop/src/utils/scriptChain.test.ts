@@ -4,16 +4,19 @@ import type { CollectionFolder, CollectionSettings } from '@api-lab/api-types';
 import {
   buildScriptSettings,
   countConfiguredScripts,
+  effectiveWorkflowScriptSubTab,
   filterDisabledScripts,
   getFolderAncestry,
   getRequestScript,
   getRequestScriptPriority,
   getScriptPriorities,
   getScriptSetting,
+  inheritedScriptListState,
   normalizePriority,
   previewScriptChain,
   resolveScriptChain,
   scriptChainEntryId,
+  workflowNodeScriptSubTabs,
   scriptFormFromSettings,
   withRequestScriptPriority,
   withScriptSettings,
@@ -294,4 +297,19 @@ test('previewScriptChain applies the unsaved draft at folder and collection leve
   const colChain = previewScriptChain(col(pre('col()')), folders, { type: 'collection' }, colDraft, 'pre_request');
   assert.deepEqual(colChain.map((e) => e.code), ['newCol()']);
   assert.deepEqual(previewScriptChain(undefined, [], { type: 'collection' }, scriptFormFromSettings(undefined), 'pre_request'), []);
+});
+
+test('workflow gRPC stream nodes only offer the Pre Request script tab', () => {
+  assert.deepEqual(workflowNodeScriptSubTabs('grpc_stream'), ['pre']);
+  assert.deepEqual(workflowNodeScriptSubTabs('http_request'), ['pre', 'before-response', 'post']);
+  assert.equal(effectiveWorkflowScriptSubTab('grpc_stream', 'post'), 'pre');
+  assert.equal(effectiveWorkflowScriptSubTab('grpc_stream', 'before-response'), 'pre');
+  assert.equal(effectiveWorkflowScriptSubTab('grpc_unary', 'post'), 'post');
+});
+
+test('inheritedScriptListState: empty state only after both queries succeed or with no collection', () => {
+  assert.equal(inheritedScriptListState(false, { pending: true, error: true }), 'ready');
+  assert.equal(inheritedScriptListState(true, { pending: true, error: false }), 'loading');
+  assert.equal(inheritedScriptListState(true, { pending: false, error: true }), 'error');
+  assert.equal(inheritedScriptListState(true, { pending: false, error: false }), 'ready');
 });

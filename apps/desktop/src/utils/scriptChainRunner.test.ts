@@ -21,6 +21,9 @@ import {
 import {
   runBeforeResponseChain,
   runPostResponseChain,
+  effectiveLocalOverrides,
+  loadScriptScope,
+  preRequestBlockedMessage,
   runPreRequestChain,
   scriptSourceLabel,
   shouldTagChain,
@@ -349,4 +352,46 @@ test('priorityInputText keeps a draft only while it still means the stored value
   assert.equal(priorityInputText('-1', -1), '-1');
   assert.equal(priorityInputText('7', -1), '-1');
   assert.equal(priorityInputText(undefined, undefined), '0');
+});
+
+test('loadScriptScope: loads both, skips without a collection, and fails loudly', async () => {
+  const ok = await loadScriptScope('c1', { collection: async () => ({ id: 'c1' }), folders: async () => [{ id: 'f' }] });
+  assert.deepEqual(ok, { collection: { id: 'c1' }, folders: [{ id: 'f' }] });
+  assert.deepEqual(await loadScriptScope(null, { collection: async () => ({}), folders: async () => [] }), { collection: undefined, folders: [] });
+  await assert.rejects(
+    loadScriptScope('c1', { collection: async () => ({}), folders: async () => { throw new Error('offline'); } }),
+    /Could not load the collection and folder scripts for this request \(offline\); nothing was sent/
+  );
+  assert.equal(preRequestBlockedMessage('[Collection: X] Pre-request Script Error: boom'), '[Collection: X] Pre-request Script Error: boom (the request was not sent)');
+});
+
+test('a throwing Before Response entry drops its partial rewrite and stops the chain', async () => {
+  const chain = resolveScriptChain(
+    collection({ before_response: { code: "pm.response.setBody({ half: true }); throw new Error('bad key');", priority: 100 } }),
+    [],
+    null,
+    { code: "pm.response.setBody({ never: true });" },
+    'before_response'
+  );
+  const wire = httpRes('{"sealed":1}');
+  const br = await runBeforeResponseChain(chain, httpReq(), wire, {});
+  assert.equal(br.error, '[Collection: Payments] Before-response Script Error: bad key');
+  assert.equal(br.response.body, '{"sealed":1}');
+  assert.equal(br.responseModified, false);
+  assert.deepEqual(br.executed, ['collection:c1:before_response']);
+});
+
+test('effectiveLocalOverrides: a later direct write beats an earlier environment write', async () => {
+  const chain = resolveScriptChain(
+    collection({ pre_request: { code: "pm.environment.set('X', 'env');", priority: 1 } }),
+    [],
+    null,
+    { code: "pm.variables.set('X', 'local');" },
+    'pre_request'
+  );
+  const res = await runPreRequestChain(chain, httpReq(), {});
+  assert.equal(res.environmentUpdates.X, 'env');
+  assert.equal(res.variables.X, 'local');
+  assert.deepEqual(effectiveLocalOverrides(res.environmentUpdates, res.localUpdates, res.variables), { X: 'local' });
+  assert.deepEqual(effectiveLocalOverrides({ X: 'a' }, { Y: 'b' }, { X: 'a', Y: 'b' }), {});
 });

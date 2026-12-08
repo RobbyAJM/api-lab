@@ -122,6 +122,10 @@ export const ScriptSettingsPanel: React.FC<ScriptSettingsPanelProps> = ({
         <p className="mt-1 text-[10px] text-zinc-500">
           Each request's own script joins this order using its own priority (default 0).
         </p>
+        <p className="mt-1 text-[10px] text-zinc-400" role="note">
+          Scripts here run with your credentials: they can change the URL, headers and body of every
+          request below this level, including requests that use inherited auth. Only use scripts you trust.
+        </p>
       </div>
     </div>
   );

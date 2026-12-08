@@ -21,6 +21,8 @@ import {
   type HookTestResult,
 } from '../../utils/hookRunner';
 import {
+  loadScriptScope,
+  preRequestBlockedMessage,
   runBeforeResponseChain,
   runPostResponseChain,
   runPreRequestChain,
@@ -372,8 +374,8 @@ export const HttpRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
   }, [folders, endpoint.folder_id]);
 
   // Global-script chains (collection -> folders -> this request, by priority) for each phase
-  const buildScriptChains = (coll: Collection | null | undefined) =>
-    resolveScriptChains(coll, folders, endpoint.folder_id, {
+  const buildScriptChains = (coll: Collection | null | undefined, chainFolders: CollectionFolder[] = folders) =>
+    resolveScriptChains(coll, chainFolders, endpoint.folder_id, {
       pre_request: { code: preRequestScript, priority: scriptPriorities.pre_request },
       before_response: { code: beforeResponseScript, priority: scriptPriorities.before_response },
       post_response: { code: postResponseScript, priority: scriptPriorities.post_response },
@@ -915,6 +917,7 @@ export const HttpRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
     preRequestScript,
     beforeResponseScript,
     postResponseScript,
+    scriptPriorities,
   ]);
 
   // Keyboard shortcuts: Ctrl+S to save, Ctrl+Enter to send
@@ -979,35 +982,51 @@ export const HttpRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
       // pm.context: in-memory values shared by every script of this send (all phases, whole chain)
       const scriptContext = createScriptSendContext();
 
-      let currentColl = collection;
-      if (!currentColl && endpoint.collection_id) {
-        try {
-          currentColl = await queryClient.fetchQuery({
+      // Collection + folders must be loaded before the chains are resolved: an inherited
+      // script (e.g. encryption) must never be skipped because a query had not finished.
+      const scope = await loadScriptScope<Collection, CollectionFolder>(endpoint.collection_id, {
+        collection: () =>
+          queryClient.ensureQueryData({
             queryKey: ['collection', endpoint.collection_id],
             queryFn: () => apiRequest<Collection>(`/collections/${endpoint.collection_id}`),
-          });
-        } catch {
-          // ignore
-        }
-      }
+          }),
+        folders: () =>
+          queryClient.ensureQueryData({
+            queryKey: ['folders', endpoint.collection_id],
+            queryFn: () => apiRequest<CollectionFolder[]>(`/collections/${endpoint.collection_id}/folders`),
+          }),
+      });
+      const currentColl = scope.collection;
+      const sendFolders = scope.folders;
       // Collection, folder and request scripts chained by priority. Collection / folder scripts
       // run only here: mergeFolderSettings strips `scripts`, so nothing runs twice.
-      const chains = buildScriptChains(currentColl);
+      const chains = buildScriptChains(currentColl, sendFolders);
 
-      // 1. Pre Request chain. An error stops the chain; the request is still sent.
+      // 1. Pre Request chain. An error stops the chain AND the send (like the workflow runner):
+      // a failed encryption / signing script must never let the plain request go out.
       const beforeResult = await runPreRequestChain(chains.pre_request, execReq, currentVars, {
         context: scriptContext,
       });
-      if (beforeResult.error) {
-        setStatusMessage(beforeResult.error);
-      }
       setHookLogs(beforeResult.logs);
       setHookTests(beforeResult.tests);
+      if (beforeResult.error) {
+        setStatusMessage(beforeResult.error);
+        setLastHttpResponse({
+          status_code: 0,
+          status_text: 'Pre-request Script Error',
+          response_time_ms: 0,
+          response_size_bytes: 0,
+          headers: {},
+          body: '',
+          error: preRequestBlockedMessage(beforeResult.error),
+        }, endpoint.id);
+        return;
+      }
 
       // 2. Apply inherited collection / folder settings (auth, headers, ...)
       const finalReq = applyCollectionSettingsToHttp(
         beforeResult.request,
-        mergeFolderSettings(currentColl?.settings, folders, endpoint.folder_id),
+        mergeFolderSettings(currentColl?.settings, sendFolders, endpoint.folder_id),
         beforeResult.variables
       );
 
@@ -1075,9 +1094,13 @@ export const HttpRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
       );
       if (syncRes.syncedCount > 0) {
         queryClient.invalidateQueries({ queryKey: ['variables', activeEnvironmentId] });
+      }
+      // A script error wins over the "saved to environment" notice.
+      const scriptError = beforeResResult.error || afterResult.error;
+      if (scriptError) {
+        setStatusMessage(scriptError);
+      } else if (syncRes.syncedCount > 0) {
         setStatusMessage(`Saved ${syncRes.syncedKeys.join(', ')} to environment`);
-      } else if (afterResult.error || beforeResResult.error) {
-        setStatusMessage(afterResult.error || beforeResResult.error || null);
       }
     } catch (err: any) {
        setLastHttpResponse({

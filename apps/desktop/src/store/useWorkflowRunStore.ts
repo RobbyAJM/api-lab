@@ -285,6 +285,9 @@ export const useWorkflowRunStore = create<WorkflowRunStore>((set, get) => ({
     }));
 
     const handleEvent = (event: WorkflowRuntimeEvent) => {
+      // Events of a stopped or replaced run (e.g. a script that resolved after Stop) must not
+      // change the state of the run that owns this workflow now.
+      if (controllers.get(workflowId) !== controller) return;
       set((state) => {
         const curr = state.runs[workflowId] || createEmptyWorkflowRuntime();
         switch (event.type) {
@@ -438,10 +441,11 @@ export const useWorkflowRunStore = create<WorkflowRunStore>((set, get) => ({
       onFinished?.(result);
       return result;
     } catch (err) {
-      if (controllers.get(workflowId) === controller) {
+      const ownsRun = controllers.get(workflowId) === controller;
+      if (ownsRun) {
         controllers.delete(workflowId);
       }
-      set((state) => {
+      if (ownsRun) set((state) => {
         const curr = state.runs[workflowId] || createEmptyWorkflowRuntime();
         return {
           runs: {

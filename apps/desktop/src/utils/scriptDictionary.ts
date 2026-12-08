@@ -86,7 +86,9 @@ const EXECUTION_ORDER: ScriptDictionarySection = {
     'Logs and tests are tagged with their source, e.g. [Collection: Payments] or [Folder: Orders]; the request\'s own lines read [Request] when other scripts share the chain.',
     'pm.context: one in-memory object shared by every script of a send (Pre Request, Before Response, After Response, across the whole global-script chain; per node execution in workflows). Never persisted.',
     'Workflows: HTTP and gRPC request nodes run the same chain. In a node\'s Scripts tab every script of the chain has a checkbox (checked by default); unchecked ones are skipped on that node only. The node\'s Inherit / Override / Append / Disable mode only decides what runs in the request slot (the endpoint script, the node script, both, or nothing); collection and folder scripts keep running unless unchecked.',
-    'Errors: a script that throws stops the rest of its phase\'s chain; changes and variables set before the throw are kept and the error names its source. In the request editors a Pre Request error is shown and the request is still sent; in a workflow the node fails.',
+    'Errors: a script that throws stops the rest of its phase\'s chain; changes and variables set before the throw are kept and the error names its source. A Pre Request error stops the send: the request editors show the error instead of a response and nothing is sent, and a workflow node fails. A Before Response error drops that script\'s partial response rewrite.',
+    'gRPC streams: the request editor runs the Pre Request and After Response chains (no Before Response); a workflow gRPC stream node runs the Pre Request chain only.',
+    'Trust: collection and folder scripts run with your credentials. They can change the URL, headers and body of every request below them, including requests that carry inherited auth, so they decide where those credentials go. Only use scripts you trust.',
   ],
   entries: [],
 };
@@ -1076,7 +1078,7 @@ const ENCRYPTED_PAYLOADS: ScriptDictionarySection = {
       description: 'Imports the shared key once, caches it and the helpers in pm.context, and replaces the raw body with an { iv, data } JSON envelope plus X-Payload-Format: envelope-v1.',
       phases: ['pre'],
       protocols: HTTP,
-      example: "// EXAMPLE scheme: adapt the key handling and wire format to your own API.\n// Collection Pre Request script, priority -100: runs LAST, after other scripts changed the body.\n// Scripts cannot use import / export, so the key and helpers are cached in pm.context\n// for every later script of this send (Before Response decrypts with them).\nif (!pm.context.envelope) {\n  const toBase64 = (bytes) => {\n    let bin = '';\n    for (const b of new Uint8Array(bytes)) bin += String.fromCharCode(b);\n    return btoa(bin);\n  };\n  const fromBase64 = (b64) => Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));\n\n  const keyText = pm.environment.get('ENCRYPTION_KEY');\n  if (!keyText) throw new Error('Set ENCRYPTION_KEY (32 random bytes, standard base64) in the environment');\n  const keyBytes = fromBase64(keyText);\n  if (keyBytes.length !== 32) throw new Error('ENCRYPTION_KEY must decode to 32 bytes (AES-256)');\n  const key = await crypto.subtle.importKey('raw', keyBytes, 'AES-GCM', false, ['encrypt', 'decrypt']);\n\n  const encrypt = async (plaintext) => {\n    const iv = crypto.getRandomValues(new Uint8Array(12));\n    const data = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, new TextEncoder().encode(plaintext));\n    return { iv: toBase64(iv), data: toBase64(data) };\n  };\n  const decrypt = async ({ iv, data }) => {\n    const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: fromBase64(iv) }, key, fromBase64(data));\n    return new TextDecoder().decode(plain);\n  };\n\n  pm.context.envelope = { key, toBase64, fromBase64, encrypt, decrypt };\n}\n\nconst raw = pm.request.body.mode === 'none' ? '' : pm.request.body.raw || '';\nif (raw) {\n  // Resolve {{variables}} first: they are otherwise substituted at send time, after encryption.\n  const envelope = await pm.context.envelope.encrypt(pm.variables.replaceIn(raw));\n  pm.request.body.update({\n    mode: 'raw',\n    raw: JSON.stringify(envelope), // { \"iv\": \"<base64>\", \"data\": \"<base64>\" }\n    options: { raw: { language: 'json' } },\n  });\n  pm.request.headers.upsert({ key: 'content-type', value: 'application/json' });\n  pm.request.headers.upsert({ key: 'X-Payload-Format', value: 'envelope-v1' });\n}",
+      example: "// EXAMPLE scheme: adapt the key handling and wire format to your own API.\n// Collection Pre Request script, priority -100: runs LAST, after other scripts changed the body.\n// Scripts cannot use import / export, so the key and helpers are cached in pm.context\n// for every later script of this send (Before Response decrypts with them).\nif (!pm.context.envelope) {\n  const toBase64 = (bytes) => {\n    let bin = '';\n    for (const b of new Uint8Array(bytes)) bin += String.fromCharCode(b);\n    return btoa(bin);\n  };\n  const fromBase64 = (b64) => Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));\n\n  const keyText = pm.environment.get('ENCRYPTION_KEY');\n  if (!keyText) throw new Error('Set ENCRYPTION_KEY (32 random bytes, standard base64) in the environment');\n  const keyBytes = fromBase64(keyText);\n  if (keyBytes.length !== 32) throw new Error('ENCRYPTION_KEY must decode to 32 bytes (AES-256)');\n  const key = await crypto.subtle.importKey('raw', keyBytes, 'AES-GCM', false, ['encrypt', 'decrypt']);\n\n  const encrypt = async (plaintext) => {\n    const iv = crypto.getRandomValues(new Uint8Array(12));\n    const data = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, new TextEncoder().encode(plaintext));\n    return { iv: toBase64(iv), data: toBase64(data) };\n  };\n  const decrypt = async ({ iv, data }) => {\n    const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: fromBase64(iv) }, key, fromBase64(data));\n    return new TextDecoder().decode(plain);\n  };\n\n  pm.context.envelope = { key, toBase64, fromBase64, encrypt, decrypt };\n}\n\n// Only raw bodies (JSON, text, ...) are encrypted; form, file and empty bodies pass through.\nconst raw = pm.request.body.mode === 'raw' ? pm.request.body.raw || '' : '';\nif (raw) {\n  // Resolve {{variables}} first: they are otherwise substituted at send time, after encryption.\n  const envelope = await pm.context.envelope.encrypt(pm.variables.replaceIn(raw));\n  pm.request.body.update({\n    mode: 'raw',\n    raw: JSON.stringify(envelope), // { \"iv\": \"<base64>\", \"data\": \"<base64>\" }\n    options: { raw: { language: 'json' } },\n  });\n  pm.request.headers.upsert({ key: 'content-type', value: 'application/json' });\n  pm.request.headers.upsert({ key: 'X-Payload-Format', value: 'envelope-v1' });\n}",
       paths: [],
     },
     {
@@ -1277,4 +1279,18 @@ export function isScriptDictionaryShortcut(e: {
   shiftKey?: boolean;
 }): boolean {
   return e.key === 'F1' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey;
+}
+
+/**
+ * What F1 does: inside the open panel it closes it and returns focus to the button (the same
+ * path as Escape, so the next F1 is still in scope); inside the editor it toggles; elsewhere
+ * nothing.
+ */
+export function scriptDictionaryShortcutAction(focus: {
+  inScope: boolean;
+  inPanel: boolean;
+}): 'close-and-refocus' | 'toggle' | null {
+  if (focus.inPanel) return 'close-and-refocus';
+  if (focus.inScope) return 'toggle';
+  return null;
 }

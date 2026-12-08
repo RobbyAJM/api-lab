@@ -3,6 +3,7 @@ import { splitUrlQuery } from './httpRequest.ts';
 import { convertSwaggerPathToApiPath } from './pathVariables.ts';
 import { shouldAutoDetectTls } from './grpcReflectionGenerator.ts';
 import { normalizeFixEndpointConfig } from './fixSession.ts';
+import { getScriptPriorities } from './scriptChain.ts';
 
 export interface TabResponseData {
   http?: any;
@@ -232,6 +233,8 @@ export function isConfigDirty(
       pre_request_script: (cfg.pre_request_script || '').trim(),
       before_response_script: (cfg.before_response_script || '').trim(),
       post_response_script: (cfg.post_response_script || cfg.post_request_script || '').trim(),
+      // Priority-only edits make the request dirty too (zeros dropped: 0 is the default).
+      script_priorities: Object.entries(getScriptPriorities(cfg)).filter(([, n]) => n !== 0),
     };
   };
 

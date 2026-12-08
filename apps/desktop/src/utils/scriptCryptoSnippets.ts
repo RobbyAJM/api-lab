@@ -46,12 +46,16 @@ pm.context.crypto = {
   },
 };
 
-// Resolve {{variables}} first: once encrypted, the sender can no longer substitute them.
-const plaintext = pm.variables.replaceIn(pm.request.body.raw);
-pm.request.body = await pm.context.crypto.encrypt(plaintext);
-pm.request.bodyType = "json";
-pm.request.headers.upsert({ key: "Content-Type", value: "application/json" });
-pm.request.headers.upsert({ key: "X-Payload-Format", value: "envelope-v1" });
+// Only raw bodies (JSON, text, ...) are encrypted; form, file and empty bodies pass through.
+if (pm.request.body.mode === "raw") {
+  // Resolve {{variables}} first: once encrypted, the sender can no longer substitute them.
+  const plaintext = pm.variables.replaceIn(pm.request.body.raw);
+  const envelope = await pm.context.crypto.encrypt(plaintext);
+  pm.request.bodyType = "json"; // set before the body so it is written as JSON
+  pm.request.body = JSON.stringify(envelope);
+  pm.request.headers.upsert({ key: "Content-Type", value: "application/json" });
+  pm.request.headers.upsert({ key: "X-Payload-Format", value: "envelope-v1" });
+}
 `;
 
 /** Before Response: open an `{ iv, data }` envelope with the cached key. */
@@ -69,21 +73,34 @@ if (
   envelope && typeof envelope === "object" &&
   typeof envelope.iv === "string" && typeof envelope.data === "string"
 ) {
-  pm.response.setBody(JSON.parse(await helpers.decrypt(envelope)));
+  // The plaintext as is: JSON stays JSON text, anything else stays text.
+  pm.response.setBody(await helpers.decrypt(envelope));
 }
 `;
 
 /** Pre-request: sign the query string with HMAC-SHA256. */
 export const SIGN_QUERY_SNIPPET_CODE = String.raw`// Sign query string (HMAC-SHA256) with SIGNING_SECRET; adds ts and sig params.
 const query = pm.request.url.query;
-query.upsert({ key: "ts", value: String(Math.floor(Date.now() / 1000)) });
-query.remove("sig");
 
-// Canonical string: {{variables}} resolved, params sorted by key, URL-encoded.
+// Resolve {{variables}} in keys and values, then drop every old ts / sig row (also when the
+// key was a template that resolves to one of them) and add a fresh ts.
+const resolve = (text) => {
+  const once = pm.variables.replaceIn(text ?? "");
+  // The sender substitutes {{variables}} once more in what we send, so a value that would
+  // still change (a variable holding another {{placeholder}}) could not match the signature.
+  if (pm.variables.replaceIn(once) !== once) {
+    throw new Error("Query value " + JSON.stringify(text) + " resolves to another {{placeholder}}; it cannot be signed");
+  }
+  return once;
+};
 const params = query
   .all()
-  .map(({ key, value }) => [pm.variables.replaceIn(key), pm.variables.replaceIn(value)])
-  .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  .map(({ key, value }) => [resolve(key), resolve(value)])
+  .filter(([key]) => key !== "ts" && key !== "sig");
+params.push(["ts", String(Math.floor(Date.now() / 1000))]);
+
+// Canonical string: params sorted by key, URL-encoded.
+params.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
 const canonical = new URLSearchParams(params).toString();
 
 const secret = pm.environment.get("SIGNING_SECRET");

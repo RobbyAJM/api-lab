@@ -137,7 +137,9 @@ export function createHeaderMapApi(
     },
     set(obj, prop, value) {
       if (options.readOnly) denyWrite();
-      (obj as any)[prop as any] = value === undefined || value === null ? '' : String(value);
+      // String keys behave like set(): one entry per name, ignoring case.
+      if (typeof prop === 'string') upsertHeader(obj, prop, value);
+      else (obj as any)[prop as any] = value === undefined || value === null ? '' : String(value);
       return true;
     },
     deleteProperty(obj, prop) {
@@ -184,19 +186,28 @@ function looksLikeJson(text: string): boolean {
   }
 }
 
-/** URL-encodes `[{ key, value, disabled }]` (or a plain object) the way a form body is sent. */
-export function encodeUrlencodedBody(items: unknown): string {
+/** Resolves `{{variables}}` in a body field before it is encoded (identity when no variables). */
+export type ScriptTemplateResolver = (text: string) => string;
+
+const identityResolver: ScriptTemplateResolver = (text) => text;
+
+/**
+ * URL-encodes `[{ key, value, disabled }]` (or a plain object) the way a form body is sent.
+ * `resolve` substitutes `{{variables}}` in keys and values first: once encoded, the braces
+ * become `%7B%7B…%7D%7D` and the sender could no longer find them.
+ */
+export function encodeUrlencodedBody(items: unknown, resolve: ScriptTemplateResolver = identityResolver): string {
   const params = new URLSearchParams();
   if (Array.isArray(items)) {
     for (const item of items) {
       if (!item || typeof item !== 'object') continue;
       const { key, value, disabled, enabled } = item as Record<string, unknown>;
       if (disabled === true || enabled === false || key === undefined || key === null || key === '') continue;
-      params.append(String(key), value === undefined || value === null ? '' : String(value));
+      params.append(resolve(String(key)), resolve(value === undefined || value === null ? '' : String(value)));
     }
   } else if (items && typeof items === 'object') {
     for (const [key, value] of Object.entries(items as Record<string, unknown>)) {
-      params.append(key, value === undefined || value === null ? '' : String(value));
+      params.append(resolve(key), resolve(value === undefined || value === null ? '' : String(value)));
     }
   }
   return params.toString();
@@ -236,7 +247,11 @@ export function formdataToMultipartJson(items: unknown): string {
  *   JSON for a `multipart` body (array input), and JSON text otherwise (type `json`
  *   when it was `none`).
  */
-export function assignHttpRequestBody(req: ScriptHttpRequestShape, value: unknown): void {
+export function assignHttpRequestBody(
+  req: ScriptHttpRequestShape,
+  value: unknown,
+  resolve: ScriptTemplateResolver = identityResolver
+): void {
   const current = req.body_type || 'none';
   if (value === undefined || value === null) {
     req.body = undefined;
@@ -250,7 +265,7 @@ export function assignHttpRequestBody(req: ScriptHttpRequestShape, value: unknow
   }
   if (typeof value === 'object') {
     if (current === 'form') {
-      req.body = encodeUrlencodedBody(value);
+      req.body = encodeUrlencodedBody(value, resolve);
       return;
     }
     if (current === 'multipart' && Array.isArray(value)) {
@@ -284,9 +299,13 @@ const RAW_LANGUAGE_TO_BODY_TYPE: Record<string, ScriptHttpBodyType> = {
  *   -> type `multipart`;
  * - `{ mode: 'none' }` clears the body.
  */
-export function updateHttpRequestBody(req: ScriptHttpRequestShape, spec: unknown): void {
+export function updateHttpRequestBody(
+  req: ScriptHttpRequestShape,
+  spec: unknown,
+  resolve: ScriptTemplateResolver = identityResolver
+): void {
   if (!spec || typeof spec !== 'object' || Array.isArray(spec) || typeof (spec as any).mode !== 'string') {
-    assignHttpRequestBody(req, spec);
+    assignHttpRequestBody(req, spec, resolve);
     return;
   }
   const s = spec as Record<string, any>;
@@ -303,7 +322,7 @@ export function updateHttpRequestBody(req: ScriptHttpRequestShape, spec: unknown
       return;
     }
     case 'urlencoded':
-      req.body = encodeUrlencodedBody(s.urlencoded);
+      req.body = encodeUrlencodedBody(s.urlencoded, resolve);
       req.body_type = 'form';
       return;
     case 'formdata':
@@ -325,15 +344,29 @@ function parseUrlencoded(body: string | undefined): { key: string; value: string
   return Array.from(new URLSearchParams(body).entries()).map(([key, value]) => ({ key, value }));
 }
 
-function parseFormdata(body: string | undefined): { key: string; value: string; disabled?: boolean }[] {
+export interface ScriptFormdataItem {
+  key: string;
+  value: string;
+  disabled?: boolean;
+  /** File part: base64 content, file name and content type, as stored by the editor. */
+  data?: string;
+  filename?: string;
+  content_type?: string;
+}
+
+export function parseFormdata(body: string | undefined): ScriptFormdataItem[] {
   if (!body) return [];
   try {
     const fields = JSON.parse(body);
     if (!Array.isArray(fields)) return [];
+    // File fields keep data / filename / content_type so the array can go back into body.update.
     return fields.map((f: any) => ({
       key: String(f?.name ?? ''),
       value: String(f?.value ?? ''),
       ...(f?.enabled === false ? { disabled: true } : {}),
+      ...(typeof f?.data === 'string' ? { data: f.data } : {}),
+      ...(typeof f?.filename === 'string' ? { filename: f.filename } : {}),
+      ...(typeof f?.content_type === 'string' ? { content_type: f.content_type } : {}),
     }));
   } catch {
     return [];
@@ -341,7 +374,7 @@ function parseFormdata(body: string | undefined): { key: string; value: string; 
 }
 
 /** The object returned by `pm.request.body` for HTTP requests. */
-function createHttpBodyApi(req: ScriptHttpRequestShape): any {
+function createHttpBodyApi(req: ScriptHttpRequestShape, resolve: ScriptTemplateResolver): any {
   const api = {
     get raw() {
       return req.body ?? '';
@@ -356,7 +389,7 @@ function createHttpBodyApi(req: ScriptHttpRequestShape): any {
       return req.body_type === 'multipart' ? parseFormdata(req.body) : [];
     },
     update(spec: unknown) {
-      updateHttpRequestBody(req, spec);
+      updateHttpRequestBody(req, spec, resolve);
     },
     isEmpty() {
       return !req.body;
@@ -380,10 +413,14 @@ export interface ScriptQueryParam {
   value: string;
 }
 
-/** Splits `url` at the first `?` into the part before it and the raw query (no `?`, `#fragment` dropped). */
+/**
+ * Splits `url` at the first `?` into the part before it and the raw query (no `?`, `#fragment`
+ * dropped). A `?` inside the fragment (`/items#section?x=1`) is fragment text, not a query.
+ */
 export function splitUrlQuery(url: string): { base: string; query: string } {
   const idx = url.indexOf('?');
-  if (idx === -1) return { base: url, query: '' };
+  const fragment = url.indexOf('#');
+  if (idx === -1 || (fragment !== -1 && fragment < idx)) return { base: url, query: '' };
   const rest = url.slice(idx + 1);
   const hash = rest.indexOf('#');
   return { base: url.slice(0, idx), query: hash === -1 ? rest : rest.slice(0, hash) };
@@ -536,7 +573,14 @@ export function normalizeGrpcPayload(value: unknown): unknown {
  * `body.update(...)`, `body.raw`, `body.mode`), `headers` helpers.
  * gRPC: `payload` (alias `body`), `metadata` helpers.
  */
-export function createScriptRequestApi(req: Record<string, any>): any {
+export function createScriptRequestApi(
+  req: Record<string, any>,
+  options: { variables?: Record<string, string> } = {}
+): any {
+  // Form fields are URL-encoded on write, so their {{variables}} are resolved then (live map).
+  const resolve: ScriptTemplateResolver = options.variables
+    ? (text) => replaceVariablesLikeSender(text, options.variables!)
+    : identityResolver;
   const isHttp = 'headers' in req || 'url' in req;
   const isGrpc = 'metadata' in req || 'payload' in req;
 
@@ -545,7 +589,7 @@ export function createScriptRequestApi(req: Record<string, any>): any {
 
   const headersApi = isHttp ? createHeaderMapApi(req.headers) : undefined;
   const metadataApi = isGrpc ? createHeaderMapApi(req.metadata) : undefined;
-  const httpBody = isHttp ? createHttpBodyApi(req as ScriptHttpRequestShape) : undefined;
+  const httpBody = isHttp ? createHttpBodyApi(req as ScriptHttpRequestShape, resolve) : undefined;
 
   return new Proxy(req, {
     get(target, prop) {
@@ -585,7 +629,7 @@ export function createScriptRequestApi(req: Record<string, any>): any {
             target.body_type = value;
             return true;
           case 'body':
-            assignHttpRequestBody(target as ScriptHttpRequestShape, value);
+            assignHttpRequestBody(target as ScriptHttpRequestShape, value, resolve);
             return true;
           case 'headers':
             replaceMapContents(target.headers, value);

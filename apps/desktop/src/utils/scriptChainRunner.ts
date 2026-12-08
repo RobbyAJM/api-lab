@@ -12,9 +12,10 @@
  * - Logs and test names are tagged with their source (`[Collection: X]`, `[Folder: Y]`,
  *   `[Request]`). A chain holding only the request's own script stays untagged, exactly
  *   like the single-script behaviour before global scripts existed.
- * - An entry that throws stops the rest of that phase's chain. Its changes up to the throw
- *   are kept and the error is returned tagged with its source; what the caller does next
- *   (send anyway, fail the node) is up to the caller.
+ * - An entry that throws stops the rest of that phase's chain and the error is returned
+ *   tagged with its source. Its request and variable changes up to the throw are kept; a
+ *   Before Response entry's partial response rewrite is dropped. Callers do not send after a
+ *   Pre Request error (editors and workflows alike).
  */
 
 import {
@@ -140,7 +141,9 @@ export async function runScriptChain<TReq extends HookRequestContext, TRes exten
 
     request = result.request;
     vars = result.variables;
-    if (phase === 'before-response' && result.response !== undefined) {
+    // A Before Response entry that throws never hands on its partial rewrite: the response
+    // stays as the previous entry left it (a failed decrypt / redaction is not half applied).
+    if (phase === 'before-response' && result.response !== undefined && !result.error) {
       response = result.response;
       responseModified = responseModified || !!result.responseModified;
     }
@@ -217,4 +220,54 @@ export async function runPostResponseChain<TReq extends HookRequestContext, TRes
     options
   );
   return rest;
+}
+
+/** Error shown in the response panel when a Pre Request chain entry throws (nothing is sent). */
+export function preRequestBlockedMessage(error: string): string {
+  return `${error} (the request was not sent)`;
+}
+
+export interface ScriptScope<TCollection, TFolder> {
+  collection: TCollection | undefined;
+  folders: TFolder[];
+}
+
+/**
+ * Loads the collection and its folders before the chains of a send are resolved, so
+ * inherited scripts (e.g. a collection-level encryption script) are never skipped because a
+ * query had not finished. A failed load throws instead of silently running without them.
+ * The loaders should return cached data when there is some (e.g. `ensureQueryData`).
+ */
+export async function loadScriptScope<TCollection, TFolder>(
+  collectionId: string | null | undefined,
+  loaders: { collection: () => Promise<TCollection>; folders: () => Promise<TFolder[]> }
+): Promise<ScriptScope<TCollection, TFolder>> {
+  if (!collectionId) return { collection: undefined, folders: [] };
+  try {
+    const [collection, folders] = await Promise.all([loaders.collection(), loaders.folders()]);
+    return { collection, folders: Array.isArray(folders) ? folders : [] };
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : String(err);
+    throw new Error(`Could not load the collection and folder scripts for this request (${reason}); nothing was sent`);
+  }
+}
+
+/**
+ * Keys a chain wrote to the environment and, in a later entry, changed again directly
+ * (`pm.variables.set`): the environment keeps the persisted write, but the value the rest of
+ * the send sees is the later one, i.e. the chain's final value.
+ */
+export function effectiveLocalOverrides(
+  environmentUpdates: Record<string, string> | undefined,
+  localUpdates: Record<string, string> | undefined,
+  finalVariables: Record<string, string>
+): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!environmentUpdates || !localUpdates) return out;
+  for (const key of Object.keys(localUpdates)) {
+    if (!Object.prototype.hasOwnProperty.call(environmentUpdates, key)) continue;
+    const final = finalVariables[key];
+    if (final !== undefined && final !== environmentUpdates[key]) out[key] = final;
+  }
+  return out;
 }

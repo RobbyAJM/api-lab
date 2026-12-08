@@ -903,6 +903,120 @@ describe('workflowRunner', () => {
     assert.equal(res.passedAssertions, 3, 'collection post-response test passes on every node');
   });
 
+  it('Stop during scripts: a stream is never opened and Before Response results are not published', async () => {
+    const controller = new AbortController();
+    let streamStarted = false;
+    let httpCalls = 0;
+    const events: WorkflowRuntimeEvent[] = [];
+    const endpoints: Record<string, Endpoint> = {
+      ep_stream: makeEndpoint('ep_stream', 'grpc', {
+        server_address: 'localhost:50051',
+        service: 's.S',
+        method: 'Watch',
+        stream_type: 'server_stream',
+        pre_request_script: 'await new Promise((r) => setTimeout(r, 30));',
+      }),
+      ep_http: makeEndpoint('ep_http', 'http', {
+        method: 'GET',
+        url: 'https://api.example.com/x',
+        before_response_script: 'pm.variables.set("late", "yes"); await new Promise((r) => setTimeout(r, 30));',
+      }),
+    };
+    const adapter: WorkflowExecutorAdapter = {
+      resolveEndpoint: async (id) => (endpoints[id] ? { endpoint: endpoints[id] } : null),
+      fetchWorkflowFile: async () => {
+        throw new Error('unused');
+      },
+      executeHttp: async () => {
+        httpCalls += 1;
+        return { status_code: 200, status_text: 'OK', response_time_ms: 1, response_size_bytes: 0, headers: {}, body: '' };
+      },
+      executeGrpcUnary: async () => {
+        throw new Error('unused');
+      },
+      startGrpcStream: async () => {
+        streamStarted = true;
+        return { status_code: 0, status_message: 'OK', response_time_ms: 1, response_size_bytes: 0, metadata: {}, body: null };
+      },
+      cancelGrpcStream: async () => true,
+      connectFixSession: async () => {},
+      sendFixMessage: async () => {},
+      disconnectFixSession: async () => true,
+    };
+    setTimeout(() => controller.abort(), 10);
+    const res = await executeWorkflow(
+      {
+        schema_version: 1,
+        nodes: [
+          { id: 's', type: 'start', position: { x: 0, y: 0 }, data: { label: 'Start' } },
+          { id: 'st', type: 'grpc_stream', position: { x: 200, y: 0 }, data: { label: 'Stream', endpoint_id: 'ep_stream' } },
+          { id: 'h', type: 'http_request', position: { x: 200, y: 200 }, data: { label: 'H', endpoint_id: 'ep_http' } },
+        ],
+        edges: [
+          { id: 'e1', source: 's', target: 'st', sourceHandle: 'next', targetHandle: 'in' },
+          { id: 'e2', source: 's', target: 'h', sourceHandle: 'next', targetHandle: 'in' },
+        ],
+      },
+      { mode: 'test', envVariables: {}, adapter, signal: controller.signal, onEvent: (ev) => events.push(ev) }
+    );
+    assert.equal(res.status, 'stopped');
+    assert.equal(streamStarted, false);
+    assert.equal(httpCalls, 1);
+    assert.equal(res.variables['late'], undefined);
+    assert.ok(!events.some((ev) => ev.type === 'step_completed' && (ev as any).step.nodeId === 'h'), 'no HTTP step published after Stop');
+  });
+
+  it('a later pm.variables.set in the chain beats an earlier environment write for the send', async () => {
+    const collection = {
+      id: 'col-1',
+      name: 'Payments',
+      settings: { scripts: { pre_request: { code: 'pm.environment.set("X", "env");', priority: 1 } } },
+    } as any;
+    const seen: string[] = [];
+    const adapter: WorkflowExecutorAdapter = {
+      resolveEndpoint: async () => ({
+        endpoint: makeEndpoint('ep', 'http', {
+          method: 'GET',
+          url: 'https://api.example.com/{{X}}',
+          pre_request_script: 'pm.variables.set("X", "local");',
+        }),
+        collection,
+        folders: [],
+      }),
+      fetchWorkflowFile: async () => {
+        throw new Error('unused');
+      },
+      executeHttp: async (req) => {
+        seen.push(req.url);
+        return { status_code: 200, status_text: 'OK', response_time_ms: 1, response_size_bytes: 0, headers: {}, body: '' };
+      },
+      executeGrpcUnary: async () => {
+        throw new Error('unused');
+      },
+      startGrpcStream: async () => {
+        throw new Error('unused');
+      },
+      cancelGrpcStream: async () => true,
+      connectFixSession: async () => {},
+      sendFixMessage: async () => {},
+      disconnectFixSession: async () => true,
+    };
+    const res = await executeWorkflow(
+      {
+        schema_version: 1,
+        nodes: [
+          { id: 's', type: 'start', position: { x: 0, y: 0 }, data: { label: 'Start' } },
+          { id: 'a', type: 'http_request', position: { x: 200, y: 0 }, data: { label: 'A', endpoint_id: 'ep' } },
+        ],
+        edges: [{ id: 'e1', source: 's', target: 'a', sourceHandle: 'next', targetHandle: 'in' }],
+      },
+      { mode: 'test', envVariables: {}, adapter, signal: new AbortController().signal }
+    );
+    assert.equal(res.status, 'passed');
+    assert.deepEqual(seen, ['https://api.example.com/local']);
+    assert.equal(res.environmentUpdates?.X ?? 'env', 'env');
+  });
+
   it('a throwing collection Pre Request script fails the node with its source', async () => {
     const collection = {
       id: 'col-1',
@@ -1018,6 +1132,7 @@ describe('workflowRunner', () => {
     const key = await subtle.importKey('raw', rawKey, 'AES-GCM', false, ['encrypt', 'decrypt']);
     let seenBody = '';
     let seenKeys: string[] = [];
+    let seenPairs: [string, string][] = [];
     const endpoints: Record<string, Endpoint> = {
       ep: makeEndpoint('ep', 'http', {
         method: 'POST',
@@ -1037,6 +1152,7 @@ describe('workflowRunner', () => {
       },
       executeHttp: async (req) => {
         seenKeys = req.query_params.map(([k]) => k);
+        seenPairs = req.query_params.map(([k, v]) => [k, v] as [string, string]);
         assert.equal(req.url.includes('?'), false, 'no inline leftovers');
         assert.equal(Object.fromEntries(req.query_params).token, 'a-b_c');
         assert.equal(req.headers['X-Payload-Format'], 'envelope-v1');
@@ -1092,6 +1208,11 @@ describe('workflowRunner', () => {
     });
     assert.equal(res.status, 'passed');
     assert.deepEqual(seenKeys, ['page', 'token', 'ts', 'sig']);
+    // The signature must be the HMAC of exactly what was sent (sig excluded, captured ts).
+    const signed = new URLSearchParams(seenPairs.filter(([k]) => k !== 'sig')).toString();
+    const hmacKey = await subtle.importKey('raw', new TextEncoder().encode('demo-secret'), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+    const expectedSig = Buffer.from(await subtle.sign('HMAC', hmacKey, new TextEncoder().encode(signed))).toString('hex');
+    assert.equal(Object.fromEntries(seenPairs).sig, expectedSig);
     assert.equal(seenBody, '{"title":"hello"}');
     assert.equal(res.variables['total'], '42');
   });
