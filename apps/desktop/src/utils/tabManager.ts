@@ -230,6 +230,7 @@ export function isConfigDirty(
       path_variables: normalizedPathVars,
       auth: normalizedAuth,
       pre_request_script: (cfg.pre_request_script || '').trim(),
+      before_response_script: (cfg.before_response_script || '').trim(),
       post_response_script: (cfg.post_response_script || cfg.post_request_script || '').trim(),
     };
   };

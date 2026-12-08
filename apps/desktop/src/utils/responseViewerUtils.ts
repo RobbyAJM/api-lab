@@ -113,6 +113,9 @@ export interface ExecutedRequestMeta {
     queryParams?: [string, string][];
     body?: string;
     bodyType?: string;
+    /** Body as written in the editor, kept only when a Pre-request script changed it (e.g. encrypted it). */
+    bodyBeforeScripts?: string;
+    bodyTypeBeforeScripts?: string;
   };
   grpc?: {
     serverAddress: string;
@@ -290,6 +293,16 @@ export function formatCopyTrace(options: FormatCopyTraceOptions): string {
     const body = executedMeta?.http?.body ?? effectiveConfig.body;
     const bodyType = executedMeta?.http?.bodyType ?? effectiveConfig.body_type;
     lines.push(formatTraceRequestBody(body, bodyType));
+    if (executedMeta?.http?.bodyBeforeScripts !== undefined) {
+      lines.push('');
+      lines.push('Request Body (before scripts):');
+      lines.push(
+        formatTraceRequestBody(
+          executedMeta.http.bodyBeforeScripts,
+          executedMeta.http.bodyTypeBeforeScripts ?? bodyType
+        )
+      );
+    }
 
     lines.push('Request Param:');
     const params = executedMeta?.http?.queryParams || effectiveConfig.query_params || [];
@@ -379,3 +392,85 @@ export function formatCopyTrace(options: FormatCopyTraceOptions): string {
   return lines.join('\n');
 }
 
+
+export interface DisplayedResponseParts {
+  /** Body to render (string for HTTP, any JSON value for gRPC). */
+  body: any;
+  /** Headers (HTTP) or metadata (gRPC) to render. */
+  headers: Record<string, string>;
+  sizeBytes: number;
+  /** A Before Response script changed this response (an original is stored). */
+  isModified: boolean;
+  /** The original wire response is being shown (Raw toggle on). */
+  showingOriginal: boolean;
+}
+
+/**
+ * Picks what the response viewer shows: the script-modified response by default, or the
+ * stored `original_response` when `showRaw` is on and one exists.
+ */
+export function selectDisplayedResponse(
+  response: HttpExecutionResponse | GrpcExecutionResponse | null | undefined,
+  showRaw: boolean
+): DisplayedResponseParts | null {
+  if (!response) return null;
+  const isHttp = 'headers' in response;
+  const original = response.original_response;
+  const isModified = Boolean(original);
+  const showingOriginal = Boolean(showRaw && original);
+  if (showingOriginal && original) {
+    return {
+      body: original.body,
+      headers: (isHttp ? (original as { headers?: Record<string, string> }).headers : (original as { metadata?: Record<string, string> }).metadata) || {},
+      sizeBytes: Number(original.response_size_bytes || 0),
+      isModified,
+      showingOriginal,
+    };
+  }
+  return {
+    body: response.body,
+    headers: (isHttp ? (response as HttpExecutionResponse).headers : (response as GrpcExecutionResponse).metadata) || {},
+    sizeBytes: Number(response.response_size_bytes || 0),
+    isModified,
+    showingOriginal: false,
+  };
+}
+
+function looksLikeJsonText(text: string): boolean {
+  const trimmed = text.trim();
+  if (!/^[[{]/.test(trimmed)) return false;
+  try {
+    JSON.parse(trimmed);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Content type the viewer formats a body with. A Before Response script may turn a
+ * `text/plain` body (e.g. a decrypted payload) into JSON without touching the header, so for a
+ * script-modified body that parses as JSON, JSON wins over the header. The Raw view
+ * (original response) keeps using the server's header.
+ */
+export function resolveViewerContentType(
+  contentType: string | undefined,
+  body: unknown,
+  parts: Pick<DisplayedResponseParts, 'isModified' | 'showingOriginal'> | null | undefined
+): string | undefined {
+  if (!parts?.isModified || parts.showingOriginal) return contentType;
+  if (typeof body === 'string' && looksLikeJsonText(body)) return 'application/json';
+  return contentType;
+}
+
+/**
+ * Executed-request fields describing the body before Pre-request scripts ran; empty when
+ * the scripts left the body and body type unchanged.
+ */
+export function bodyBeforeScriptsMeta(
+  before: { body?: string; body_type?: string },
+  sent: { body?: string; body_type?: string }
+): { bodyBeforeScripts?: string; bodyTypeBeforeScripts?: string } {
+  if ((before.body ?? '') === (sent.body ?? '') && before.body_type === sent.body_type) return {};
+  return { bodyBeforeScripts: before.body ?? '', bodyTypeBeforeScripts: before.body_type };
+}

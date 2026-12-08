@@ -228,6 +228,44 @@ export interface CollectionFolder {
   updated_at: string;
 }
 
+/** Per-phase script execution priority (lower runs first). No UI yet; read by the script pipeline. */
+export interface EndpointScriptPriorities {
+  pre_request?: number;
+  before_response?: number;
+  post_response?: number;
+}
+
+/**
+ * Script keys of an endpoint's JSONB `config`. `config` stays `Record<string, any>`;
+ * this documents the typed shape of the script fields.
+ */
+export interface EndpointScriptConfig {
+  /** Runs before the request is sent; may override method/url/body/headers (gRPC payload/metadata). */
+  pre_request_script?: string;
+  /** Runs after the response arrives, before the viewer and the post-response script; may rewrite the response. */
+  before_response_script?: string;
+  post_response_script?: string;
+  /** Legacy alias of `post_response_script`. */
+  post_request_script?: string;
+  script_priorities?: EndpointScriptPriorities;
+}
+
+/**
+ * Wire response kept next to a Before Response-modified one (`original_response`), so the
+ * viewer can show the Raw toggle. Absent when no script changed the response.
+ */
+export interface HttpOriginalResponse {
+  headers: Record<string, string>;
+  body: string;
+  response_size_bytes: number;
+}
+
+export interface GrpcOriginalResponse {
+  metadata: Record<string, string>;
+  body: any;
+  response_size_bytes: number;
+}
+
 export interface Endpoint {
   id: string;
   collection_id: string;
@@ -304,6 +342,8 @@ export interface HttpExecutionResponse {
   headers: Record<string, string>;
   body: string;
   error?: string;
+  /** Present when a Before Response script changed this response; holds the response as received. */
+  original_response?: HttpOriginalResponse;
 }
 
 export interface GrpcExecutionRequest {
@@ -325,6 +365,8 @@ export interface GrpcExecutionResponse {
   metadata: Record<string, string>;
   body: any;
   error?: string;
+  /** Present when a Before Response script changed this response; holds the response as received. */
+  original_response?: GrpcOriginalResponse;
 }
 
 export interface GrpcReflectionRequest {
@@ -607,6 +649,8 @@ export interface WorkflowNodeData {
   /** Pre-request / Post-response script overrides */
   pre_script_mode?: WorkflowScriptOverrideMode;
   override_pre_script?: string;
+  before_response_script_mode?: WorkflowScriptOverrideMode;
+  override_before_response_script?: string;
   post_script_mode?: WorkflowScriptOverrideMode;
   override_post_script?: string;
 

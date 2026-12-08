@@ -15,36 +15,109 @@ Importing Postman collection files isn't supported yet. These are the quickest r
 
 ## Scripts: what's supported
 
-Scripts are JavaScript and can use `async`/`await`. They run before the request (pre-request) and after the response (post-response) for both HTTP and gRPC.
+Scripts are JavaScript and can use `async`/`await`. Each request has three script phases, for both HTTP and gRPC (unary):
+
+| Phase | Runs | Can change |
+|---|---|---|
+| **Pre-request** | before the request is sent | the request: method, URL, body, body type, headers (gRPC: payload, metadata) |
+| **Before Response** | after the response arrives, before it is shown and before Post-response | the response body and headers (gRPC: body and metadata) |
+| **Post-response** | after Before Response | variables; tests. `pm.response` is read-only here |
+
+Script changes apply to the current send only and never change the saved request. Tests from Before Response and Post-response are reported together. Workflow request nodes run all three phases, so extraction and assertions see the response as Before Response left it.
 
 ### `pm.environment` and `pm.variables`
 
 | Call | Supported |
 |---|---|
 | `get(key)`, `set(key, value)`, `has(key)`, `toObject()` | ✅ |
-| `unset(key)`, `clear()`, `replaceIn(text)` | ❌ |
+| `replaceIn(text)`: resolves `{{NAME}}` with the sender's rules (letters, digits and `_`; exact, then lower-case, then upper-case match); unknown names stay as-is | ✅ |
+| `unset(key)`, `clear()` | ❌ |
 
 Values set by a script are saved to **your Local value** in the active environment, never to the Shared value. A login script can't overwrite a token your teammates rely on.
 
 `pm.globals` and `pm.collectionVariables` are not available. Use environment variables instead.
 
+### `pm.context`
+
+A plain object shared by every script of **one send**: Pre-request, Before Response and Post-response (in a workflow, one node execution). It can hold any value, including a `CryptoKey`. It lives in memory only, is never saved or synced, and starts empty on every send. Use it for values that must not end up in the environment, such as a per-request encryption key.
+
+```js
+pm.context.startedAt = Date.now();          // Pre-request
+console.log(Date.now() - pm.context.startedAt); // Before Response or Post-response
+```
+
 ### `pm.request`
+
+Writes in a Pre-request script are what gets sent, and what the executed-request view shows.
 
 | HTTP | gRPC |
 |---|---|
-| `url`, `method`, `body`, `body_type`, `query_params` | `server_address`, `service`, `method`, `payload` |
-| `headers` as an object, or `headers.get(name)`, `headers.set(name, value)`, `headers.add(name, value)` | `metadata` as an object, or `metadata.get(name)`, `metadata.set(name, value)` |
+| `method` (upper-cased), `url`, `bodyType` (`none`, `json`, `text`, `form`, `multipart`, `binary`), `query_params`, `auth` | `server_address`, `service`, `method`, `use_tls` |
+| `body = "text"` or `body = { ... }` (an object becomes JSON and sets `bodyType` to `json` when it was `none`; on a `form` body it is URL-encoded) | `payload` (alias `body`): mutate it or assign an object or JSON text |
+| `body.raw`, `body.mode` (`none`, `raw`, `urlencoded`, `formdata`, `file`), `body.urlencoded`, `body.formdata` | |
+| `body.update(text)`, `body.update({ mode: 'raw', raw, options: { raw: { language } } })`, `body.update({ mode: 'urlencoded', urlencoded: [{ key, value }] })`, `body.update({ mode: 'formdata', formdata: [{ key, value }] })`, `body.update({ mode: 'none' })` | |
+| `headers` as an object, or `headers.get`, `has`, `set`, `upsert({ key, value })`, `add({ key, value })`, `remove(name)`, `toObject()` | `metadata` with the same helpers |
 
-Header lookups with `get()` ignore case.
+Header and metadata helpers ignore case. `set`, `upsert` and `add` replace an existing header with the same name.
+
+#### `pm.request.url` and the query
+
+`pm.request.url` is a `String` object: `String(pm.request.url)`, template literals, `.includes()`, `.replace()` and `==` work as with a plain string (`===` against a string literal does not; compare `String(pm.request.url)`). Its text is the full URL including the query, with `{{variables}}` left in place. It is a snapshot: read `pm.request.url` again after changing the query. Assigning a string (`pm.request.url = "..."`) sets the URL, and the string's own `?query` becomes the request's query (no `?` means no query params).
+
+| Member | Does |
+|---|---|
+| `url.query.all()` | every enabled param as `{ key, value }`, in send order: the Params table rows, or the inline `?a=b` of the URL when the table is empty |
+| `url.query.get(key)`, `has(key)`, `count()`, `toObject()`, `each(fn)` | read helpers (`get` returns the first value; `toObject` keeps the last) |
+| `url.query.add({ key, value })`, `upsert({ key, value })`, `remove(key)`, `clear()` | any write replaces the sent query with exactly the resulting list (the inline `?…` is dropped, so nothing is sent twice) |
+| `url.getQueryString()` | the query as `URLSearchParams.toString()`, e.g. `page=1&limit=20` (no `?`) |
+| `url.getPath()` | the path, e.g. `/v1/items` |
+
+Query values are decoded (`a%20b` reads as `a b`) and encoded again by the sender.
+
+`{{variables}}` in the URL, headers and body are resolved **after** the Pre-request script, by the sender. `pm.request.body.raw` is therefore the unresolved text; call `pm.variables.replaceIn(...)` first if the script transforms the body (for example encrypts it). A header the script sets, such as `Content-Type: text/plain`, is sent as the only `Content-Type`; the automatic `application/json` / form type is added only when the request has none. With `bodyType = "text"` the body goes out byte-for-byte.
+
+```js
+// Pre-request: send a POST with a JSON body and a trace header
+pm.request.method = "POST";
+pm.request.body = { id: pm.variables.get("USER_ID") };
+pm.request.headers.upsert({ key: "X-Trace-Id", value: crypto.randomUUID() });
+pm.request.headers.remove("X-Debug");
+```
 
 ### `pm.response`
 
 | Property | Supported |
 |---|---|
-| `code`, `status`, `responseTime`, `headers` (plain object; gRPC metadata for gRPC) | ✅ |
+| `code`, `status`, `responseTime`, `responseSize`, `body` | ✅ |
+| `headers` (gRPC metadata for gRPC; also `pm.response.metadata`) with `get`, `has`, `toObject()` | ✅ |
 | `json()`, `text()` | ✅ |
 | `pm.response.to.have.status(code or text)` (also `.not`) | ✅ |
+| Before Response only: `body = "text" \| { ... }`, `setBody(x)`, `headers['X'] = v`, `headers.upsert / set / add / remove` | ✅ |
 | `pm.response.to.be.ok`, `pm.response.to.have.header()`, `pm.response.to.have.jsonBody()` | ❌ Use `pm.expect(pm.response.code).to.equal(200)` |
+
+In Before Response an object body becomes JSON text for HTTP (gRPC keeps the message object) and the response size is recomputed. The response viewer shows the modified response with a **Modified by script** badge; **Raw** shows it as received.
+
+```js
+// Before Response: hide a token before it is shown, tested or extracted
+const data = pm.response.json();
+data.token = "***";
+pm.response.body = data;
+pm.response.headers.upsert({ key: "X-Masked", value: "true" });
+```
+
+### End-to-end encryption in scripts
+
+Scripts can use WebCrypto (`await crypto.subtle.*`, `crypto.getRandomValues`, `TextEncoder`, `btoa`/`atob`) in every phase, in the request editors and the workflow runner. Scripts can't use `export` / `import`; define helpers inside the script and share them, together with keys, through `pm.context` (functions, async functions and `CryptoKey` objects work across phases of the same send).
+
+Three example snippets show the pattern:
+
+| Snippet | Phase | What it does |
+|---|---|---|
+| **Encrypt body (AES-GCM, shared key)** | Pre-request | Imports a 32-byte key from `pm.environment.get("ENCRYPTION_KEY")` (standard base64), resolves `{{variables}}` with `pm.variables.replaceIn`, and replaces the body with `{ "iv": "<base64>", "data": "<base64>" }`, `Content-Type: application/json` and `X-Payload-Format: envelope-v1`. The key and helpers are cached in `pm.context.crypto`. |
+| **Decrypt response (AES-GCM)** | Before Response | If the response JSON is an object with string `iv` and `data`, decrypts it with the cached key and calls `pm.response.setBody(...)`. Anything else (plain JSON, text, empty or 204 bodies) passes through untouched. |
+| **Sign query string (HMAC-SHA256)** | Pre-request | Upserts a `ts` param, sorts the params, HMACs the query string with `pm.environment.get("SIGNING_SECRET")` and adds a `sig` param. The sent query is exactly the signed list. |
+
+The decrypted JSON is shown pretty-printed (even if the server's `Content-Type` is `text/plain`), Post-response tests and workflow extraction see it, and **Raw** shows the body as received. Copy Trace includes the request body before scripts next to the body that was sent.
 
 ### `pm.test` and `pm.expect`
 

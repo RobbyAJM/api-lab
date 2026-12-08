@@ -45,12 +45,7 @@ import { VariableInput } from '../common/VariableInput';
 import { JavaScriptEditor } from '../common/JavaScriptEditor';
 import { JsonEditor } from '../common/JsonEditor';
 import { ResponsePathCombobox } from './ResponsePathCombobox';
-import {
-  GRPC_POST_SNIPPETS,
-  GRPC_PRE_SNIPPETS,
-  HTTP_POST_SNIPPETS,
-  HTTP_PRE_SNIPPETS,
-} from '../request/ScriptEditorPane';
+import { SCRIPT_SUB_TABS, getScriptSnippets } from '../request/ScriptEditorPane';
 import {
   createWorkflowId,
   formatEndpointSummaryTarget,
@@ -82,6 +77,7 @@ import {
   rememberInspectorTab,
   resolveRequestedInspectorTab,
   saveInspectorTabMemory,
+  type InspectorScriptSubTab,
   type InspectorTabMemory,
 } from '../../utils/workflowInspectorMemory';
 
@@ -235,7 +231,7 @@ const WorkflowInspectorPanelBody: React.FC<
 }) => {
   const [tab, setTab] = useState<WorkflowInspectorTab>('config');
   const [inputSubTab, setInputSubTab] = useState<InspectorInputSubTab>('body');
-  const [scriptSubTab, setScriptSubTab] = useState<'pre' | 'post'>('pre');
+  const [scriptSubTab, setScriptSubTab] = useState<InspectorScriptSubTab>('pre');
 
   // Last opened tab / sub-tab per (workflow, node), persisted to localStorage.
   const tabMemoryRef = useRef<InspectorTabMemory | null>(null);
@@ -260,7 +256,7 @@ const WorkflowInspectorPanelBody: React.FC<
     setInputSubTab(next);
     rememberTab({ tab: 'inputs', inputSubTab: next });
   };
-  const selectScriptSubTab = (next: 'pre' | 'post') => {
+  const selectScriptSubTab = (next: InspectorScriptSubTab) => {
     setScriptSubTab(next);
     rememberTab({ tab: 'scripts', scriptSubTab: next });
   };
@@ -902,7 +898,10 @@ const WorkflowInspectorPanelBody: React.FC<
       boundEndpoint?.config?.post_request_script ||
       ''
   );
+  const inheritedBeforeResponseScript = String(boundEndpoint?.config?.before_response_script || '');
   const preScriptMode: WorkflowScriptOverrideMode = data.pre_script_mode || 'inherit';
+  const beforeResponseScriptMode: WorkflowScriptOverrideMode =
+    data.before_response_script_mode || 'inherit';
   const postScriptMode: WorkflowScriptOverrideMode = data.post_script_mode || 'inherit';
   const tabCounts = getInspectorTabCounts(node.type, data);
   const varsAssertCounts = countVarsAndAsserts(node.type, data);
@@ -2177,61 +2176,64 @@ const WorkflowInspectorPanelBody: React.FC<
           <div className="space-y-3">
             {/* Pre / Post Sub-Tab Switcher */}
             <div className="flex items-center gap-1 border-b border-zinc-800/80 pb-2">
-              <button
-                type="button"
-                onClick={() => selectScriptSubTab('pre')}
-                className={`px-2.5 py-1 rounded-[4px] text-[11px] font-medium flex items-center gap-1.5 transition-colors ${
-                  scriptSubTab === 'pre'
-                    ? 'bg-zinc-800 text-zinc-100'
-                    : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-900'
-                }`}
-              >
-                <span>Pre-request</span>
-                {preScriptMode !== 'inherit' && (
-                  <span className="w-1.5 h-1.5 rounded-full bg-primary" />
-                )}
-              </button>
-              <button
-                type="button"
-                onClick={() => selectScriptSubTab('post')}
-                className={`px-2.5 py-1 rounded-[4px] text-[11px] font-medium flex items-center gap-1.5 transition-colors ${
-                  scriptSubTab === 'post'
-                    ? 'bg-zinc-800 text-zinc-100'
-                    : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-900'
-                }`}
-              >
-                <span>Post-response</span>
-                {postScriptMode !== 'inherit' && (
-                  <span className="w-1.5 h-1.5 rounded-full bg-primary" />
-                )}
-              </button>
+              {SCRIPT_SUB_TABS.map((sub) => {
+                const subMode =
+                  sub.id === 'pre'
+                    ? preScriptMode
+                    : sub.id === 'before-response'
+                    ? beforeResponseScriptMode
+                    : postScriptMode;
+                return (
+                  <button
+                    key={sub.id}
+                    type="button"
+                    onClick={() => selectScriptSubTab(sub.id)}
+                    className={`px-2.5 py-1 rounded-[4px] text-[11px] font-medium flex items-center gap-1.5 transition-colors ${
+                      scriptSubTab === sub.id
+                        ? 'bg-zinc-800 text-zinc-100'
+                        : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-900'
+                    }`}
+                  >
+                    <span>{sub.label}</span>
+                    {subMode !== 'inherit' && <span className="w-1.5 h-1.5 rounded-full bg-primary" />}
+                  </button>
+                );
+              })}
             </div>
 
             {(() => {
               const isPre = scriptSubTab === 'pre';
-              const mode = isPre ? preScriptMode : postScriptMode;
-              const inherited = isPre ? inheritedPreScript : inheritedPostScript;
-              const value = isPre ? data.override_pre_script || '' : data.override_post_script || '';
-              const snippets =
-                node.type === 'http_request'
-                  ? isPre
-                    ? HTTP_PRE_SNIPPETS
-                    : HTTP_POST_SNIPPETS
-                  : isPre
-                  ? GRPC_PRE_SNIPPETS
-                  : GRPC_POST_SNIPPETS;
+              const isBeforeResponse = scriptSubTab === 'before-response';
+              const mode = isPre ? preScriptMode : isBeforeResponse ? beforeResponseScriptMode : postScriptMode;
+              const inherited = isPre
+                ? inheritedPreScript
+                : isBeforeResponse
+                ? inheritedBeforeResponseScript
+                : inheritedPostScript;
+              const value = isPre
+                ? data.override_pre_script || ''
+                : isBeforeResponse
+                ? data.override_before_response_script || ''
+                : data.override_post_script || '';
+              const phaseLabel =
+                SCRIPT_SUB_TABS.find((t) => t.id === scriptSubTab)?.label ?? 'Pre-request';
+              const snippets = getScriptSnippets(node.type === 'http_request' ? 'http' : 'grpc', scriptSubTab);
+              const modeKey = isPre
+                ? 'pre_script_mode'
+                : isBeforeResponse
+                ? 'before_response_script_mode'
+                : 'post_script_mode';
+              const valueKey = isPre
+                ? 'override_pre_script'
+                : isBeforeResponse
+                ? 'override_before_response_script'
+                : 'override_post_script';
 
               const setMode = (nextMode: WorkflowScriptOverrideMode) => {
-                onUpdateNodeData(
-                  node.id,
-                  isPre ? { pre_script_mode: nextMode } : { post_script_mode: nextMode }
-                );
+                onUpdateNodeData(node.id, { [modeKey]: nextMode } as Partial<WorkflowNodeData>);
               };
               const setVal = (nextVal: string) => {
-                onUpdateNodeData(
-                  node.id,
-                  isPre ? { override_pre_script: nextVal } : { override_post_script: nextVal }
-                );
+                onUpdateNodeData(node.id, { [valueKey]: nextVal } as Partial<WorkflowNodeData>);
               };
 
               return (
@@ -2270,12 +2272,7 @@ const WorkflowInspectorPanelBody: React.FC<
                           <button
                             type="button"
                             onClick={() =>
-                              onUpdateNodeData(
-                                node.id,
-                                isPre
-                                  ? { pre_script_mode: 'override', override_pre_script: inherited }
-                                  : { post_script_mode: 'override', override_post_script: inherited }
-                              )
+                              onUpdateNodeData(node.id, { [modeKey]: 'override', [valueKey]: inherited } as Partial<WorkflowNodeData>)
                             }
                             className="text-[10px] text-primary hover:underline"
                           >
@@ -2291,7 +2288,7 @@ const WorkflowInspectorPanelBody: React.FC<
 
                   {mode === 'disable' && (
                     <p className="text-[11px] text-zinc-400 bg-zinc-900/60 border border-zinc-800 rounded-[4px] px-2.5 py-2">
-                      Endpoint {isPre ? 'Pre-request' : 'Post-response'} script is disabled for this
+                      Endpoint {phaseLabel} script is disabled for this
                       workflow step.
                     </p>
                   )}
@@ -2319,7 +2316,9 @@ const WorkflowInspectorPanelBody: React.FC<
                           onChange={setVal}
                           placeholder={
                             isPre
-                              ? '// Mutate pm.request.headers or pm.variables.set(...)'
+                              ? '// Override pm.request (method, url, body, headers) or pm.variables.set(...)'
+                              : isBeforeResponse
+                              ? '// Rewrite pm.response.body / headers before assertions and extraction'
                               : '// Run pm.test(...) or extract variables from pm.response.json()'
                           }
                         />

@@ -12,6 +12,11 @@ import {
   type WorkflowExecutorAdapter,
   type WorkflowRuntimeEvent,
 } from './workflowRunner.ts';
+import {
+  DECRYPT_RESPONSE_SNIPPET_CODE,
+  ENCRYPT_BODY_SNIPPET_CODE,
+  SIGN_QUERY_SNIPPET_CODE,
+} from './scriptCryptoSnippets.ts';
 
 function makeEndpoint(id: string, protocol: Endpoint['protocol'], config: Record<string, any>): Endpoint {
   return {
@@ -700,6 +705,245 @@ describe('workflowRunner', () => {
     // gRPC pre-script received variable written by HTTP pre-script, and disabled failing endpoint post-script!
     assert.equal(seenGrpcMeta[0]['x-sig'], 'abc123');
     assert.equal(seenGrpcMeta[0]['x-base-pre'], undefined);
+  });
+
+  it('runs Pre Request overrides and the Before Response phase so extraction and post-scripts see the modified response', async () => {
+    const seen: { method: string; body?: string; bodyType?: string }[] = [];
+    const endpoints: Record<string, Endpoint> = {
+      ep_http: makeEndpoint('ep_http', 'http', {
+        method: 'GET',
+        url: 'https://api.example.com/items',
+        pre_request_script: 'pm.request.method = "post"; pm.request.body = { q: 1 };',
+        before_response_script:
+          'const d = pm.response.json(); pm.response.body = { wrapped: d.secret }; pm.response.headers.upsert({ key: "x-mod", value: "1" }); pm.test("BR test", () => pm.expect(pm.response.code).to.equal(200));',
+        post_response_script:
+          'pm.test("Post sees modified", () => pm.expect(pm.response.json().wrapped).to.equal("s3"));',
+      }),
+      ep_grpc: makeEndpoint('ep_grpc', 'grpc', {
+        server_address: 'localhost:50051',
+        service: 'svc.Demo',
+        method: 'Ping',
+        stream_type: 'unary',
+        payload: {},
+        before_response_script: 'pm.response.setBody({ masked: true });',
+      }),
+    };
+    const adapter: WorkflowExecutorAdapter = {
+      resolveEndpoint: async (id) => (endpoints[id] ? { endpoint: endpoints[id] } : null),
+      fetchWorkflowFile: async () => {
+        throw new Error('unused');
+      },
+      executeHttp: async (req) => {
+        seen.push({ method: req.method, body: req.body, bodyType: req.body_type });
+        return {
+          status_code: 200,
+          status_text: 'OK',
+          response_time_ms: 1,
+          response_size_bytes: 15,
+          headers: {},
+          body: '{"secret":"s3"}',
+        };
+      },
+      executeGrpcUnary: async () => ({
+        status_code: 0,
+        status_message: 'OK',
+        response_time_ms: 1,
+        response_size_bytes: 5,
+        metadata: {},
+        body: { token: 'raw' },
+      }),
+      startGrpcStream: async () => {
+        throw new Error('unused');
+      },
+      cancelGrpcStream: async () => true,
+      connectFixSession: async () => {},
+      sendFixMessage: async () => {},
+      disconnectFixSession: async () => true,
+    };
+    const definition: WorkflowDefinition = {
+      schema_version: 1,
+      nodes: [
+        { id: 's', type: 'start', position: { x: 0, y: 0 }, data: { label: 'Start' } },
+        {
+          id: 'h',
+          type: 'http_request',
+          position: { x: 200, y: 0 },
+          data: {
+            label: 'HTTP',
+            endpoint_id: 'ep_http',
+            extractors: [{ id: 'x', variable: 'wrapped_val', source: 'body.json.wrapped' }],
+          },
+        },
+        {
+          id: 'g',
+          type: 'grpc_unary',
+          position: { x: 400, y: 0 },
+          data: {
+            label: 'gRPC',
+            endpoint_id: 'ep_grpc',
+            extractors: [{ id: 'y', variable: 'masked', source: 'body.json.masked' }],
+          },
+        },
+      ],
+      edges: [
+        { id: 'e1', source: 's', target: 'h', sourceHandle: 'next', targetHandle: 'in' },
+        { id: 'e2', source: 'h', target: 'g', sourceHandle: 'success', targetHandle: 'in' },
+      ],
+    };
+    const res = await executeWorkflow(definition, {
+      mode: 'test',
+      envVariables: {},
+      adapter,
+      signal: new AbortController().signal,
+    });
+    assert.equal(res.status, 'passed');
+    assert.deepEqual(seen[0], { method: 'POST', body: '{"q":1}', bodyType: 'json' });
+    assert.equal(res.variables['wrapped_val'], 's3');
+    assert.equal(res.variables['masked'], 'true');
+    assert.equal(res.passedAssertions, 2);
+  });
+
+  it('shares pm.context (incl. a CryptoKey) across one node execution and resets it per node', async () => {
+    const endpoints: Record<string, Endpoint> = {
+      ep: makeEndpoint('ep', 'http', {
+        method: 'POST',
+        url: 'https://api.example.com/x',
+        pre_request_script:
+          'pm.variables.set("fresh_" + pm.variables.get("RUN"), String(Object.keys(pm.context).length)); pm.context.key = await crypto.subtle.generateKey({ name: "AES-GCM", length: 128 }, false, ["encrypt"]); pm.context.n = 1;',
+        before_response_script: 'pm.context.n += 1; pm.response.setBody({ alg: pm.context.key.algorithm.name });',
+        post_response_script:
+          'pm.test("ctx", () => { pm.expect(pm.context.n).to.equal(2); pm.expect(pm.response.json().alg).to.equal("AES-GCM"); });',
+      }),
+    };
+    const adapter: WorkflowExecutorAdapter = {
+      resolveEndpoint: async (id) => (endpoints[id] ? { endpoint: endpoints[id] } : null),
+      fetchWorkflowFile: async () => {
+        throw new Error('unused');
+      },
+      executeHttp: async () => ({
+        status_code: 200,
+        status_text: 'OK',
+        response_time_ms: 1,
+        response_size_bytes: 2,
+        headers: {},
+        body: 'x',
+      }),
+      executeGrpcUnary: async () => {
+        throw new Error('unused');
+      },
+      startGrpcStream: async () => {
+        throw new Error('unused');
+      },
+      cancelGrpcStream: async () => true,
+      connectFixSession: async () => {},
+      sendFixMessage: async () => {},
+      disconnectFixSession: async () => true,
+    };
+    const definition: WorkflowDefinition = {
+      schema_version: 1,
+      nodes: [
+        { id: 's', type: 'start', position: { x: 0, y: 0 }, data: { label: 'Start' } },
+        { id: 'a', type: 'http_request', position: { x: 200, y: 0 }, data: { label: 'A', endpoint_id: 'ep' } },
+        { id: 'b', type: 'http_request', position: { x: 400, y: 0 }, data: { label: 'B', endpoint_id: 'ep' } },
+      ],
+      edges: [
+        { id: 'e1', source: 's', target: 'a', sourceHandle: 'next', targetHandle: 'in' },
+        { id: 'e2', source: 'a', target: 'b', sourceHandle: 'success', targetHandle: 'in' },
+      ],
+    };
+    const res = await executeWorkflow(definition, {
+      mode: 'test',
+      envVariables: { RUN: 'r' },
+      adapter,
+      signal: new AbortController().signal,
+    });
+    assert.equal(res.status, 'passed');
+    assert.equal(res.passedAssertions, 2);
+    assert.equal(res.variables['fresh_r'], '0', 'each node starts with an empty pm.context');
+  });
+
+  it('runs the example crypto snippets end to end (query signed, body sealed, response decrypted, extraction sees JSON)', async () => {
+    const subtle = globalThis.crypto.subtle;
+    const rawKey = new Uint8Array(Array.from({ length: 32 }, (_, i) => 32 - i));
+    const key = await subtle.importKey('raw', rawKey, 'AES-GCM', false, ['encrypt', 'decrypt']);
+    let seenBody = '';
+    let seenKeys: string[] = [];
+    const endpoints: Record<string, Endpoint> = {
+      ep: makeEndpoint('ep', 'http', {
+        method: 'POST',
+        url: 'https://api.example.com/v1/notes?token={{TOKEN}}&page=1',
+        query_params: [['token', '{{TOKEN}}', '', true], ['page', '1', '', true]],
+        body: '{"title":"{{TITLE}}"}',
+        body_type: 'json',
+        // Two snippets in one script: each in its own block so their consts don't collide.
+        pre_request_script: `{\n${SIGN_QUERY_SNIPPET_CODE}\n}\n{\n${ENCRYPT_BODY_SNIPPET_CODE}\n}`,
+        before_response_script: DECRYPT_RESPONSE_SNIPPET_CODE,
+      }),
+    };
+    const adapter: WorkflowExecutorAdapter = {
+      resolveEndpoint: async (id) => (endpoints[id] ? { endpoint: endpoints[id] } : null),
+      fetchWorkflowFile: async () => {
+        throw new Error('unused');
+      },
+      executeHttp: async (req) => {
+        seenKeys = req.query_params.map(([k]) => k);
+        assert.equal(req.url.includes('?'), false, 'no inline leftovers');
+        assert.equal(Object.fromEntries(req.query_params).token, 'a-b_c');
+        assert.equal(req.headers['X-Payload-Format'], 'envelope-v1');
+        const envelope = JSON.parse(String(req.body));
+        seenBody = new TextDecoder().decode(
+          await subtle.decrypt({ name: 'AES-GCM', iv: Buffer.from(envelope.iv, 'base64') }, key, Buffer.from(envelope.data, 'base64'))
+        );
+        const iv = globalThis.crypto.getRandomValues(new Uint8Array(12));
+        const data = await subtle.encrypt({ name: 'AES-GCM', iv }, key, new TextEncoder().encode('{"total":42}'));
+        return {
+          status_code: 200,
+          status_text: 'OK',
+          response_time_ms: 1,
+          response_size_bytes: 1,
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ iv: Buffer.from(iv).toString('base64'), data: Buffer.from(data).toString('base64') }),
+        };
+      },
+      executeGrpcUnary: async () => {
+        throw new Error('unused');
+      },
+      startGrpcStream: async () => {
+        throw new Error('unused');
+      },
+      cancelGrpcStream: async () => true,
+      connectFixSession: async () => {},
+      sendFixMessage: async () => {},
+      disconnectFixSession: async () => true,
+    };
+    const definition: WorkflowDefinition = {
+      schema_version: 1,
+      nodes: [
+        { id: 's', type: 'start', position: { x: 0, y: 0 }, data: { label: 'Start' } },
+        {
+          id: 'h',
+          type: 'http_request',
+          position: { x: 200, y: 0 },
+          data: { label: 'Notes', endpoint_id: 'ep', extractors: [{ id: 'x', variable: 'total', source: 'body.json.total' }] },
+        },
+      ],
+      edges: [{ id: 'e1', source: 's', target: 'h', sourceHandle: 'next', targetHandle: 'in' }],
+    };
+    const res = await executeWorkflow(definition, {
+      mode: 'test',
+      envVariables: {
+        ENCRYPTION_KEY: Buffer.from(rawKey).toString('base64'),
+        SIGNING_SECRET: 'demo-secret',
+        TOKEN: 'a-b_c',
+        TITLE: 'hello',
+      },
+      adapter,
+      signal: new AbortController().signal,
+    });
+    assert.equal(res.status, 'passed');
+    assert.deepEqual(seenKeys, ['page', 'token', 'ts', 'sig']);
+    assert.equal(seenBody, '{"title":"hello"}');
+    assert.equal(res.variables['total'], '42');
   });
 
   it('routes to failure branch when an overridden pre-request script throws', async () => {

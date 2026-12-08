@@ -26,6 +26,10 @@ export type ScriptContext =
   | 'grpc-pre'
   /** gRPC request post-response script. */
   | 'grpc-post'
+  /** HTTP request Before Response script (`runBeforeResponseHook`): writable `pm.response`. */
+  | 'http-before-response'
+  /** gRPC request Before Response script: writable `pm.response` body and metadata. */
+  | 'grpc-before-response'
   /** Workflow assert / condition / transform scripts (`evaluateAssertions` -> `runAfterHook`). */
   | 'workflow-script'
   /** Workflow evaluate node script (`executeEvaluateScript`). */
@@ -70,10 +74,28 @@ export interface ScriptCompletionOptions {
 // ---------------------------------------------------------------------------
 
 /** Contexts running through `hookRunner.ts` (full `pm` with `pm.request` and Chai-style expect). */
-const HOOK: readonly ScriptContext[] = ['http-pre', 'http-post', 'grpc-pre', 'grpc-post', 'workflow-script'];
-const HTTP_REQUEST: readonly ScriptContext[] = ['http-pre', 'http-post', 'workflow-script'];
-const GRPC_REQUEST: readonly ScriptContext[] = ['grpc-pre', 'grpc-post'];
-const HOOK_RESPONSE: readonly ScriptContext[] = ['http-post', 'grpc-post', 'workflow-script'];
+const HOOK: readonly ScriptContext[] = [
+  'http-pre',
+  'http-before-response',
+  'http-post',
+  'grpc-pre',
+  'grpc-before-response',
+  'grpc-post',
+  'workflow-script',
+];
+const HTTP_REQUEST: readonly ScriptContext[] = ['http-pre', 'http-before-response', 'http-post', 'workflow-script'];
+/** HTTP request members of real request scripts (not the workflow assert stand-in request). */
+const HTTP_ONLY: readonly ScriptContext[] = ['http-pre', 'http-before-response', 'http-post'];
+const GRPC_REQUEST: readonly ScriptContext[] = ['grpc-pre', 'grpc-before-response', 'grpc-post'];
+const HOOK_RESPONSE: readonly ScriptContext[] = [
+  'http-before-response',
+  'http-post',
+  'grpc-before-response',
+  'grpc-post',
+  'workflow-script',
+];
+/** Before Response scripts: `pm.response` is writable. */
+const BEFORE_RESPONSE: readonly ScriptContext[] = ['http-before-response', 'grpc-before-response'];
 /** Scripts run in the evaluate sandbox (Evaluate nodes and Custom Display scripts). */
 const EVALUATE: readonly ScriptContext[] = ['workflow-evaluate', 'workflow-display'];
 const ANY_RESPONSE: readonly ScriptContext[] = [...HOOK_RESPONSE, ...EVALUATE];
@@ -88,6 +110,7 @@ function variableStore(root: 'pm.variables' | 'pm.environment', scope: string): 
     { path: `${root}.set`, kind: 'method', signature: 'set(key: string, value: any): void', doc: `Writes a variable as a string; persisted to the ${scope}.` },
     { path: `${root}.has`, kind: 'method', signature: 'has(key: string): boolean', doc: 'True when the variable is defined.' },
     { path: `${root}.toObject`, kind: 'method', signature: 'toObject(): Record<string, string>', doc: 'Copy of every variable as a plain object.' },
+    { path: `${root}.replaceIn`, kind: 'method', signature: 'replaceIn(text: string): string', doc: 'Resolves {{NAME}} like the sender does; unknown names stay as-is. Use before encrypting a body.', contexts: HOOK },
   ];
 }
 
@@ -201,34 +224,75 @@ export const BUILTIN_SCRIPT_COMPLETIONS: readonly ScriptCompletionEntry[] = [
   ...evaluateExpectEntries(),
 
   // pm.request (HTTP) --------------------------------------------------------
-  { path: 'pm.request', kind: 'namespace', signature: 'pm.request', doc: 'Outgoing request; mutations in pre-request scripts are sent.', contexts: HOOK },
-  { path: 'pm.request.url', kind: 'property', signature: 'url: string', doc: 'Request URL.', contexts: HTTP_REQUEST },
-  { path: 'pm.request.method', kind: 'property', signature: 'method: string', doc: 'HTTP method.', contexts: HTTP_REQUEST },
-  { path: 'pm.request.headers', kind: 'namespace', signature: 'headers: Record<string, string>', doc: 'Request headers; assign keys or use get / set / add.', contexts: HTTP_REQUEST },
+  { path: 'pm.context', kind: 'property', signature: 'context: Record<string, any>', doc: 'Per-send, in-memory object shared by the Pre-request, Before Response and Post-response scripts of one send (any value, e.g. a CryptoKey). Never saved.', contexts: HOOK },
+  { path: 'pm.request', kind: 'namespace', signature: 'pm.request', doc: 'Outgoing request; writes in pre-request scripts change what is sent (this send only).', contexts: HOOK },
+  { path: 'pm.request.url', kind: 'namespace', signature: 'url: String (+ query, getQueryString(), getPath())', doc: 'Request URL with its query. Behaves like a string (String(url), templates, .includes); assigning a string sets the URL and its query.', contexts: HTTP_REQUEST },
+  { path: 'pm.request.url.query', kind: 'namespace', signature: 'query', doc: 'Query params in send order (inline URL and table rows); writes replace the sent query exactly.', contexts: HTTP_ONLY },
+  { path: 'pm.request.url.query.all', kind: 'method', signature: 'all(): { key, value }[]', doc: 'Every enabled param, in send order.', contexts: HTTP_ONLY },
+  { path: 'pm.request.url.query.get', kind: 'method', signature: 'get(key: string): string | undefined', doc: 'First value for the key.', contexts: HTTP_ONLY },
+  { path: 'pm.request.url.query.has', kind: 'method', signature: 'has(key: string): boolean', doc: 'True when the key is present.', contexts: HTTP_ONLY },
+  { path: 'pm.request.url.query.toObject', kind: 'method', signature: 'toObject(): Record<string, string>', doc: 'Params as an object (last value wins for repeated keys).', contexts: HTTP_ONLY },
+  { path: 'pm.request.url.query.count', kind: 'method', signature: 'count(): number', doc: 'Number of params.', contexts: HTTP_ONLY },
+  { path: 'pm.request.url.query.each', kind: 'method', signature: 'each(fn: ({ key, value }, index) => void): void', doc: 'Calls fn for every param.', contexts: HTTP_ONLY },
+  { path: 'pm.request.url.query.add', kind: 'method', signature: 'add({ key, value }): void', doc: 'Appends a param.', contexts: HTTP_ONLY },
+  { path: 'pm.request.url.query.upsert', kind: 'method', signature: 'upsert({ key, value }): void', doc: 'Sets the first param with that key (drops repeats) or appends it.', contexts: HTTP_ONLY },
+  { path: 'pm.request.url.query.remove', kind: 'method', signature: 'remove(key: string): void', doc: 'Removes every param with that key.', contexts: HTTP_ONLY },
+  { path: 'pm.request.url.query.clear', kind: 'method', signature: 'clear(): void', doc: 'Removes all params.', contexts: HTTP_ONLY },
+  { path: 'pm.request.url.getQueryString', kind: 'method', signature: 'getQueryString(): string', doc: 'Query as URLSearchParams.toString() (e.g. page=1&limit=20), without "?".', contexts: HTTP_ONLY },
+  { path: 'pm.request.url.getPath', kind: 'method', signature: 'getPath(): string', doc: 'Path of the URL (e.g. /v1/items).', contexts: HTTP_ONLY },
+  { path: 'pm.request.method', kind: 'property', signature: 'method: string', doc: 'HTTP method (writable in pre-request; upper-cased).', contexts: HTTP_REQUEST },
+  { path: 'pm.request.headers', kind: 'namespace', signature: 'headers: Record<string, string>', doc: 'Request headers; assign keys or use get / upsert / add / remove.', contexts: HTTP_REQUEST },
   { path: 'pm.request.headers.get', kind: 'method', signature: 'get(name: string): string | undefined', doc: 'Case-insensitive header lookup.', contexts: HTTP_REQUEST },
-  { path: 'pm.request.headers.set', kind: 'method', signature: 'set(name: string, value: any): void', doc: 'Sets a header.', contexts: HTTP_REQUEST },
-  { path: 'pm.request.headers.add', kind: 'method', signature: 'add(name: string, value: any): void', doc: 'Sets a header (alias of set).', contexts: HTTP_REQUEST },
-  { path: 'pm.request.query_params', kind: 'property', signature: 'query_params: [string, string][]', doc: 'Query parameter pairs.', contexts: ['http-pre', 'http-post'] },
-  { path: 'pm.request.body', kind: 'property', signature: 'body: string', doc: 'Raw request body.', contexts: ['http-pre', 'http-post'] },
-  { path: 'pm.request.body_type', kind: 'property', signature: 'body_type: string', doc: 'Body mode (json, raw, form, ...).', contexts: ['http-pre', 'http-post'] },
-  { path: 'pm.request.auth', kind: 'property', signature: 'auth: object', doc: 'Request auth configuration.', contexts: ['http-pre', 'http-post'] },
+  { path: 'pm.request.headers.has', kind: 'method', signature: 'has(name: string): boolean', doc: 'Case-insensitive header check.', contexts: HTTP_REQUEST },
+  { path: 'pm.request.headers.set', kind: 'method', signature: 'set(name: string, value: any): void', doc: 'Sets a header, replacing any case-insensitive match.', contexts: HTTP_REQUEST },
+  { path: 'pm.request.headers.upsert', kind: 'method', signature: 'upsert({ key, value }): void', doc: 'Adds or replaces a header (case-insensitive).', contexts: HTTP_REQUEST },
+  { path: 'pm.request.headers.add', kind: 'method', signature: 'add({ key, value }): void', doc: 'Adds a header (replaces an existing one with the same name).', contexts: HTTP_REQUEST },
+  { path: 'pm.request.headers.remove', kind: 'method', signature: 'remove(name: string): void', doc: 'Removes a header (case-insensitive).', contexts: HTTP_REQUEST },
+  { path: 'pm.request.headers.toObject', kind: 'method', signature: 'toObject(): Record<string, string>', doc: 'Copy of the headers.', contexts: HTTP_REQUEST },
+  { path: 'pm.request.query_params', kind: 'property', signature: 'query_params: [string, string][]', doc: 'Query parameter pairs.', contexts: HTTP_ONLY },
+  { path: 'pm.request.bodyType', kind: 'property', signature: "bodyType: 'none' | 'json' | 'text' | 'form' | 'multipart' | 'binary'", doc: 'Body type (writable in pre-request).', contexts: HTTP_ONLY },
+  { path: 'pm.request.body', kind: 'namespace', signature: 'body: string | object (assign) / RequestBody', doc: 'Request body. Assign a string or an object (objects become JSON); read .raw / .mode; .update(...).', contexts: HTTP_ONLY },
+  { path: 'pm.request.body.raw', kind: 'property', signature: 'raw: string', doc: 'Body text as it will be sent.', contexts: HTTP_ONLY },
+  { path: 'pm.request.body.mode', kind: 'property', signature: "mode: 'none' | 'raw' | 'urlencoded' | 'formdata' | 'file'", doc: 'Postman body mode of the current body type.', contexts: HTTP_ONLY },
+  { path: 'pm.request.body.urlencoded', kind: 'property', signature: 'urlencoded: { key, value }[]', doc: 'Form fields of a form body.', contexts: HTTP_ONLY },
+  { path: 'pm.request.body.formdata', kind: 'property', signature: 'formdata: { key, value, disabled? }[]', doc: 'Fields of a multipart body.', contexts: HTTP_ONLY },
+  { path: 'pm.request.body.update', kind: 'method', signature: "update(body: string | object | { mode: 'raw' | 'urlencoded' | 'formdata' | 'none', ... }): void", doc: 'Postman-compatible body update; sets the matching body type.', contexts: HTTP_ONLY },
+  { path: 'pm.request.body_type', kind: 'property', signature: 'body_type: string', doc: 'Body type (same as bodyType).', contexts: HTTP_ONLY },
+  { path: 'pm.request.auth', kind: 'property', signature: 'auth: object', doc: 'Request auth configuration.', contexts: HTTP_ONLY },
 
   // pm.request (gRPC) --------------------------------------------------------
   { path: 'pm.request.server_address', kind: 'property', signature: 'server_address: string', doc: 'gRPC server address.', contexts: GRPC_REQUEST },
   { path: 'pm.request.service', kind: 'property', signature: 'service: string', doc: 'Fully qualified service name.', contexts: GRPC_REQUEST },
   { path: 'pm.request.method', kind: 'property', signature: 'method: string', doc: 'gRPC method name.', contexts: GRPC_REQUEST },
-  { path: 'pm.request.metadata', kind: 'namespace', signature: 'metadata: Record<string, string>', doc: 'Request metadata; assign keys or use get / set.', contexts: GRPC_REQUEST },
+  { path: 'pm.request.metadata', kind: 'namespace', signature: 'metadata: Record<string, string>', doc: 'Request metadata; assign keys or use get / upsert / add / remove.', contexts: GRPC_REQUEST },
   { path: 'pm.request.metadata.get', kind: 'method', signature: 'get(key: string): string | undefined', doc: 'Case-insensitive metadata lookup.', contexts: GRPC_REQUEST },
-  { path: 'pm.request.metadata.set', kind: 'method', signature: 'set(key: string, value: any): void', doc: 'Sets a metadata entry.', contexts: GRPC_REQUEST },
-  { path: 'pm.request.payload', kind: 'property', signature: 'payload: object', doc: 'Request message payload (mutable).', contexts: GRPC_REQUEST },
+  { path: 'pm.request.metadata.has', kind: 'method', signature: 'has(key: string): boolean', doc: 'Case-insensitive metadata check.', contexts: GRPC_REQUEST },
+  { path: 'pm.request.metadata.set', kind: 'method', signature: 'set(key: string, value: any): void', doc: 'Sets a metadata entry, replacing any case-insensitive match.', contexts: GRPC_REQUEST },
+  { path: 'pm.request.metadata.upsert', kind: 'method', signature: 'upsert({ key, value }): void', doc: 'Adds or replaces a metadata entry (case-insensitive).', contexts: GRPC_REQUEST },
+  { path: 'pm.request.metadata.add', kind: 'method', signature: 'add({ key, value }): void', doc: 'Adds a metadata entry (replaces an existing one).', contexts: GRPC_REQUEST },
+  { path: 'pm.request.metadata.remove', kind: 'method', signature: 'remove(key: string): void', doc: 'Removes a metadata entry (case-insensitive).', contexts: GRPC_REQUEST },
+  { path: 'pm.request.metadata.toObject', kind: 'method', signature: 'toObject(): Record<string, string>', doc: 'Copy of the metadata.', contexts: GRPC_REQUEST },
+  { path: 'pm.request.payload', kind: 'property', signature: 'payload: object', doc: 'Request message; mutate or assign an object / JSON text in pre-request.', contexts: GRPC_REQUEST },
+  { path: 'pm.request.body', kind: 'property', signature: 'body: object', doc: 'Alias of pm.request.payload.', contexts: GRPC_REQUEST },
   { path: 'pm.request.use_tls', kind: 'property', signature: 'use_tls: boolean', doc: 'Whether the call uses TLS.', contexts: GRPC_REQUEST },
 
   // pm.response --------------------------------------------------------------
-  { path: 'pm.response', kind: 'namespace', signature: 'pm.response', doc: 'Response of the request (or of the previous workflow node).', contexts: ANY_RESPONSE },
+  { path: 'pm.response', kind: 'namespace', signature: 'pm.response', doc: 'Response of the request (or of the previous workflow node). Writable in Before Response scripts.', contexts: ANY_RESPONSE },
   { path: 'pm.response.code', kind: 'property', signature: 'code: number', doc: 'HTTP status code (gRPC status code for gRPC).', contexts: ANY_RESPONSE },
   { path: 'pm.response.status', kind: 'property', signature: 'status: string', doc: 'Status text (gRPC status message).', contexts: ANY_RESPONSE },
   { path: 'pm.response.responseTime', kind: 'property', signature: 'responseTime: number', doc: 'Latency in milliseconds.', contexts: ANY_RESPONSE },
-  { path: 'pm.response.headers', kind: 'property', signature: 'headers: Record<string, string>', doc: 'Response headers (gRPC metadata).', contexts: ANY_RESPONSE },
+  { path: 'pm.response.responseSize', kind: 'property', signature: 'responseSize: number', doc: 'Body size in bytes.', contexts: HOOK_RESPONSE },
+  { path: 'pm.response.headers', kind: 'property', signature: 'headers: Record<string, string>', doc: 'Response headers (gRPC metadata); helpers get / has / toObject, plus upsert / set / add / remove in Before Response.', contexts: ANY_RESPONSE },
+  { path: 'pm.response.headers.get', kind: 'method', signature: 'get(name: string): string | undefined', doc: 'Case-insensitive header lookup.', contexts: HOOK_RESPONSE },
+  { path: 'pm.response.headers.has', kind: 'method', signature: 'has(name: string): boolean', doc: 'Case-insensitive header check.', contexts: HOOK_RESPONSE },
+  { path: 'pm.response.headers.toObject', kind: 'method', signature: 'toObject(): Record<string, string>', doc: 'Copy of the headers.', contexts: HOOK_RESPONSE },
+  { path: 'pm.response.headers.upsert', kind: 'method', signature: 'upsert({ key, value }): void', doc: 'Adds or replaces a response header (case-insensitive).', contexts: BEFORE_RESPONSE },
+  { path: 'pm.response.headers.set', kind: 'method', signature: 'set(name: string, value: any): void', doc: 'Sets a response header.', contexts: BEFORE_RESPONSE },
+  { path: 'pm.response.headers.add', kind: 'method', signature: 'add({ key, value }): void', doc: 'Adds a response header (replaces an existing one).', contexts: BEFORE_RESPONSE },
+  { path: 'pm.response.headers.remove', kind: 'method', signature: 'remove(name: string): void', doc: 'Removes a response header (case-insensitive).', contexts: BEFORE_RESPONSE },
+  { path: 'pm.response.metadata', kind: 'property', signature: 'metadata: Record<string, string>', doc: 'gRPC response metadata (same helpers as headers).', contexts: ['grpc-before-response', 'grpc-post'] },
+  { path: 'pm.response.body', kind: 'property', signature: 'body: string | object', doc: 'Response body (text for HTTP, message for gRPC). Assignable in Before Response.', contexts: HOOK_RESPONSE },
+  { path: 'pm.response.setBody', kind: 'method', signature: 'setBody(body: string | object): void', doc: 'Replaces the response body (objects become JSON for HTTP); size is recomputed.', contexts: BEFORE_RESPONSE },
   { path: 'pm.response.text', kind: 'method', signature: 'text(): string', doc: 'Body as text.', contexts: ANY_RESPONSE },
   { path: 'pm.response.json', kind: 'method', signature: 'json(): any', doc: 'Body parsed as JSON.', contexts: ANY_RESPONSE },
   { path: 'pm.response.to', kind: 'namespace', signature: 'to', doc: 'Response assertions, e.g. pm.response.to.have.status(200).', contexts: HOOK_RESPONSE },
@@ -239,8 +303,8 @@ export const BUILTIN_SCRIPT_COMPLETIONS: readonly ScriptCompletionEntry[] = [
 
   // Raw hook `response` global ----------------------------------------------
   { path: 'response.status_code', kind: 'property', signature: 'status_code: number', doc: 'Status code.', contexts: HOOK_RESPONSE },
-  { path: 'response.headers', kind: 'property', signature: 'headers: Record<string, string>', doc: 'Response headers.', contexts: ['http-post', 'workflow-script'] },
-  { path: 'response.body', kind: 'property', signature: 'body: string | object', doc: 'Raw body.', contexts: HOOK_RESPONSE },
+  { path: 'response.headers', kind: 'property', signature: 'headers: Record<string, string>', doc: 'Response headers.', contexts: ['http-before-response', 'http-post', 'workflow-script'] },
+  { path: 'response.body', kind: 'property', signature: 'body: string | object', doc: 'Raw body (assignable in Before Response).', contexts: HOOK_RESPONSE },
   { path: 'response.response_time_ms', kind: 'property', signature: 'response_time_ms: number', doc: 'Latency in milliseconds.', contexts: HOOK_RESPONSE },
 
   // Evaluate `request` binding ----------------------------------------------

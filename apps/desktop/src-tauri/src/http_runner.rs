@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::time::Instant;
-use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
+use reqwest::header::{HeaderMap, HeaderName, HeaderValue, CONTENT_TYPE};
 use reqwest::Method;
 use rust_core::dto::{HttpExecutionRequest, HttpExecutionResponse};
 use rust_core::variable::substitute_variables;
@@ -209,6 +209,8 @@ pub async fn run_http(
             header_map.insert(name, val);
         }
     }
+    // A Content-Type the user (or a script) set wins: the body-type default is only a fallback.
+    let user_content_type = header_map.contains_key(CONTENT_TYPE);
     request_builder = request_builder.headers(header_map);
 
     // Apply Auth
@@ -246,15 +248,11 @@ pub async fn run_http(
     // Apply Body
     if let Some(body) = interpolated_body {
         match btype {
-            "json" => {
-                request_builder = request_builder
-                    .header("content-type", "application/json")
-                    .body(body);
-            }
-            "form" => {
-                request_builder = request_builder
-                    .header("content-type", "application/x-www-form-urlencoded")
-                    .body(body);
+            "json" | "form" => {
+                if let Some(content_type) = automatic_content_type(btype, user_content_type) {
+                    request_builder = request_builder.header(CONTENT_TYPE, content_type);
+                }
+                request_builder = request_builder.body(body);
             }
             "multipart" => {
                 let fields: Vec<serde_json::Value> = match serde_json::from_str(&body) {
@@ -314,8 +312,8 @@ pub async fn run_http(
                         };
                     }
                 };
-                if let Some(content_type) = content_type {
-                    request_builder = request_builder.header("content-type", content_type);
+                if let Some(content_type) = content_type.filter(|_| !user_content_type) {
+                    request_builder = request_builder.header(CONTENT_TYPE, content_type);
                 }
                 request_builder = request_builder.body(bytes);
             }
@@ -374,6 +372,20 @@ pub async fn run_http(
             body: String::new(),
             error: Some(format!("{e}")),
         },
+    }
+}
+
+/// Content-Type added for a body type when the request does not already set one
+/// (header names are case-insensitive, so `Content-Type` and `content-type` both count).
+/// Adding it unconditionally would send two Content-Type headers.
+fn automatic_content_type(body_type: &str, user_content_type: bool) -> Option<&'static str> {
+    if user_content_type {
+        return None;
+    }
+    match body_type {
+        "json" => Some("application/json"),
+        "form" => Some("application/x-www-form-urlencoded"),
+        _ => None,
     }
 }
 
@@ -508,5 +520,134 @@ mod tests {
         ]);
         let form = build_multipart_form(&fields, &vars);
         assert!(form.is_ok());
+    }
+
+    #[test]
+    fn test_automatic_content_type_only_without_user_header() {
+        assert_eq!(automatic_content_type("json", false), Some("application/json"));
+        assert_eq!(automatic_content_type("form", false), Some("application/x-www-form-urlencoded"));
+        assert_eq!(automatic_content_type("json", true), None);
+        assert_eq!(automatic_content_type("text", false), None);
+    }
+
+    /// Accepts one HTTP/1.1 request on a local socket and returns its raw bytes.
+    async fn capture_one_request(listener: tokio::net::TcpListener) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (mut sock, _) = listener.accept().await.expect("accept");
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 4096];
+        loop {
+            let n = sock.read(&mut chunk).await.expect("read");
+            if n == 0 {
+                break;
+            }
+            buf.extend_from_slice(&chunk[..n]);
+            let text = String::from_utf8_lossy(&buf).to_string();
+            if let Some(head_end) = text.find("\r\n\r\n") {
+                let len = text[..head_end]
+                    .lines()
+                    .find_map(|l| {
+                        let (k, v) = l.split_once(':')?;
+                        k.eq_ignore_ascii_case("content-length").then(|| v.trim().parse::<usize>().ok())?
+                    })
+                    .unwrap_or(0);
+                if buf.len() >= head_end + 4 + len {
+                    break;
+                }
+            }
+        }
+        sock.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok")
+            .await
+            .expect("write");
+        String::from_utf8_lossy(&buf).to_string()
+    }
+
+    fn content_type_lines(raw: &str) -> Vec<String> {
+        raw.split("\r\n\r\n")
+            .next()
+            .unwrap_or_default()
+            .lines()
+            .filter(|l| l.to_ascii_lowercase().starts_with("content-type:"))
+            .map(|l| l.to_string())
+            .collect()
+    }
+
+    async fn send_and_capture(headers: HashMap<String, String>, body: &str, body_type: &str) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let server = tokio::spawn(capture_one_request(listener));
+        let req = HttpExecutionRequest {
+            url: format!("http://{addr}/submit"),
+            method: "POST".into(),
+            headers,
+            query_params: Vec::new(),
+            body: Some(body.to_string()),
+            body_type: Some(body_type.to_string()),
+            auth: None,
+            timeout_ms: Some(5000),
+        };
+        let res = run_http(req, HashMap::new()).await;
+        assert_eq!(res.status_code, 200, "{:?}", res.error);
+        server.await.expect("server task")
+    }
+
+    #[tokio::test]
+    async fn test_user_content_type_is_sent_once_and_body_verbatim() {
+        // Script-built opaque body: no braces, so variable substitution is a no-op.
+        let body = "demo-payload_01.part-two_02";
+        let headers = HashMap::from([
+            ("Content-Type".to_string(), "text/plain".to_string()),
+            ("X-Demo-Flag".to_string(), "on".to_string()),
+        ]);
+        let raw = send_and_capture(headers, body, "json").await;
+        let ct = content_type_lines(&raw);
+        assert_eq!(ct.len(), 1, "exactly one content-type: {ct:?}");
+        assert!(ct[0].to_ascii_lowercase().ends_with("text/plain"), "{ct:?}");
+        assert!(raw.ends_with(body), "body sent byte-for-byte: {raw}");
+
+        let raw_text = send_and_capture(
+            HashMap::from([("content-type".to_string(), "text/plain".to_string())]),
+            body,
+            "text",
+        )
+        .await;
+        assert_eq!(content_type_lines(&raw_text).len(), 1);
+        assert!(raw_text.ends_with(body));
+    }
+
+    #[tokio::test]
+    async fn test_json_body_without_user_header_gets_default_content_type() {
+        let raw = send_and_capture(HashMap::new(), "{\"a\":1}", "json").await;
+        let ct = content_type_lines(&raw);
+        assert_eq!(ct.len(), 1, "{ct:?}");
+        assert!(ct[0].to_ascii_lowercase().ends_with("application/json"));
+    }
+
+    #[tokio::test]
+    async fn test_script_query_is_sent_exactly_without_inline_leftovers() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let server = tokio::spawn(capture_one_request(listener));
+        let (token, sig) = ("AbC-_09xyz", "f00d_-beef");
+        let req = HttpExecutionRequest {
+            // The inline query is still in the URL (editor shape); the script replaced the rows.
+            url: format!("http://{addr}/v1/positions?page=1&limit=20"),
+            method: "GET".into(),
+            headers: HashMap::from([("X-Demo-Flag".to_string(), "on".to_string())]),
+            query_params: vec![("token".into(), token.into()), ("sig".into(), sig.into())],
+            body: None,
+            body_type: Some("none".into()),
+            auth: None,
+            timeout_ms: Some(5000),
+        };
+        let res = run_http(req, HashMap::from([("page".to_string(), "x".to_string())])).await;
+        assert_eq!(res.status_code, 200, "{:?}", res.error);
+        let raw = server.await.expect("server task");
+        let request_line = raw.lines().next().unwrap_or_default();
+        assert_eq!(
+            request_line,
+            format!("GET /v1/positions?token={token}&sig={sig} HTTP/1.1"),
+            "'-' and '_' need no percent-encoding and nothing is re-substituted"
+        );
     }
 }

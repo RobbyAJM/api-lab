@@ -9,7 +9,7 @@
 
 export type InspectorTabId = 'config' | 'inputs' | 'scripts' | 'assert' | 'output';
 export type InspectorInputSubTab = 'general' | 'params' | 'headers' | 'body' | 'auth';
-export type InspectorScriptSubTab = 'pre' | 'post';
+export type InspectorScriptSubTab = 'pre' | 'before-response' | 'post';
 
 export interface InspectorTabMemoryEntry {
   tab: InspectorTabId;
@@ -25,7 +25,7 @@ export const INSPECTOR_TAB_MEMORY_LIMIT = 500;
 
 const TABS: readonly InspectorTabId[] = ['config', 'inputs', 'scripts', 'assert', 'output'];
 const INPUT_SUB_TABS: readonly InspectorInputSubTab[] = ['general', 'params', 'headers', 'body', 'auth'];
-const SCRIPT_SUB_TABS: readonly InspectorScriptSubTab[] = ['pre', 'post'];
+const SCRIPT_SUB_TABS: readonly InspectorScriptSubTab[] = ['pre', 'before-response', 'post'];
 
 const SEP = '::';
 

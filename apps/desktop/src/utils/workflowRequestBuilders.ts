@@ -76,6 +76,32 @@ export function resolveEffectivePreScript(
 }
 
 /**
+ * Resolves the effective Before-response JavaScript hook for a workflow node, honoring
+ * `before_response_script_mode`: `inherit` | `override` | `append` | `disable`.
+ */
+export function resolveEffectiveBeforeResponseScript(
+  node: WorkflowNode,
+  endpointConfig?: Record<string, any> | null
+): string {
+  const data = node.data || {};
+  const mode = data.before_response_script_mode || 'inherit';
+  const inherited = String(endpointConfig?.before_response_script || '');
+  const override = String(data.override_before_response_script || '');
+
+  switch (mode) {
+    case 'disable':
+      return '';
+    case 'override':
+      return override;
+    case 'append':
+      return [inherited.trim(), override.trim()].filter(Boolean).join('\n\n');
+    case 'inherit':
+    default:
+      return inherited;
+  }
+}
+
+/**
  * Resolves the effective Post-response JavaScript hook for a workflow node, honoring
  * `post_script_mode`: `inherit` | `override` | `append` | `disable`.
  */
@@ -164,6 +190,7 @@ export function countNodeOverrides(node: WorkflowNode): number {
 
   // Script overrides
   if (data.pre_script_mode && data.pre_script_mode !== 'inherit') count++;
+  if (data.before_response_script_mode && data.before_response_script_mode !== 'inherit') count++;
   if (data.post_script_mode && data.post_script_mode !== 'inherit') count++;
 
   return count;

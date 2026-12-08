@@ -268,6 +268,12 @@ test('isConfigDirty: accurately detects HTTP and gRPC unsaved changes', () => {
     true
   );
 
+  // 7b. Changed Before Response script returns true
+  assert.equal(
+    isConfigDirty(baseHttp, { ...baseHttp, before_response_script: 'pm.response.setBody("x");' }),
+    true
+  );
+
   // 8. gRPC payload change
   const baseGrpc = {
     server_address: 'localhost:50051',
