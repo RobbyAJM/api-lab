@@ -70,7 +70,12 @@ import {
   normalizeLoopCount,
 } from '../../utils/workflowLoop';
 import type { WorkflowInspectorTab } from './WorkflowCanvasContext';
-import { getDefaultSettingsTabForNodeType } from '../../utils/workflowSchema';
+import {
+  WORKFLOW_DISPLAY_FORMAT_OPTIONS,
+  getDefaultSettingsTabForNodeType,
+  normalizeWorkflowDisplayFormat,
+} from '../../utils/workflowSchema';
+import { DEFAULT_DISPLAY_SCRIPT, buildDisplayFormatPatch } from '../../utils/workflowDisplayScript';
 import {
   countInputSubTabOverrides,
   countVarsAndAsserts,
@@ -1131,21 +1136,44 @@ const WorkflowInspectorPanelBody: React.FC<
                     Display Format
                   </label>
                   <select
-                    value={data.display_format || 'auto'}
+                    value={normalizeWorkflowDisplayFormat(data.display_format)}
                     onChange={(e) =>
-                      onUpdateNodeData(node.id, {
-                        display_format: e.target.value as WorkflowDisplayFormat,
-                      })
+                      onUpdateNodeData(
+                        node.id,
+                        buildDisplayFormatPatch(e.target.value as WorkflowDisplayFormat, data)
+                      )
                     }
                     className="w-full bg-zinc-900 border border-zinc-800 rounded-[4px] px-2 py-1.5 text-xs text-zinc-200"
                   >
-                    <option value="auto">Text (Auto)</option>
-                    <option value="tests">Tests</option>
-                    <option value="json">JSON</option>
-                    <option value="table">Table</option>
-                    <option value="text">Raw Text</option>
+                    {WORKFLOW_DISPLAY_FORMAT_OPTIONS.map((o) => (
+                      <option key={o.value} value={o.value}>
+                        {o.label}
+                      </option>
+                    ))}
                   </select>
                 </div>
+                {normalizeWorkflowDisplayFormat(data.display_format) === 'custom' && (
+                  <div className="space-y-1.5">
+                    <span className="text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+                      Display Script
+                    </span>
+                    <div className="h-56 border border-zinc-800 rounded-[4px] overflow-hidden">
+                      <JavaScriptEditor
+                        value={data.display_script ?? ''}
+                        onChange={(val) => onUpdateNodeData(node.id, { display_script: val })}
+                        completionContext="workflow-display"
+                        placeholder={DEFAULT_DISPLAY_SCRIPT}
+                      />
+                    </div>
+                    <p className="text-[10px] leading-snug text-zinc-500">
+                      <span className="font-mono text-zinc-400">pm.workflow.display.show(label, value)</span>{' '}
+                      adds a row. Read the upstream output with{' '}
+                      <span className="font-mono text-zinc-400">pm.workflow.input.json()</span>,{' '}
+                      <span className="font-mono text-zinc-400">.get(path)</span> or{' '}
+                      <span className="font-mono text-zinc-400">.text()</span>.
+                    </p>
+                  </div>
+                )}
                 <label className="flex items-center justify-between gap-2 cursor-pointer">
                   <span className="text-zinc-300">Wrap long lines</span>
                   <input

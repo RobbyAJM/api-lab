@@ -26,6 +26,16 @@ export interface WorkflowNodeOutput {
   result?: any;
   /** Semantic source port that produced this output payload (e.g. 'tests', 'result', 'evals', 'success') */
   source_port?: string;
+  /** Rows produced by a Custom Display node script (`pm.workflow.display.show`). */
+  display_rows?: WorkflowDisplayRow[];
+}
+
+/** One `label : value` row of a Custom Display node. `value` is already formatted for display. */
+export interface WorkflowDisplayRow {
+  label: string;
+  value: string;
+  /** Type of the original value, used for muted rendering of `null` / `undefined`. */
+  kind: 'string' | 'number' | 'boolean' | 'null' | 'undefined' | 'object';
 }
 
 export interface WorkflowExpressionContext {

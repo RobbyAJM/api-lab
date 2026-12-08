@@ -478,7 +478,7 @@ export type WorkflowRunStatus = 'passed' | 'failed' | 'stopped' | 'error';
 export type WorkflowScriptOverrideMode = 'inherit' | 'override' | 'append' | 'disable';
 export type WorkflowKeyValueOverrideMode = 'merge' | 'replace';
 export type WorkflowTriggerType = 'manual' | 'test' | 'live';
-export type WorkflowDisplayFormat = 'auto' | 'tests' | 'json' | 'text' | 'table';
+export type WorkflowDisplayFormat = 'auto' | 'tests' | 'json' | 'text' | 'table' | 'custom';
 
 export interface WorkflowEvaluateInputBinding {
   id: string;
@@ -630,6 +630,8 @@ export interface WorkflowNodeData {
   /** Display node */
   display_format?: WorkflowDisplayFormat;
   display_wrap?: boolean;
+  /** Custom display script (`display_format: 'custom'`), see `pm.workflow.display.show`. */
+  display_script?: string;
 
   /** Note / Text annotation node */
   note_text?: string;

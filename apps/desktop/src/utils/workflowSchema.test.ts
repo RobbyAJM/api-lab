@@ -2,7 +2,9 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Endpoint, WorkflowDefinition } from '@api-lab/api-types';
 import {
+  WORKFLOW_DISPLAY_FORMAT_OPTIONS,
   WORKFLOW_MAX_FILE_BYTES,
+  normalizeWorkflowDisplayFormat,
   clampNodeSize,
   createDefaultWorkflowDefinition,
   createNodeForEndpoint,
@@ -248,5 +250,13 @@ describe('workflowSchema', () => {
     );
     assert.equal(doesWorkflowNodeUseFile({}, { hasConnectedFileEdge: true }), true);
     assert.equal(doesWorkflowNodeUseFile({}, { isDraggingFileConnection: true }), true);
+  });
+
+  it('normalizes display formats and lists Custom last', () => {
+    assert.equal(normalizeWorkflowDisplayFormat('custom'), 'custom');
+    assert.equal(normalizeWorkflowDisplayFormat('table'), 'table');
+    assert.equal(normalizeWorkflowDisplayFormat(undefined), 'auto');
+    assert.equal(normalizeWorkflowDisplayFormat('markdown'), 'auto');
+    assert.deepEqual(WORKFLOW_DISPLAY_FORMAT_OPTIONS.at(-1), { value: 'custom', label: 'Custom' });
   });
 });

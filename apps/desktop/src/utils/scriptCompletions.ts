@@ -29,7 +29,9 @@ export type ScriptContext =
   /** Workflow assert / condition / transform scripts (`evaluateAssertions` -> `runAfterHook`). */
   | 'workflow-script'
   /** Workflow evaluate node script (`executeEvaluateScript`). */
-  | 'workflow-evaluate';
+  | 'workflow-evaluate'
+  /** Custom Display node script (`executeDisplayScript`: evaluate sandbox + `pm.workflow.input` / `.display`). */
+  | 'workflow-display';
 
 /** `'any'` offers the union of every context (used when the editor does not know its runtime). */
 export type ScriptCompletionContext = ScriptContext | 'any';
@@ -72,10 +74,13 @@ const HOOK: readonly ScriptContext[] = ['http-pre', 'http-post', 'grpc-pre', 'gr
 const HTTP_REQUEST: readonly ScriptContext[] = ['http-pre', 'http-post', 'workflow-script'];
 const GRPC_REQUEST: readonly ScriptContext[] = ['grpc-pre', 'grpc-post'];
 const HOOK_RESPONSE: readonly ScriptContext[] = ['http-post', 'grpc-post', 'workflow-script'];
-const ANY_RESPONSE: readonly ScriptContext[] = [...HOOK_RESPONSE, 'workflow-evaluate'];
-const EVALUATE: readonly ScriptContext[] = ['workflow-evaluate'];
+/** Scripts run in the evaluate sandbox (Evaluate nodes and Custom Display scripts). */
+const EVALUATE: readonly ScriptContext[] = ['workflow-evaluate', 'workflow-display'];
+const ANY_RESPONSE: readonly ScriptContext[] = [...HOOK_RESPONSE, ...EVALUATE];
 /** Scripts run by the workflow runner (`pm.workflow` exists, see `workflowScriptApi.ts`). */
-const WORKFLOW: readonly ScriptContext[] = ['workflow-script', 'workflow-evaluate'];
+const WORKFLOW: readonly ScriptContext[] = ['workflow-script', ...EVALUATE];
+/** Custom Display node scripts only (`pm.workflow.input` / `pm.workflow.display`). */
+const DISPLAY: readonly ScriptContext[] = ['workflow-display'];
 
 function variableStore(root: 'pm.variables' | 'pm.environment', scope: string): ScriptCompletionEntry[] {
   return [
@@ -183,6 +188,13 @@ export const BUILTIN_SCRIPT_COMPLETIONS: readonly ScriptCompletionEntry[] = [
   { path: 'pm.workflow.variables.set', kind: 'method', signature: 'set(key: string, value: any): void', doc: 'Sets a workflow variable for the rest of the run. Persistent variables keep the value for the next run; a script write wins over the per-run rule.', contexts: WORKFLOW },
   { path: 'pm.workflow.variables.has', kind: 'method', signature: 'has(key: string): boolean', doc: 'True when the variable is defined in this run.', contexts: WORKFLOW },
   { path: 'pm.workflow.variables.toObject', kind: 'method', signature: 'toObject(): Record<string, string>', doc: 'Copy of every in-run variable as a plain object.', contexts: WORKFLOW },
+  { path: 'pm.workflow.input', kind: 'namespace', signature: 'pm.workflow.input', doc: 'Output of the node connected to this Display node.', contexts: DISPLAY },
+  { path: 'pm.workflow.input.json', kind: 'method', signature: 'json(): any', doc: 'Upstream output body parsed as JSON (throws when the body is text that is not JSON).', contexts: DISPLAY },
+  { path: 'pm.workflow.input.get', kind: 'method', signature: 'get(path: string, defaultValue?: any): any', doc: "Value at a dot / bracket path in the parsed body, e.g. get('details.code') or get('items[0].id').", contexts: DISPLAY },
+  { path: 'pm.workflow.input.text', kind: 'method', signature: 'text(): string', doc: 'Upstream output body as text.', contexts: DISPLAY },
+  { path: 'pm.workflow.display', kind: 'namespace', signature: 'pm.workflow.display', doc: 'Rows shown by this Display node.', contexts: DISPLAY },
+  { path: 'pm.workflow.display.show', kind: 'method', signature: 'show(label: string, value: any): void', doc: 'Adds a "label : value" row. Objects are shown as compact JSON.', contexts: DISPLAY },
+  { path: 'pm.workflow.display.clear', kind: 'method', signature: 'clear(): void', doc: 'Removes the rows shown so far in this run.', contexts: DISPLAY },
   { path: 'pm.test', kind: 'method', signature: 'test(name: string, fn: () => void | Promise<void>): void', doc: 'Registers a named test; it passes when every pm.expect inside succeeds.' },
   { path: 'pm.expect', kind: 'method', signature: 'expect(value: any)', doc: 'Starts an assertion chain, e.g. pm.expect(x).to.equal(1).' },
   ...chaiExpectEntries(),
