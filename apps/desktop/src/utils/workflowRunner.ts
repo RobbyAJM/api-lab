@@ -28,12 +28,22 @@ import {
   buildWorkflowHttpRequest,
   finalizeWorkflowGrpcRequest,
   finalizeWorkflowHttpRequest,
+  resolveEffectiveBeforeResponseScript,
   resolveEffectivePostScript,
   resolveEffectivePreScript,
   type EndpointResolutionContext,
   type ResolvedWorkflowFilePayload,
 } from './workflowRequestBuilders.ts';
-import { runAfterHook, runBeforeHook } from './hookRunner.ts';
+import {
+  runAfterHook,
+  runBeforeHook,
+  runBeforeResponseHook,
+  createScriptSendContext,
+  type ScriptSendContext,
+  type GrpcResponseContext,
+  type HookRequestContext,
+  type HttpResponseContext,
+} from './hookRunner.ts';
 import { executeEvaluateScript } from './workflowEvaluate.ts';
 import { buildDisplayScriptOutput, executeDisplayScript } from './workflowDisplayScript.ts';
 import { normalizeWorkflowDisplayFormat } from './workflowSchema.ts';
@@ -601,6 +611,75 @@ export async function executeWorkflow(
     }
   };
 
+  /**
+   * Before-response phase for request nodes: runs the effective script on the raw response
+   * and returns the (possibly) rewritten response that extraction, assertions and the
+   * post-response script then see. Its pm.test results are returned as assertion results.
+   */
+  const runBeforeResponsePhase = async <
+    TReq extends HookRequestContext,
+    TRes extends HttpResponseContext | GrpcResponseContext,
+  >(params: {
+    script: string;
+    request: TReq;
+    response: TRes;
+    exprCtx: WorkflowExpressionContext;
+    localCtx: WorkflowLocalContext;
+    stepLogs: string[];
+    nodeId: string;
+    label: string;
+    /** This node execution's pm.context. */
+    context: ScriptSendContext;
+  }): Promise<{ response: TRes; assertions: WorkflowAssertionResult[]; failed: boolean }> => {
+    const { script, request, response, exprCtx: ctx, localCtx: lctx, stepLogs, nodeId, label, context } = params;
+    if (!script.trim()) return { response, assertions: [], failed: false };
+    const vars = buildMergedVariableMap({ ...ctx, variables: lctx.variables });
+    const res = await runBeforeResponseHook(script, request, response, vars, { workflow: true, context });
+    stepLogs.push(...res.logs);
+    for (const line of res.logs) emitLog('info', `[BeforeRes] ${line}`, nodeId);
+    if (res.responseModified) emitLog('info', `[BeforeRes] ${label}: response modified by script`, nodeId);
+    recordVariableUpdates({
+      targetLocalVars: lctx.variables,
+      ctx: lctx,
+      envUpdates: res.environmentUpdates,
+      workflowUpdates: res.workflowUpdates,
+      localUpdates: res.localUpdates,
+      source: `Before-response script · ${label}`,
+      nodeId,
+    });
+    const assertions: WorkflowAssertionResult[] = [];
+    let failed = false;
+    if (res.error) {
+      failed = true;
+      assertions.push({
+        id: `before_res_err_${Date.now()}`,
+        name: 'Before-response Script',
+        target: 'before_response_script',
+        operator: 'script',
+        passed: false,
+        error: res.error,
+      });
+    }
+    res.tests.forEach((t, idx) => {
+      if (t.status === 'warn') {
+        const warnMsg = `[BeforeRes] "${t.name}" had no assertions (${t.warning || 'skipped'})`;
+        stepLogs.push(warnMsg);
+        emitLog('warn', `[${label}] ${warnMsg}`, nodeId);
+        return;
+      }
+      if (!t.passed) failed = true;
+      assertions.push({
+        id: `before_res_test_${idx}`,
+        name: t.name,
+        target: 'pm.test',
+        operator: 'script',
+        passed: t.passed,
+        error: t.error,
+      });
+    });
+    return { response: res.response, assertions, failed };
+  };
+
   /** Tags a finished step with its entry scope / loop iteration and records it. */
   const recordStep = (step: WorkflowStepTrace, ctx?: WorkflowLocalContext) => {
     if (ctx?.scope?.startNodeId) {
@@ -734,6 +813,8 @@ export async function executeWorkflow(
 
         // Stage 1: Assemble raw request with {{...}} templates intact so pre-request script
         // variable mutations (e.g. random IDEMPOTENCY_KEY) apply before interpolation.
+        // pm.context for this node execution (Pre-request -> Before Response -> Post-response)
+        const scriptContext = createScriptSendContext();
         let httpReq = buildWorkflowHttpRequest(
           node,
           resolved,
@@ -747,7 +828,7 @@ export async function executeWorkflow(
         const preScript = resolveEffectivePreScript(node, resolved?.endpoint.config);
         if (preScript.trim()) {
           const baseVars = buildMergedVariableMap(exprCtx);
-          const preRes = await runBeforeHook(preScript, httpReq, baseVars, { workflow: true });
+          const preRes = await runBeforeHook(preScript, httpReq, baseVars, { workflow: true, context: scriptContext });
           stepLogs.push(...preRes.logs);
           for (const line of preRes.logs) emitLog('info', `[Pre] ${line}`, node.id);
 
@@ -775,7 +856,19 @@ export async function executeWorkflow(
         requestSnapshot = buildHttpRequestSnapshot(httpReq);
 
         const mergedAfterPre = buildMergedVariableMap(postPreExprCtx);
-        const resp = await options.adapter.executeHttp(httpReq, mergedAfterPre);
+        const wireResp = await options.adapter.executeHttp(httpReq, mergedAfterPre);
+        const beforeResPhase = await runBeforeResponsePhase({
+          script: resolveEffectiveBeforeResponseScript(node, resolved?.endpoint.config),
+          request: httpReq,
+          response: wireResp,
+          exprCtx,
+          localCtx,
+          stepLogs,
+          nodeId: node.id,
+          label: node.data.label,
+          context: scriptContext,
+        });
+        const resp = beforeResPhase.response;
 
         let parsedBody: any = resp.body;
         try {
@@ -800,15 +893,18 @@ export async function executeWorkflow(
         sharedNodeOutputs[node.id] = output;
 
         // Post-response script (inherit / override / append / disable)
-        const postAssertionResults: WorkflowAssertionResult[] = [];
-        let postScriptFailed = false;
+        const postAssertionResults: WorkflowAssertionResult[] = [...beforeResPhase.assertions];
+        let postScriptFailed = beforeResPhase.failed;
         const postScript = resolveEffectivePostScript(node, resolved?.endpoint.config);
         if (postScript.trim()) {
           const prePostVars = buildMergedVariableMap({
             ...exprCtx,
             variables: localCtx.variables,
           });
-          const postRes = await runAfterHook(postScript, httpReq, resp, prePostVars, { workflow: true });
+          const postRes = await runAfterHook(postScript, httpReq, resp, prePostVars, {
+            workflow: true,
+            context: scriptContext,
+          });
           stepLogs.push(...postRes.logs);
           for (const line of postRes.logs) emitLog('info', `[Post] ${line}`, node.id);
 
@@ -1004,13 +1100,15 @@ export async function executeWorkflow(
         }
 
         // Stage 1: Assemble raw gRPC request preserving {{...}} placeholders for pre-request hook
+        // pm.context for this node execution (Pre-request -> Before Response -> Post-response)
+        const scriptContext = createScriptSendContext();
         let grpcReq = buildWorkflowGrpcRequest(node, resolved, exprCtx, { interpolate: false });
 
         // Stage 2: Execute effective pre-request script
         const preScript = resolveEffectivePreScript(node, resolved.endpoint.config);
         if (preScript.trim()) {
           const baseVars = buildMergedVariableMap(exprCtx);
-          const preRes = await runBeforeHook(preScript, grpcReq, baseVars, { workflow: true });
+          const preRes = await runBeforeHook(preScript, grpcReq, baseVars, { workflow: true, context: scriptContext });
           stepLogs.push(...preRes.logs);
           for (const line of preRes.logs) emitLog('info', `[Pre] ${line}`, node.id);
 
@@ -1037,10 +1135,22 @@ export async function executeWorkflow(
         grpcReq = finalizeWorkflowGrpcRequest(grpcReq, postPreExprCtx);
         requestSnapshot = buildGrpcRequestSnapshot(grpcReq);
 
-        const resp = await options.adapter.executeGrpcUnary(
+        const wireResp = await options.adapter.executeGrpcUnary(
           grpcReq,
           buildMergedVariableMap(postPreExprCtx)
         );
+        const beforeResPhase = await runBeforeResponsePhase({
+          script: resolveEffectiveBeforeResponseScript(node, resolved.endpoint.config),
+          request: grpcReq,
+          response: wireResp,
+          exprCtx,
+          localCtx,
+          stepLogs,
+          nodeId: node.id,
+          label: node.data.label,
+          context: scriptContext,
+        });
+        const resp = beforeResPhase.response;
 
         const output: WorkflowNodeOutput = {
           nodeId: node.id,
@@ -1057,15 +1167,18 @@ export async function executeWorkflow(
         localCtx.nodes[node.id] = output;
         sharedNodeOutputs[node.id] = output;
 
-        const postAssertionResults: WorkflowAssertionResult[] = [];
-        let postScriptFailed = false;
+        const postAssertionResults: WorkflowAssertionResult[] = [...beforeResPhase.assertions];
+        let postScriptFailed = beforeResPhase.failed;
         const postScript = resolveEffectivePostScript(node, resolved.endpoint.config);
         if (postScript.trim()) {
           const prePostVars = buildMergedVariableMap({
             ...exprCtx,
             variables: localCtx.variables,
           });
-          const postRes = await runAfterHook(postScript, grpcReq, resp, prePostVars, { workflow: true });
+          const postRes = await runAfterHook(postScript, grpcReq, resp, prePostVars, {
+            workflow: true,
+            context: scriptContext,
+          });
           stepLogs.push(...postRes.logs);
           for (const line of postRes.logs) emitLog('info', `[Post] ${line}`, node.id);
 
@@ -1943,10 +2056,11 @@ export async function executeWorkflow(
 
     // Stage 1: Assemble raw gRPC request preserving {{...}} placeholders for pre-request hook
     let grpcReq = buildWorkflowGrpcRequest(node, resolved, exprCtx, { interpolate: false });
+    const scriptContext = createScriptSendContext();
     const preScript = resolveEffectivePreScript(node, resolved.endpoint.config);
     if (preScript.trim()) {
       const baseVars = buildMergedVariableMap(exprCtx);
-      const preRes = await runBeforeHook(preScript, grpcReq, baseVars, { workflow: true });
+      const preRes = await runBeforeHook(preScript, grpcReq, baseVars, { workflow: true, context: scriptContext });
       for (const line of preRes.logs) emitLog('info', `[Pre] ${line}`, node.id);
       recordVariableUpdates({
         targetLocalVars: localCtx.variables,

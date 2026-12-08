@@ -10,6 +10,7 @@ import {
   finalizeWorkflowHttpRequest,
   resolveEffectivePostScript,
   resolveEffectivePreScript,
+  resolveEffectiveBeforeResponseScript,
 } from './workflowRequestBuilders.ts';
 import type { WorkflowExpressionContext } from './workflowExpressions.ts';
 
@@ -262,6 +263,20 @@ describe('workflowRequestBuilders (overrides & scripts)', () => {
     );
     assert.equal(
       resolveEffectivePostScript(mk({ post_script_mode: 'disable' }), endpointCfg),
+      ''
+    );
+
+    const brCfg = { before_response_script: 'pm.response.setBody("base");' };
+    assert.equal(resolveEffectiveBeforeResponseScript(mk({}), brCfg), 'pm.response.setBody("base");');
+    assert.equal(
+      resolveEffectiveBeforeResponseScript(
+        mk({ before_response_script_mode: 'append', override_before_response_script: 'console.log(1);' }),
+        brCfg
+      ),
+      'pm.response.setBody("base");' + String.fromCharCode(10, 10) + 'console.log(1);'
+    );
+    assert.equal(
+      resolveEffectiveBeforeResponseScript(mk({ before_response_script_mode: 'disable' }), brCfg),
       ''
     );
   });

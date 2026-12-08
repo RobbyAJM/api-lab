@@ -77,6 +77,16 @@ export function computeConflictDiffs(
       });
     }
 
+    const localBeforeRes = String(localConfig.before_response_script || '').trim();
+    const remoteBeforeRes = String(remoteConfig.before_response_script || '').trim();
+    if (localBeforeRes !== remoteBeforeRes) {
+      diffs.push({
+        field: 'Before-response Script',
+        localVal: localBeforeRes || '(empty)',
+        remoteVal: remoteBeforeRes || '(empty)',
+      });
+    }
+
     const localPost = String(localConfig.post_response_script || localConfig.post_request_script || '').trim();
     const remotePost = String(remoteConfig.post_response_script || remoteConfig.post_request_script || '').trim();
     if (localPost !== remotePost) {

@@ -38,7 +38,13 @@ import {
   formatCopyTrace,
   getHttpStatusColors,
   RESPONSE_PROGRESS_BAR_CONTAINER_CLASS,
+  selectDisplayedResponse,
+  resolveViewerContentType,
 } from '../../utils/responseViewerUtils';
+import { getHeaderCaseInsensitive } from '../../utils/scriptMessageApi';
+
+const getHeaderIgnoringCase = (headers: Record<string, string> | undefined, name: string) =>
+  headers ? getHeaderCaseInsensitive(headers, name) : undefined;
 import { FormattedBodyViewer } from './FormattedBodyViewer';
 import { ConfirmDeleteModal } from '../common/ConfirmDeleteModal';
 import { Select } from '../common/Select';
@@ -198,6 +204,13 @@ export const ResponseViewer: React.FC<{ endpoint: Endpoint }> = ({ endpoint }) =
   const isHttp = endpoint.protocol === 'http';
   const activeResponse = isHttp ? lastHttpResponse : lastGrpcResponse;
 
+  // Raw toggle: show the wire response instead of the Before Response-modified one
+  const [showRawResponse, setShowRawResponse] = useState(false);
+  useEffect(() => {
+    setShowRawResponse(false);
+  }, [activeResponse]);
+  const displayed = selectDisplayedResponse(activeResponse, showRawResponse);
+
   function handleSaveCurrent() {
     if (!activeResponse && streamMessages.length === 0) return;
 
@@ -229,11 +242,11 @@ export const ResponseViewer: React.FC<{ endpoint: Endpoint }> = ({ endpoint }) =
 
   // Format body text and detect response type
   let rawBody: any = '';
-  if (isHttp && lastHttpResponse) {
-    rawBody = lastHttpResponse.body || '';
-  } else if (!isHttp && lastGrpcResponse) {
-    if (lastGrpcResponse.body !== null && lastGrpcResponse.body !== undefined) {
-      rawBody = lastGrpcResponse.body;
+  if (isHttp && displayed) {
+    rawBody = displayed.body || '';
+  } else if (!isHttp && displayed) {
+    if (displayed.body !== null && displayed.body !== undefined) {
+      rawBody = displayed.body;
     }
   }
 
@@ -243,7 +256,11 @@ export const ResponseViewer: React.FC<{ endpoint: Endpoint }> = ({ endpoint }) =
   }
 
   const contentType = isHttp
-    ? lastHttpResponse?.headers?.['content-type']
+    ? resolveViewerContentType(
+        getHeaderIgnoringCase(displayed?.headers, 'content-type'),
+        rawBody,
+        displayed
+      )
     : 'application/json';
 
   const detectedFormat = React.useMemo(
@@ -267,9 +284,7 @@ export const ResponseViewer: React.FC<{ endpoint: Endpoint }> = ({ endpoint }) =
     [savedRawBody, savedFormat]
   );
 
-  const headersDisplay = isHttp
-    ? lastHttpResponse?.headers || {}
-    : lastGrpcResponse?.metadata || {};
+  const headersDisplay = displayed?.headers || {};
 
   function handleCopyBody() {
     if (!formattedBody) return;
@@ -475,8 +490,34 @@ export const ResponseViewer: React.FC<{ endpoint: Endpoint }> = ({ endpoint }) =
                   <span className="text-zinc-600">•</span>
                   <span className="flex items-center gap-1 text-zinc-400 font-mono text-[11px]">
                     <HardDrive size={11} className="text-zinc-500" />
-                    <span>{formatResponseSize(activeResponse.response_size_bytes)}</span>
+                    <span>{formatResponseSize(displayed?.sizeBytes ?? activeResponse.response_size_bytes)}</span>
                   </span>
+                </>
+              )}
+
+              {/* Before Response script rewrote the response: badge + Raw toggle */}
+              {displayed?.isModified && (
+                <>
+                  <span className="text-zinc-600">•</span>
+                  <span
+                    className="px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold border border-primary/40 text-primary bg-primary/10 whitespace-nowrap"
+                    title="A Before Response script changed this response. Toggle Raw to see it as received."
+                  >
+                    Modified by script
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setShowRawResponse((v) => !v)}
+                    aria-pressed={showRawResponse}
+                    className={`px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold border transition ${
+                      showRawResponse
+                        ? 'border-zinc-600 bg-zinc-800 text-zinc-100'
+                        : 'border-zinc-800 text-zinc-400 hover:text-zinc-200 hover:border-zinc-700'
+                    }`}
+                    title={showRawResponse ? 'Showing the response as received; click to show the modified response' : 'Show the response as received from the server'}
+                  >
+                    Raw
+                  </button>
                 </>
               )}
 

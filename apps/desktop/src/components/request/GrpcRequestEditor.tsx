@@ -42,8 +42,15 @@ import { Select } from '../common/Select';
 import { FloatingPortal } from '../common/FloatingPortal';
 import { resolveInheritedGrpcAddress, getFolderPath } from '../../utils/folderTree';
 import { KeyValueTable } from '../common/KeyValueTable';
-import { ScriptEditorPane } from './ScriptEditorPane';
-import { runBeforeHook, runAfterHook, type HookTestResult } from '../../utils/hookRunner';
+import { ScriptEditorPane, type ScriptSubTab } from './ScriptEditorPane';
+import {
+  runBeforeHook,
+  runBeforeResponseHook,
+  runAfterHook,
+  withOriginalResponse,
+  createScriptSendContext,
+  type HookTestResult,
+} from '../../utils/hookRunner';
 import { applyCollectionSettingsToGrpc } from '../../utils/collectionSettings';
 import { syncEnvironmentVariables } from '../../utils/envSync';
 import { shouldAutoDetectTls } from '../../utils/grpcReflectionGenerator';
@@ -350,10 +357,13 @@ export const GrpcRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
   const [preRequestScript, setPreRequestScript] = useState<string>(
     initialConfig.pre_request_script || ''
   );
+  const [beforeResponseScript, setBeforeResponseScript] = useState<string>(
+    initialConfig.before_response_script || ''
+  );
   const [postResponseScript, setPostResponseScript] = useState<string>(
     initialConfig.post_response_script || initialConfig.post_request_script || ''
   );
-  const [hookScriptTab, setHookScriptTab] = useState<'pre' | 'post'>('pre');
+  const [hookScriptTab, setHookScriptTab] = useState<ScriptSubTab>('pre');
   const [hookTests, setHookTests] = useState<HookTestResult[]>([]);
   const [hookLogs, setHookLogs] = useState<string[]>([]);
 
@@ -421,6 +431,7 @@ export const GrpcRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
           : '{}'
       );
       setPreRequestScript(cfg.pre_request_script || '');
+      setBeforeResponseScript(cfg.before_response_script || '');
       setPostResponseScript(
         cfg.post_request_script || cfg.post_response_script || ''
       );
@@ -639,6 +650,7 @@ export const GrpcRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
       auth,
       payload: payloadJson,
       pre_request_script: preRequestScript,
+      before_response_script: beforeResponseScript,
       post_request_script: postResponseScript,
       post_response_script: postResponseScript,
     };
@@ -750,6 +762,7 @@ export const GrpcRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
     }
     setAuth(cfg.auth || { auth_type: 'inherit' });
     setPreRequestScript(cfg.pre_request_script || '');
+    setBeforeResponseScript(cfg.before_response_script || '');
     setPostResponseScript(cfg.post_response_script || cfg.post_request_script || '');
     setConflictModalData(null);
     setStatusMessage('Discarded local edits and loaded remote server version');
@@ -777,6 +790,7 @@ export const GrpcRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
     auth,
     payloadStr,
     preRequestScript,
+    beforeResponseScript,
     postResponseScript,
   ]);
 
@@ -803,7 +817,7 @@ export const GrpcRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [currentVersion, isStreamingRpc, isCurrentEndpointStreaming, streamType, activeStreamId, selectedService, selectedMethod, preRequestScript, postResponseScript, payloadStr, serverAddress, useTls, metadata, auth]);
+  }, [currentVersion, isStreamingRpc, isCurrentEndpointStreaming, streamType, activeStreamId, selectedService, selectedMethod, preRequestScript, beforeResponseScript, postResponseScript, payloadStr, serverAddress, useTls, metadata, auth]);
 
   // Execute unary gRPC
   async function handleSend() {
@@ -860,8 +874,13 @@ export const GrpcRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
     try {
       const currentVars = await resolveVariables();
 
+      // pm.context: in-memory values shared by this send's scripts only
+      const scriptContext = createScriptSendContext();
+
       // 1. Run Pre-request Hook (Before)
-      const beforeResult = await runBeforeHook(preRequestScript, execReq, currentVars);
+      const beforeResult = await runBeforeHook(preRequestScript, execReq, currentVars, {
+        context: scriptContext,
+      });
       if (beforeResult.error) {
         setStatusMessage(beforeResult.error);
       }
@@ -923,18 +942,29 @@ export const GrpcRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
       });
 
       // 3. Execute gRPC Request
-      const resp = await executeNativeGrpc(finalReq, beforeResult.variables);
-      setLastGrpcResponse(resp, endpoint.id);
+      const wireResp = await executeNativeGrpc(finalReq, beforeResult.variables);
 
-      // 4. Run Post-response Hook (After)
+      // 4. Run Before-response Hook: may rewrite body/metadata before anyone sees it
+      const beforeResResult = await runBeforeResponseHook(
+        beforeResponseScript,
+        finalReq,
+        wireResp,
+        beforeResult.variables,
+        { context: scriptContext }
+      );
+      const resp = beforeResResult.response;
+      setLastGrpcResponse(withOriginalResponse(wireResp, beforeResResult), endpoint.id);
+
+      // 5. Run Post-response Hook (After) on the modified response
       const afterResult = await runAfterHook(
         postResponseScript,
         finalReq,
         resp,
-        beforeResult.variables
+        beforeResResult.variables,
+        { context: scriptContext }
       );
-      setHookTests(afterResult.tests);
-      setHookLogs((prev) => [...prev, ...afterResult.logs]);
+      setHookTests([...beforeResResult.tests, ...afterResult.tests]);
+      setHookLogs((prev) => [...prev, ...beforeResResult.logs, ...afterResult.logs]);
       setHookVariableOverrides(afterResult.variables);
 
       // Sync variables modified by pm.environment.set to the active environment (Bug 2 Fix)
@@ -951,8 +981,8 @@ export const GrpcRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
       if (syncRes.syncedCount > 0) {
         queryClient.invalidateQueries({ queryKey: ['variables', activeEnvironmentId] });
         setStatusMessage(`Saved ${syncRes.syncedKeys.join(', ')} to environment`);
-      } else if (afterResult.error) {
-        setStatusMessage(afterResult.error);
+      } else if (afterResult.error || beforeResResult.error) {
+        setStatusMessage(afterResult.error || beforeResResult.error || null);
       }
     } catch (err: any) {
        setLastGrpcResponse({
@@ -1017,7 +1047,10 @@ export const GrpcRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
 
     try {
       const currentVars = await resolveVariables();
-      const beforeResult = await runBeforeHook(preRequestScript, execReq, currentVars);
+      const scriptContext = createScriptSendContext();
+      const beforeResult = await runBeforeHook(preRequestScript, execReq, currentVars, {
+        context: scriptContext,
+      });
       setHookLogs(beforeResult.logs);
 
       let currentColl = collection;
@@ -1088,7 +1121,8 @@ export const GrpcRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
         postResponseScript,
         finalReq,
         resp,
-        beforeResult.variables
+        beforeResult.variables,
+        { context: scriptContext }
       );
       setHookTests(afterResult.tests);
       setHookLogs((prev) => [...prev, ...afterResult.logs]);
@@ -1523,7 +1557,7 @@ export const GrpcRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
             }`}
           >
             <span>Scripts</span>
-            {Boolean(preRequestScript.trim() || postResponseScript.trim()) && (
+            {Boolean(preRequestScript.trim() || beforeResponseScript.trim() || postResponseScript.trim()) && (
               <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
             )}
             {hookTests.length > 0 && (
@@ -1753,6 +1787,8 @@ export const GrpcRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
             onSubTabChange={setHookScriptTab}
             preScript={preRequestScript}
             onPreScriptChange={setPreRequestScript}
+            beforeResponseScript={beforeResponseScript}
+            onBeforeResponseScriptChange={setBeforeResponseScript}
             postScript={postResponseScript}
             onPostScriptChange={setPostResponseScript}
             tests={hookTests}

@@ -10,7 +10,11 @@ import {
   substituteVariables,
   extractAddressFromError,
   RESPONSE_PROGRESS_BAR_CONTAINER_CLASS,
+  selectDisplayedResponse,
+  resolveViewerContentType,
+  bodyBeforeScriptsMeta,
 } from './responseViewerUtils.ts';
+import { detectResponseFormat } from './responseDetector.ts';
 import type { Endpoint } from '@api-lab/api-types';
 
 test('formatResponseSize formats bytes correctly', () => {
@@ -335,3 +339,66 @@ test('RESPONSE_PROGRESS_BAR_CONTAINER_CLASS enforces absolute zero-CLS layout', 
 
 
 
+
+test('selectDisplayedResponse: shows the modified response and the original on Raw', () => {
+  const http = {
+    status_code: 200,
+    status_text: 'OK',
+    response_time_ms: 1,
+    response_size_bytes: 6,
+    headers: { a: '2' },
+    body: 'masked',
+    original_response: { headers: { a: '1' }, body: 'secret-body', response_size_bytes: 11 },
+  };
+  const modified = selectDisplayedResponse(http, false)!;
+  assert.equal(modified.body, 'masked');
+  assert.deepEqual(modified.headers, { a: '2' });
+  assert.equal(modified.sizeBytes, 6);
+  assert.equal(modified.isModified, true);
+  assert.equal(modified.showingOriginal, false);
+
+  const raw = selectDisplayedResponse(http, true)!;
+  assert.equal(raw.body, 'secret-body');
+  assert.deepEqual(raw.headers, { a: '1' });
+  assert.equal(raw.sizeBytes, 11);
+  assert.equal(raw.showingOriginal, true);
+});
+
+test('selectDisplayedResponse: unmodified and gRPC responses', () => {
+  const plain = { status_code: 200, status_text: 'OK', response_time_ms: 1, response_size_bytes: 2, headers: {}, body: '{}' };
+  const r = selectDisplayedResponse(plain, true)!;
+  assert.equal(r.isModified, false);
+  assert.equal(r.showingOriginal, false);
+  assert.equal(r.body, '{}');
+
+  const grpc = {
+    status_code: 0,
+    status_message: 'OK',
+    response_time_ms: 1,
+    response_size_bytes: 3,
+    metadata: { m: 'new' },
+    body: { a: 1 },
+    original_response: { metadata: { m: 'old' }, body: { a: 0, b: 2 }, response_size_bytes: 9 },
+  };
+  assert.deepEqual(selectDisplayedResponse(grpc, false)!.headers, { m: 'new' });
+  assert.deepEqual(selectDisplayedResponse(grpc, true)!.body, { a: 0, b: 2 });
+  assert.equal(selectDisplayedResponse(null, false), null);
+});
+
+test('resolveViewerContentType: a script-decrypted JSON body is formatted as JSON despite text/plain', () => {
+  const modified = { isModified: true, showingOriginal: false };
+  assert.equal(resolveViewerContentType('text/plain', '{"ok":true}', modified), 'application/json');
+  assert.equal(resolveViewerContentType('text/plain', 'not json', modified), 'text/plain');
+  // Raw view keeps the server header (an opaque text body stays text)
+  assert.equal(resolveViewerContentType('text/plain', '{"ok":true}', { isModified: true, showingOriginal: true }), 'text/plain');
+  assert.equal(resolveViewerContentType('text/plain', '{"ok":true}', { isModified: false, showingOriginal: false }), 'text/plain');
+  assert.equal(detectResponseFormat('{"ok":true}', resolveViewerContentType('text/plain', '{"ok":true}', modified)), 'json');
+});
+
+test('bodyBeforeScriptsMeta: kept only when Pre-request changed the body', () => {
+  assert.deepEqual(bodyBeforeScriptsMeta({ body: 'a', body_type: 'json' }, { body: 'a', body_type: 'json' }), {});
+  assert.deepEqual(bodyBeforeScriptsMeta({ body: '{"a":1}', body_type: 'json' }, { body: 'opaque', body_type: 'text' }), {
+    bodyBeforeScripts: '{"a":1}',
+    bodyTypeBeforeScripts: 'json',
+  });
+});

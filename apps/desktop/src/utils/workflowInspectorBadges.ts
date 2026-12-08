@@ -97,8 +97,10 @@ export function countInputOverrides(nodeType: WorkflowNodeType, data: WorkflowNo
 /** Pre / post script slots that no longer inherit from the endpoint. */
 export function countScriptOverrides(data: WorkflowNodeData): number {
   const pre = data.pre_script_mode && data.pre_script_mode !== 'inherit' ? 1 : 0;
+  const beforeRes =
+    data.before_response_script_mode && data.before_response_script_mode !== 'inherit' ? 1 : 0;
   const post = data.post_script_mode && data.post_script_mode !== 'inherit' ? 1 : 0;
-  return pre + post;
+  return pre + beforeRes + post;
 }
 
 export interface VarsAssertCounts {

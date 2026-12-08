@@ -14,8 +14,15 @@ import { LockedVariableText } from '../common/LockedVariableText';
 import { Select } from '../common/Select';
 import { HttpMethodDropdown } from './HttpMethodDropdown';
 import { KeyValueTable } from '../common/KeyValueTable';
-import { ScriptEditorPane } from './ScriptEditorPane';
-import { runBeforeHook, runAfterHook, type HookTestResult } from '../../utils/hookRunner';
+import { ScriptEditorPane, type ScriptSubTab } from './ScriptEditorPane';
+import {
+  runBeforeHook,
+  runBeforeResponseHook,
+  runAfterHook,
+  withOriginalResponse,
+  createScriptSendContext,
+  type HookTestResult,
+} from '../../utils/hookRunner';
 import { applyCollectionSettingsToHttp } from '../../utils/collectionSettings';
 import { syncEnvironmentVariables } from '../../utils/envSync';
 import { getEffectiveEndpointConfig, isConfigDirty } from '../../utils/tabManager';
@@ -26,7 +33,7 @@ import {
   type HttpBodyType,
   type QueryParamRow,
 } from '../../utils/httpRequest';
-import { substituteVariables } from '../../utils/responseViewerUtils';
+import { bodyBeforeScriptsMeta, substituteVariables } from '../../utils/responseViewerUtils';
 import {
   extractPathVariables,
   interpolatePathVariables,
@@ -185,10 +192,13 @@ export const HttpRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
   const [preRequestScript, setPreRequestScript] = useState<string>(
     initialConfig.pre_request_script || ''
   );
+  const [beforeResponseScript, setBeforeResponseScript] = useState<string>(
+    initialConfig.before_response_script || ''
+  );
   const [postResponseScript, setPostResponseScript] = useState<string>(
     initialConfig.post_response_script || initialConfig.post_request_script || ''
   );
-  const [hookScriptTab, setHookScriptTab] = useState<'pre' | 'post'>('pre');
+  const [hookScriptTab, setHookScriptTab] = useState<ScriptSubTab>('pre');
   const [hookTests, setHookTests] = useState<HookTestResult[]>([]);
   const [hookLogs, setHookLogs] = useState<string[]>([]);
 
@@ -635,6 +645,7 @@ export const HttpRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
       }
       setAuth(cfg.auth || { auth_type: 'inherit' });
       setPreRequestScript(cfg.pre_request_script || '');
+      setBeforeResponseScript(cfg.before_response_script || '');
       setPostResponseScript(
         cfg.post_request_script || cfg.post_response_script || ''
       );
@@ -668,6 +679,7 @@ export const HttpRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
       body: bodyType === 'multipart' ? JSON.stringify(multipartFields) : body,
       auth,
       pre_request_script: preRequestScript,
+      before_response_script: beforeResponseScript,
       post_request_script: postResponseScript,
       post_response_script: postResponseScript,
     };
@@ -786,6 +798,7 @@ export const HttpRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
     setBody(cfg.body || '');
     setAuth(cfg.auth || { auth_type: 'inherit' });
     setPreRequestScript(cfg.pre_request_script || '');
+    setBeforeResponseScript(cfg.before_response_script || '');
     setPostResponseScript(cfg.post_response_script || cfg.post_request_script || '');
     setConflictModalData(null);
     setStatusMessage('Discarded local edits and loaded remote server version');
@@ -874,6 +887,7 @@ export const HttpRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
     multipartFields,
     auth,
     preRequestScript,
+    beforeResponseScript,
     postResponseScript,
   ]);
 
@@ -890,7 +904,7 @@ export const HttpRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [currentVersion, preRequestScript, postResponseScript, method, url, effectiveUrl, queryParams, pathVariables, headers, bodyType, body, auth]);
+  }, [currentVersion, preRequestScript, beforeResponseScript, postResponseScript, method, url, effectiveUrl, queryParams, pathVariables, headers, bodyType, body, auth]);
 
   async function handleSend() {
     setSending(true);
@@ -936,9 +950,13 @@ export const HttpRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
 
     try {
       const currentVars = await resolveVariables();
+      // pm.context: in-memory values shared by this send's scripts only
+      const scriptContext = createScriptSendContext();
 
       // 1. Run Pre-request Hook (Before)
-      const beforeResult = await runBeforeHook(preRequestScript, execReq, currentVars);
+      const beforeResult = await runBeforeHook(preRequestScript, execReq, currentVars, {
+        context: scriptContext,
+      });
       if (beforeResult.error) {
         setStatusMessage(beforeResult.error);
       }
@@ -984,22 +1002,34 @@ export const HttpRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
           queryParams: resolvedQueryParams,
           body: finalReq.body,
           bodyType: finalReq.body_type,
+          ...bodyBeforeScriptsMeta(execReq, finalReq),
         },
       });
 
       // 3. Execute HTTP Request
-      const resp = await executeNativeHttp(finalReq, beforeResult.variables);
-       setLastHttpResponse(resp, endpoint.id);
+      const wireResp = await executeNativeHttp(finalReq, beforeResult.variables);
 
-      // 4. Run Post-response Hook (After)
+      // 4. Run Before-response Hook: may rewrite the response before anyone sees it
+      const beforeResResult = await runBeforeResponseHook(
+        beforeResponseScript,
+        finalReq,
+        wireResp,
+        beforeResult.variables,
+        { context: scriptContext }
+      );
+      const resp = beforeResResult.response;
+      setLastHttpResponse(withOriginalResponse(wireResp, beforeResResult), endpoint.id);
+
+      // 5. Run Post-response Hook (After) on the modified response
       const afterResult = await runAfterHook(
         postResponseScript,
         finalReq,
         resp,
-        beforeResult.variables
+        beforeResResult.variables,
+        { context: scriptContext }
       );
-      setHookTests(afterResult.tests);
-      setHookLogs((prev) => [...prev, ...afterResult.logs]);
+      setHookTests([...beforeResResult.tests, ...afterResult.tests]);
+      setHookLogs((prev) => [...prev, ...beforeResResult.logs, ...afterResult.logs]);
       setHookVariableOverrides(afterResult.variables);
 
       // Sync variables modified by pm.environment.set to the active environment (Bug 2 Fix)
@@ -1016,8 +1046,8 @@ export const HttpRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
       if (syncRes.syncedCount > 0) {
         queryClient.invalidateQueries({ queryKey: ['variables', activeEnvironmentId] });
         setStatusMessage(`Saved ${syncRes.syncedKeys.join(', ')} to environment`);
-      } else if (afterResult.error) {
-        setStatusMessage(afterResult.error);
+      } else if (afterResult.error || beforeResResult.error) {
+        setStatusMessage(afterResult.error || beforeResResult.error || null);
       }
     } catch (err: any) {
        setLastHttpResponse({
@@ -1290,7 +1320,7 @@ export const HttpRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
             }`}
           >
             <span>Scripts</span>
-            {Boolean(preRequestScript.trim() || postResponseScript.trim()) && (
+            {Boolean(preRequestScript.trim() || beforeResponseScript.trim() || postResponseScript.trim()) && (
               <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
             )}
             {hookTests.length > 0 && (
@@ -1865,6 +1895,8 @@ export const HttpRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
             onSubTabChange={setHookScriptTab}
             preScript={preRequestScript}
             onPreScriptChange={setPreRequestScript}
+            beforeResponseScript={beforeResponseScript}
+            onBeforeResponseScriptChange={setBeforeResponseScript}
             postScript={postResponseScript}
             onPostScriptChange={setPostResponseScript}
             tests={hookTests}

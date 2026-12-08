@@ -101,6 +101,17 @@ test('computeConflictDiffs: detects HTTP method, url, body and script difference
   assert.equal(diffs[3].field, 'Pre-request Script');
 });
 
+test('computeConflictDiffs: detects Before-response script differences', () => {
+  const remoteEndpoint: Endpoint = {
+    ...baseHttpEndpoint,
+    version: 2,
+    config: { ...baseHttpEndpoint.config, before_response_script: 'pm.response.setBody("remote");' },
+  };
+  const localConfig = { ...baseHttpEndpoint.config, before_response_script: 'pm.response.setBody("local");' };
+  const diffs = computeConflictDiffs(baseHttpEndpoint, remoteEndpoint, localConfig);
+  assert.deepEqual(diffs.map((d) => d.field), ['Before-response Script']);
+});
+
 test('computeConflictDiffs: returns empty list when configurations match', () => {
   const remoteEndpoint: Endpoint = { ...baseHttpEndpoint, version: 2 };
   const diffs = computeConflictDiffs(baseHttpEndpoint, remoteEndpoint, baseHttpEndpoint.config);
