@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import type { HookTestResult } from '../../utils/hookRunner';
 import { JavaScriptEditor } from '../common/JavaScriptEditor';
 import { CheckCircle, XCircle, AlertTriangle, Terminal, Check } from 'lucide-react';
+import { ScriptDictionaryButton } from './ScriptDictionary';
 
 export interface ScriptSnippet {
   title: string;
@@ -182,6 +183,7 @@ export const ScriptEditorPane: React.FC<ScriptEditorPaneProps> = ({
         >
           Post-response
         </button>
+        <ScriptDictionaryButton protocol={protocol} className="ml-auto" />
       </div>
 
       {/* Main Split: Left Editor, Right Snippets */}

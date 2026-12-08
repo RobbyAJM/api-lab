@@ -51,6 +51,7 @@ import {
   HTTP_POST_SNIPPETS,
   HTTP_PRE_SNIPPETS,
 } from '../request/ScriptEditorPane';
+import { ScriptDictionaryButton } from '../request/ScriptDictionary';
 import {
   createWorkflowId,
   formatEndpointSummaryTarget,
@@ -2205,6 +2206,10 @@ const WorkflowInspectorPanelBody: React.FC<
                   <span className="w-1.5 h-1.5 rounded-full bg-primary" />
                 )}
               </button>
+              <ScriptDictionaryButton
+                protocol={node.type === 'http_request' ? 'http' : 'grpc'}
+                className="ml-auto"
+              />
             </div>
 
             {(() => {
