@@ -1164,11 +1164,18 @@ export function findMatchingSwaggerEndpoint(
     allEndpoints.push(...svc.endpoints);
   }
 
+  // A name/operationId only identifies an operation when exactly one carries it:
+  // combined specs reuse short operationIds (`List`, `Get`) across services.
+  const byName = (ep: ParsedHttpEndpoint) =>
+    ep.operationId === endpointName || ep.name === endpointName;
+  const uniqueByName = (candidates: ParsedHttpEndpoint[]) => {
+    const hits = candidates.filter(byName);
+    return hits.length === 1 ? hits[0] : null;
+  };
+
   // 1. Direct name/operationId match with same method
-  const directName = allEndpoints.find(
-    (ep) =>
-      ep.method.toUpperCase() === upperMethod &&
-      (ep.operationId === endpointName || ep.name === endpointName)
+  const directName = uniqueByName(
+    allEndpoints.filter((ep) => ep.method.toUpperCase() === upperMethod)
   );
   if (directName) return directName;
 
@@ -1190,17 +1197,24 @@ export function findMatchingSwaggerEndpoint(
   });
   if (pathMatch) return pathMatch;
 
-  // 4. Parameterized path template match
-  const templateMatch = allEndpoints.find((ep) => {
-    if (ep.method.toUpperCase() !== upperMethod) return false;
-    return matchPathSegments(ep.path, pathname);
-  });
+  const sameMethodEndpoints = allEndpoints.filter((ep) => ep.method.toUpperCase() === upperMethod);
+
+  // 4. Exact full URL pathname (carries the spec base path), so a static route such
+  //    as `/api/users/me` wins over a `{id}` template declared before it.
+  const fullPathMatch = sameMethodEndpoints.find(
+    (ep) => (extractUrlPathname(ep.fullUrl).replace(/\/+$/, '') || '/') === pathname
+  );
+  if (fullPathMatch) return fullPathMatch;
+
+  // 5. Parameterized path template match. Try the template's full URL pathname
+  //    first: unlike `ep.path` it carries the spec base path (`/api/users/:id`).
+  const templateMatch =
+    sameMethodEndpoints.find((ep) => matchPathSegments(extractUrlPathname(ep.fullUrl), pathname)) ||
+    sameMethodEndpoints.find((ep) => matchPathSegments(ep.path, pathname));
   if (templateMatch) return templateMatch;
 
-  // 5. Fallback name-only match
-  const nameOnly = allEndpoints.find(
-    (ep) => ep.operationId === endpointName || ep.name === endpointName
-  );
+  // 6. Fallback name-only match
+  const nameOnly = uniqueByName(allEndpoints);
   if (nameOnly) return nameOnly;
 
   return null;

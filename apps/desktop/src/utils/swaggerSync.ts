@@ -199,8 +199,28 @@ function sameMethod(ep: Endpoint, fep: ParsedHttpEndpoint): boolean {
 function matchesByOperationId(ep: Endpoint, fep: ParsedHttpEndpoint): boolean {
   const opId = fep.operationId?.trim();
   if (!opId) return false;
-  if (ep.config?.operation_id) return String(ep.config.operation_id) === opId;
+  if (ep.config?.operation_id) return String(ep.config.operation_id).trim() === opId;
   return ep.name === opId;
+}
+
+/**
+ * Values that occur more than once among the fresh operations. Combined specs
+ * often reuse short operationIds (`List`, `Get`) across services, so such
+ * values cannot identify a single operation and must not drive matching.
+ */
+export function findAmbiguousValues(
+  freshEndpoints: ParsedHttpEndpoint[],
+  pick: (fep: ParsedHttpEndpoint) => string | undefined
+): Set<string> {
+  const seen = new Set<string>();
+  const ambiguous = new Set<string>();
+  for (const fep of freshEndpoints) {
+    const value = pick(fep)?.trim();
+    if (!value) continue;
+    if (seen.has(value)) ambiguous.add(value);
+    else seen.add(value);
+  }
+  return ambiguous;
 }
 
 function matchesByMethodAndPath(ep: Endpoint, fep: ParsedHttpEndpoint): boolean {
@@ -210,6 +230,55 @@ function matchesByMethodAndPath(ep: Endpoint, fep: ParsedHttpEndpoint): boolean 
     if (freshPaths.has(p)) return true;
   }
   return false;
+}
+
+/** Same method and same canonical route (`swagger_path`, else URL pathname) as the operation. */
+function matchesByCanonicalRoute(ep: Endpoint, fep: ParsedHttpEndpoint): boolean {
+  return getHttpEndpointKey(ep) === getFreshEndpointKey(fep);
+}
+
+/** A stored operation_id, when present, agrees with the operation's operationId. */
+function operationIdsCompatible(ep: Endpoint, fep: ParsedHttpEndpoint): boolean {
+  const stored = ep.config?.operation_id ? String(ep.config.operation_id).trim() : '';
+  const fresh = fep.operationId?.trim() || '';
+  return !stored || !fresh || stored === fresh;
+}
+
+function urlRouteKey(method: string | undefined, url: string): string {
+  return httpIdentityKey(method, normalizeRoutePath(extractUrlPathname(url)));
+}
+
+/**
+ * Builds a veto: `veto(ep, fep)` is true when `ep` carries positive evidence that it
+ * belongs to a *different* operation of the fresh spec, so a route alias, name,
+ * template or similarity match must not pair it with `fep`.
+ *
+ * Evidence: its stored `operation_id` is the unique operationId of another
+ * operation, or its stored URL pathname is exactly another operation's URL pathname
+ * (and not this one's). Stored `swagger_path` values are not comparable across a
+ * Base URL change (a spec basePath moves between the Base URL and the route), while
+ * the effective URL pathname stays put.
+ */
+export function createOwnershipVeto(
+  freshEndpoints: ParsedHttpEndpoint[],
+  ambiguousOpIds: Set<string> = findAmbiguousValues(freshEndpoints, (f) => f.operationId)
+): (ep: Endpoint, fep: ParsedHttpEndpoint) => boolean {
+  const opIdOwner = new Map<string, ParsedHttpEndpoint>();
+  const urlOwners = new Map<string, ParsedHttpEndpoint[]>();
+  for (const fep of freshEndpoints) {
+    const opId = fep.operationId?.trim();
+    if (opId && !ambiguousOpIds.has(opId)) opIdOwner.set(opId, fep);
+    const key = urlRouteKey(fep.method, fep.fullUrl);
+    urlOwners.set(key, [...(urlOwners.get(key) || []), fep]);
+  }
+  return (ep, fep) => {
+    const stored = ep.config?.operation_id ? String(ep.config.operation_id).trim() : '';
+    const opOwner = stored ? opIdOwner.get(stored) : undefined;
+    if (opOwner && opOwner !== fep) return true;
+    if (!ep.config?.url) return false;
+    const owners = urlOwners.get(urlRouteKey(ep.config.method, String(ep.config.url)));
+    return Boolean(owners && !owners.includes(fep));
+  };
 }
 
 /** Legacy fuzzy fallback: the spec path template matches a concrete path the user typed. */
@@ -226,12 +295,17 @@ function matchesByPathTemplate(ep: Endpoint, fep: ParsedHttpEndpoint): boolean {
  * Matches existing endpoints to fresh spec operations one-to-one.
  *
  * Tiers (each existing endpoint and each operation is used at most once):
- *  1. `operationId` (stored `config.operation_id`, or a name equal to the operationId)
- *  2. method + normalized path
- *  3. name (legacy: endpoints named after the raw path or operationId)
- *  4. method + path template (concrete path typed over a `{param}` template)
- *  5. similarity: same method, route segments mostly equal (e.g. reordered
+ *  1. method + canonical route (`METHOD /normalized/route`, base path included)
+ *  2. `operationId` (stored `config.operation_id`, or a name equal to the operationId),
+ *     only when the operationId is unique in the fresh spec
+ *  3. method + path alias (raw path without base path, or the URL pathname)
+ *  4. name (legacy: endpoints named after the raw path or operationId), only unique names
+ *  5. method + path template (concrete path typed over a `{param}` template)
+ *  6. similarity: same method, route segments mostly equal (e.g. reordered
  *     prefix after an upstream move), only when the pairing is unambiguous
+ *
+ * Every tier except operationId skips a pairing when the endpoint provably
+ * belongs to another operation (see `createOwnershipVeto`).
  *
  * When several existing endpoints match the same operation in one tier, the
  * one with the most user customizations (then the newest) wins. The others
@@ -244,26 +318,32 @@ export function matchSwaggerEndpoints(
   const pool = new Set<Endpoint>(existingEndpoints);
   const matchesByFresh = new Map<ParsedHttpEndpoint, SwaggerEndpointMatch>();
 
+  const ambiguousOpIds = findAmbiguousValues(freshEndpoints, (f) => f.operationId);
+  const ambiguousNames = findAmbiguousValues(freshEndpoints, (f) => f.name);
+  const belongsElsewhere = createOwnershipVeto(freshEndpoints, ambiguousOpIds);
+
   const runTier = (
     reason: SwaggerMatchReason,
     predicate: (ep: Endpoint, fep: ParsedHttpEndpoint) => boolean
   ) => {
     for (const fep of freshEndpoints) {
       if (matchesByFresh.has(fep)) continue;
-      const candidates = [...pool].filter((ep) => predicate(ep, fep));
+      // The operationId tier is itself ownership evidence; every other tier yields
+      // to an endpoint's positive evidence that it belongs to another operation.
+      const candidates = [...pool].filter(
+        (ep) => predicate(ep, fep) && (reason === 'operationId' || !belongsElsewhere(ep, fep))
+      );
       if (candidates.length === 0) continue;
       const sorted = [...candidates].sort(compareEndpointPreference);
       const keep = sorted[0];
       pool.delete(keep);
-      // Only candidates that share the operation's identity are true duplicates;
-      // others stay in the pool and may match a different operation.
+      // Only candidates with the operation's canonical identity are true duplicates.
+      // A path alias (raw vs base-path-prefixed route) is not enough: it can belong
+      // to a different operation, so such candidates stay in the pool.
       const freshKey = getFreshEndpointKey(fep);
       const duplicates: Endpoint[] = [];
       for (const other of sorted.slice(1)) {
-        if (
-          (reason === 'operationId' || reason === 'path') &&
-          (getHttpEndpointKey(other) === freshKey || matchesByMethodAndPath(other, fep))
-        ) {
+        if ((reason === 'operationId' || reason === 'path') && getHttpEndpointKey(other) === freshKey) {
           duplicates.push(other);
           pool.delete(other);
         }
@@ -272,9 +352,18 @@ export function matchSwaggerEndpoints(
     }
   };
 
-  runTier('operationId', matchesByOperationId);
+  // Canonical method + route is the strongest identity: lock those pairs first so a
+  // shared operationId or name can never pull an endpoint onto another route.
+  runTier('path', matchesByCanonicalRoute);
+  runTier(
+    'operationId',
+    (ep, fep) => !ambiguousOpIds.has(fep.operationId?.trim() || '') && matchesByOperationId(ep, fep)
+  );
+  // Path aliases (raw vs base-path-prefixed route, URL pathname) after the stronger
+  // identities (with a basePath, one operation's alias can equal another's route),
+  // but before names: a display name must not override contradicting route evidence.
   runTier('path', matchesByMethodAndPath);
-  runTier('name', (ep, fep) => ep.name === fep.name);
+  runTier('name', (ep, fep) => !ambiguousNames.has(fep.name.trim()) && ep.name === fep.name);
   runTier('path', matchesByPathTemplate);
 
   // Similarity tier: mutual best, unambiguous pairs only.
@@ -282,7 +371,7 @@ export function matchSwaggerEndpoints(
   const scored: { ep: Endpoint; fep: ParsedHttpEndpoint; score: number }[] = [];
   for (const fep of unmatchedFresh) {
     for (const ep of pool) {
-      if (!sameMethod(ep, fep)) continue;
+      if (!sameMethod(ep, fep) || belongsElsewhere(ep, fep)) continue;
       const score = routePathSimilarity(getEndpointRoutePath(ep), getFreshRoutePath(fep));
       if (score >= MOVED_ROUTE_SIMILARITY_THRESHOLD) scored.push({ ep, fep, score });
     }
@@ -307,12 +396,18 @@ export function matchSwaggerEndpoints(
     .map((f) => matchesByFresh.get(f))
     .filter((m): m is SwaggerEndpointMatch => Boolean(m));
 
-  // Leftover endpoints that collapse onto a matched operation's identity are
-  // duplicates of it, not stale entries.
+  // Leftover endpoints that collapse onto a matched operation are duplicates of it,
+  // not stale entries: same canonical identity, or a legacy path alias of it (e.g.
+  // stored without the base path) whose stored operationId does not contradict it.
+  // Folding them merges their customizations instead of deleting them as stale.
   const matchByKey = new Map<string, SwaggerEndpointMatch>();
   for (const m of matches) matchByKey.set(getFreshEndpointKey(m.fresh), m);
   for (const ep of [...pool]) {
-    const m = matchByKey.get(getHttpEndpointKey(ep));
+    const m =
+      matchByKey.get(getHttpEndpointKey(ep)) ||
+      matches.find(
+        (c) => matchesByMethodAndPath(ep, c.fresh) && operationIdsCompatible(ep, c.fresh) && !belongsElsewhere(ep, c.fresh)
+      );
     if (m) {
       m.duplicates.push(ep);
       pool.delete(ep);
