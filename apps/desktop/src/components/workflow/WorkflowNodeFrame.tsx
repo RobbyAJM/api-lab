@@ -6,13 +6,14 @@ import {
   ResizeControlVariant,
 } from '@xyflow/react';
 import type { WorkflowNodeType } from '@api-lab/api-types';
-import { Copy, Settings, Trash2 } from 'lucide-react';
+import { Copy, Plus, Settings, Trash2 } from 'lucide-react';
 import type { WorkflowNodeLiveState } from '../../store/useWorkflowRunStore';
 import {
   getDefaultSettingsTabForNodeType,
   getNodeSizeBounds,
   isConfigurableWorkflowNodeType,
 } from '../../utils/workflowSchema';
+import { canQuickAddFromNode } from '../../utils/workflowQuickAdd';
 import { useWorkflowCanvasActions } from './WorkflowCanvasContext';
 
 interface WorkflowNodeFrameProps {
@@ -60,6 +61,7 @@ export const WorkflowNodeFrame: React.FC<WorkflowNodeFrameProps> = ({
     canvasLocked,
     canDeleteNode,
     onDuplicateNode,
+    onQuickAddNode,
     onDeleteNode,
     onOpenNodeSettings,
     onNodeResizeStart,
@@ -101,6 +103,7 @@ export const WorkflowNodeFrame: React.FC<WorkflowNodeFrameProps> = ({
   const defaultSettingsTab = getDefaultSettingsTabForNodeType(nodeType);
   const hasActiveSettings = typeof settingsCount === 'number' && settingsCount > 0;
   const toolbarVisible = (selected || hovered) && !resizing;
+  const quickAddVisible = toolbarVisible && !canvasLocked && canQuickAddFromNode({ type: nodeType });
 
   const statusBorderClass = selected
     ? 'border-primary ring-1 ring-primary/35'
@@ -215,6 +218,30 @@ export const WorkflowNodeFrame: React.FC<WorkflowNodeFrameProps> = ({
             <span>Delete</span>
           </button>
         </div>
+      </NodeToolbar>
+
+      {/* Quick-add: "+" just outside the right edge opens the picker and wires source -> new node */}
+      <NodeToolbar
+        isVisible={quickAddVisible}
+        position={Position.Right}
+        align="center"
+        offset={22}
+        className="z-30"
+      >
+        <button
+          type="button"
+          onMouseEnter={handleEnter}
+          onMouseLeave={handleLeave}
+          onClick={(e) => {
+            e.stopPropagation();
+            onQuickAddNode(nodeId);
+          }}
+          className="workflow-toolbar-enter nodrag nopan flex items-center justify-center w-5 h-5 rounded-[4px] bg-zinc-900 border border-zinc-750 text-zinc-400 shadow-lg hover:text-primary hover:border-primary transition-colors"
+          title="Add connected node"
+          aria-label="Add connected node"
+        >
+          <Plus size={12} />
+        </button>
       </NodeToolbar>
 
       {/* Node Inner Content */}

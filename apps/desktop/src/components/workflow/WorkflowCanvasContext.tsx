@@ -22,6 +22,8 @@ export interface WorkflowCanvasContextValue {
   connectingFrom: ActiveConnectionDrag | null;
   canDeleteNode: (nodeId: string, nodeType: WorkflowNodeType) => boolean;
   onDuplicateNode: (nodeId: string) => void;
+  /** Opens the node picker; the picked node is placed right of `nodeId` and wired from it. */
+  onQuickAddNode: (nodeId: string) => void;
   onDeleteNode: (nodeId: string) => void;
   onUpdateNodeData: (nodeId: string, patch: Partial<WorkflowNodeData>) => void;
   onOpenNodeSettings: (nodeId: string, tab?: WorkflowInspectorTab) => void;
@@ -45,6 +47,7 @@ const defaultContext: WorkflowCanvasContextValue = {
   connectingFrom: null,
   canDeleteNode: () => true,
   onDuplicateNode: noop,
+  onQuickAddNode: noop,
   onDeleteNode: noop,
   onUpdateNodeData: noop,
   onOpenNodeSettings: noop,
