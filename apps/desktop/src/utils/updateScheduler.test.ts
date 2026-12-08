@@ -14,6 +14,7 @@ import {
   getNextScheduledCheckTime,
   loadUpdaterPrefs,
   saveUpdaterPrefs,
+  shouldRunAutoCheck,
   shouldRunScheduledCheck,
   type StorageLike,
 } from './updateScheduler.ts';
@@ -177,4 +178,25 @@ test('format helpers produce crisp local-time labels', () => {
     formatLastCheckedLabel(new Date(2026, 10, 28, 14, 5).toISOString(), afternoon),
     '2026-11-28 · 2:05 PM'
   );
+});
+
+test('shouldRunAutoCheck runs immediately on launch even if last check was recent', () => {
+  const now = new Date(2026, 11, 8, 10, 0, 0, 0);
+  const fiveMinutesAgo = new Date(now.getTime() - 5 * 60 * 1000).toISOString();
+  assert.equal(shouldRunAutoCheck(now, fiveMinutesAgo, true, false), true);
+  assert.equal(shouldRunAutoCheck(now, null, true, false), true);
+});
+
+test('shouldRunAutoCheck never runs when auto-check is disabled, even on launch', () => {
+  const now = new Date(2026, 11, 8, 10, 0, 0, 0);
+  assert.equal(shouldRunAutoCheck(now, null, false, false), false);
+  assert.equal(shouldRunAutoCheck(now, null, false, true), false);
+});
+
+test('shouldRunAutoCheck follows the hourly cadence after the launch check', () => {
+  const now = new Date(2026, 11, 8, 10, 0, 0, 0);
+  const tenMinutesAgo = new Date(now.getTime() - 10 * 60 * 1000).toISOString();
+  const overAnHourAgo = new Date(now.getTime() - HOUR - 1).toISOString();
+  assert.equal(shouldRunAutoCheck(now, tenMinutesAgo, true, true), false);
+  assert.equal(shouldRunAutoCheck(now, overAnHourAgo, true, true), true);
 });

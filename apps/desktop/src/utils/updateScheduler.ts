@@ -90,6 +90,30 @@ export function shouldRunScheduledCheck(
 }
 
 /**
+ * Determines whether an automatic update check should run right now, taking app launch
+ * into account:
+ * - Auto-check disabled -> never.
+ * - First evaluation after API Lab opens (`launchCheckDone === false`) -> always, regardless
+ *   of how recently the previous session checked, so users see updates as soon as they open the app.
+ * - Afterwards -> the regular hourly cadence from {@link shouldRunScheduledCheck}.
+ */
+export function shouldRunAutoCheck(
+  now: Date,
+  lastCheckedAt: string | null,
+  autoCheckEnabled: boolean,
+  launchCheckDone: boolean,
+  intervalMs: number = AUTO_CHECK_INTERVAL_MS
+): boolean {
+  if (!autoCheckEnabled) {
+    return false;
+  }
+  if (!launchCheckDone) {
+    return true;
+  }
+  return shouldRunScheduledCheck(now, lastCheckedAt, autoCheckEnabled, intervalMs);
+}
+
+/**
  * Returns whether enough time has elapsed since a failed background check attempt
  * to retry automatically on the periodic heartbeat.
  */
