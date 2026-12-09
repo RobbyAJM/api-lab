@@ -336,8 +336,9 @@ export const ScriptDictionaryDialog: React.FC<ScriptDictionaryDialogProps> = ({
         e.preventDefault();
         onClose();
       }}
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose(); // click on the backdrop
+      onMouseDown={(e) => {
+        // Press, not click: a selection drag released over the backdrop would fire click on the dialog.
+        if (e.target === e.currentTarget) onClose();
       }}
       className="p-0 m-auto w-[min(960px,92vw)] h-[min(720px,85vh)] bg-zinc-950 border border-zinc-800 rounded-md shadow-2xl text-zinc-200 select-text backdrop:bg-black/75 overlay-modal-enter"
     >
