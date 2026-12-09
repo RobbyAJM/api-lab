@@ -10,6 +10,7 @@ import {
   withAuthHint,
   getStoredSpecAuth,
   withSourceSpecAuth,
+  inheritBlockReason,
 } from './specFetchAuth.ts';
 
 const collection = {
@@ -145,4 +146,14 @@ test('withSourceSpecAuth keeps existing source fields and other folders', () => 
     a: { server_address: 'x:1', spec_auth: { auth_type: 'bearer', token: 't' } },
     b: { server_address: 'y:2' },
   });
+});
+
+test('inheritBlockReason waits for the collection only when inheriting', () => {
+  const inherit = specAuthFormFromSettings({ auth_type: 'inherit' });
+  const bearer = specAuthFormFromSettings({ auth_type: 'bearer', token: 't' });
+  assert.match(inheritBlockReason(inherit, 'loading') ?? '', /Loading/);
+  assert.match(inheritBlockReason(inherit, 'error') ?? '', /Could not load/);
+  assert.equal(inheritBlockReason(inherit, 'ready'), null);
+  assert.equal(inheritBlockReason(bearer, 'loading'), null);
+  assert.equal(inheritBlockReason(specAuthFormFromSettings(undefined), 'error'), null);
 });

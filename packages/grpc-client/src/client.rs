@@ -91,6 +91,12 @@ pub struct TargetAddressInfo {
     pub scheme_locked: bool,
 }
 
+/// Whether a failed reflection attempt may be retried with the opposite TLS setting.
+/// Never downgrades TLS to plaintext when metadata (e.g. credentials) would be sent.
+fn may_retry_with_flipped_tls(target: &TargetAddressInfo, metadata: &HashMap<String, String>) -> bool {
+    !target.scheme_locked && !(target.use_tls && !metadata.is_empty())
+}
+
 pub fn parse_target_address(addr: &str, explicit_tls: Option<bool>) -> TargetAddressInfo {
     let raw = addr.trim();
     let (clean, scheme_locked, scheme_tls) = if let Some(rest) = raw.strip_prefix("grpcs://") {
@@ -253,7 +259,8 @@ pub async fn discover_services(
     }
 
     // 2. If initial attempt failed and scheme wasn't locked, try fallback
-    if !target.scheme_locked {
+    //    (never TLS -> plaintext when credentials are attached)
+    if may_retry_with_flipped_tls(&target, &req.metadata) {
         let fallback_tls = !target.use_tls;
         if let Ok(c) = create_channel_direct(&target.host_port, fallback_tls).await {
             if let Ok(res) = try_discover_all_versions(c, &req.metadata).await {
@@ -650,7 +657,7 @@ async fn connect_and_fetch_pool(
         Err(e) => Err(e),
     };
 
-    if !target.scheme_locked {
+    if may_retry_with_flipped_tls(&target, metadata) {
         let fallback_tls = !target.use_tls;
         if let Ok(c) = create_channel_with_timeout(&target.host_port, fallback_tls, request_timeout).await {
             if let Ok(pool) = fetch_pool_for_symbol(c.clone(), service, metadata).await {
@@ -1537,6 +1544,24 @@ mod reflection_metadata_tests {
         let request = reflection_request((), &metadata);
 
         assert!(request.metadata().is_empty());
+    }
+
+    #[test]
+    fn tls_fallback_never_downgrades_when_metadata_present() {
+        let mut auth = HashMap::new();
+        auth.insert("authorization".to_string(), "Bearer t".to_string());
+        let none = HashMap::new();
+
+        let tls = parse_target_address("api.example.com:50051", Some(true));
+        assert!(!tls.scheme_locked);
+        assert!(!may_retry_with_flipped_tls(&tls, &auth), "TLS -> plaintext with credentials");
+        assert!(may_retry_with_flipped_tls(&tls, &none), "unauthenticated negotiation kept");
+
+        let plain = parse_target_address("localhost:50051", Some(false));
+        assert!(may_retry_with_flipped_tls(&plain, &auth), "plaintext -> TLS upgrade is fine");
+
+        let locked = parse_target_address("grpcs://api.example.com:443", None);
+        assert!(!may_retry_with_flipped_tls(&locked, &none));
     }
 
     #[test]

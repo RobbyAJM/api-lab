@@ -37,6 +37,34 @@ pub fn normalize_http_url(raw: &str) -> String {
     format!("{authority}/{trimmed_leading}{suffix}")
 }
 
+/// True when two URLs share scheme, host and (effective) port.
+pub fn is_same_origin(a: &reqwest::Url, b: &reqwest::Url) -> bool {
+    a.scheme() == b.scheme()
+        && a.host_str() == b.host_str()
+        && a.port_or_known_default() == b.port_or_known_default()
+}
+
+/// Follows redirects only while they stay on the original request's origin. A cross-origin
+/// redirect stops and returns the 3xx response, so custom credential headers are never
+/// forwarded to another origin (reqwest only strips standard sensitive headers).
+pub fn same_origin_redirect_policy() -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(|attempt| {
+        if attempt.previous().len() >= 10 {
+            return attempt.error("too many redirects");
+        }
+        let same = attempt
+            .previous()
+            .first()
+            .map(|origin| is_same_origin(origin, attempt.url()))
+            .unwrap_or(false);
+        if same {
+            attempt.follow()
+        } else {
+            attempt.stop()
+        }
+    })
+}
+
 pub async fn run_http(
     req: HttpExecutionRequest,
     variables: HashMap<String, String>,
@@ -152,8 +180,11 @@ pub async fn run_http(
 
     // Client with default TLS cert verification
     let timeout_ms = req.timeout_ms.unwrap_or(30_000);
-    let client_builder = reqwest::Client::builder()
+    let mut client_builder = reqwest::Client::builder()
         .timeout(std::time::Duration::from_millis(timeout_ms));
+    if req.same_origin_redirects.unwrap_or(false) {
+        client_builder = client_builder.redirect(same_origin_redirect_policy());
+    }
 
     let client = match client_builder.build() {
         Ok(c) => c,
@@ -483,6 +514,7 @@ mod tests {
             body_type: None,
             auth: None,
             timeout_ms: Some(1000),
+            same_origin_redirects: None,
         };
         let vars = HashMap::new();
         let res = run_http(req, vars).await;
@@ -585,6 +617,7 @@ mod tests {
             body_type: Some(body_type.to_string()),
             auth: None,
             timeout_ms: Some(5000),
+            same_origin_redirects: None,
         };
         let res = run_http(req, HashMap::new()).await;
         assert_eq!(res.status_code, 200, "{:?}", res.error);
@@ -639,6 +672,7 @@ mod tests {
             body_type: Some("none".into()),
             auth: None,
             timeout_ms: Some(5000),
+            same_origin_redirects: None,
         };
         let res = run_http(req, HashMap::from([("page".to_string(), "x".to_string())])).await;
         assert_eq!(res.status_code, 200, "{:?}", res.error);
@@ -649,5 +683,92 @@ mod tests {
             format!("GET /v1/positions?token={token}&sig={sig} HTTP/1.1"),
             "'-' and '_' need no percent-encoding and nothing is re-substituted"
         );
+    }
+
+    /// Serves one request with a fixed raw HTTP response; returns the request head.
+    async fn respond_once(listener: tokio::net::TcpListener, response: String) -> String {
+        respond_once_on(&listener, response).await
+    }
+
+    fn redirect_to(location: &str) -> String {
+        format!("HTTP/1.1 302 Found\r\nlocation: {location}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
+    }
+
+    fn spec_request(url: String) -> HttpExecutionRequest {
+        HttpExecutionRequest {
+            url,
+            method: "GET".into(),
+            headers: HashMap::from([("X-API-KEY".to_string(), "secret".to_string())]),
+            query_params: Vec::new(),
+            body: None,
+            body_type: Some("none".into()),
+            auth: None,
+            timeout_ms: Some(5000),
+            same_origin_redirects: Some(true),
+        }
+    }
+
+    #[test]
+    fn same_origin_compares_scheme_host_and_effective_port() {
+        let u = |s: &str| reqwest::Url::parse(s).unwrap();
+        assert!(is_same_origin(&u("https://a.test/x"), &u("https://a.test:443/y")));
+        assert!(!is_same_origin(&u("https://a.test/x"), &u("http://a.test/x")));
+        assert!(!is_same_origin(&u("https://a.test/x"), &u("https://b.test/x")));
+        assert!(!is_same_origin(&u("http://a.test:8080/"), &u("http://a.test:8081/")));
+    }
+
+    #[tokio::test]
+    async fn same_origin_redirects_stop_at_cross_origin_hop() {
+        let origin = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let other = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let other_addr = other.local_addr().expect("addr");
+        let origin_addr = origin.local_addr().expect("addr");
+        let server = tokio::spawn(respond_once(origin, redirect_to(&format!("http://{other_addr}/leak"))));
+
+        let res = run_http(spec_request(format!("http://{origin_addr}/swagger.json")), HashMap::new()).await;
+        assert_eq!(res.status_code, 302, "{:?}", res.error);
+        server.await.expect("server task");
+
+        // The other origin must never have been contacted.
+        let contacted = tokio::time::timeout(std::time::Duration::from_millis(200), other.accept()).await;
+        assert!(contacted.is_err(), "credentials forwarded to another origin");
+    }
+
+    #[tokio::test]
+    async fn same_origin_redirects_follow_within_origin() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let server = tokio::spawn(async move {
+            let first = respond_once_on(&listener, redirect_to("/final.json")).await;
+            let second = respond_once_on(
+                &listener,
+                "HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}".to_string(),
+            )
+            .await;
+            (first, second)
+        });
+
+        let res = run_http(spec_request(format!("http://{addr}/swagger.json")), HashMap::new()).await;
+        assert_eq!(res.status_code, 200, "{:?}", res.error);
+        let (_, second) = server.await.expect("server task");
+        assert!(second.starts_with("GET /final.json"));
+        assert!(second.to_lowercase().contains("x-api-key: secret"));
+    }
+
+    /// Serves one request on a shared listener with a fixed raw HTTP response.
+    async fn respond_once_on(listener: &tokio::net::TcpListener, response: String) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (mut sock, _) = listener.accept().await.expect("accept");
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 4096];
+        while !String::from_utf8_lossy(&buf).contains("\r\n\r\n") {
+            let n = sock.read(&mut chunk).await.expect("read");
+            if n == 0 {
+                break;
+            }
+            buf.extend_from_slice(&chunk[..n]);
+        }
+        sock.write_all(response.as_bytes()).await.expect("write");
+        String::from_utf8_lossy(&buf).to_string()
     }
 }

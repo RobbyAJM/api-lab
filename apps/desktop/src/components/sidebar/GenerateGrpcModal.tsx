@@ -25,6 +25,8 @@ import {
   resolveSpecFetchAuth,
   specAuthFormFromSettings,
   withAuthHint,
+  inheritBlockReason,
+  type CollectionLoadStatus,
 } from '../../utils/specFetchAuth';
 
 interface GenerateGrpcModalProps {
@@ -54,6 +56,14 @@ export const GenerateGrpcModal: React.FC<GenerateGrpcModalProps> = ({
   const [activeVariables, setActiveVariables] = useState<Record<string, string>>({});
   const [specAuth, setSpecAuth] = useState(() => specAuthFormFromSettings(undefined));
   const [collection, setCollection] = useState<Collection | undefined>(undefined);
+  const [collectionStatus, setCollectionStatus] = useState<CollectionLoadStatus>('loading');
+  /** Root folder whose source settings failed to save after generation (retry target). */
+  const [pendingSave, setPendingSave] = useState<{
+    rootFolderId: string;
+    effectiveTls: boolean;
+    summary: string;
+  } | null>(null);
+  const [retrying, setRetrying] = useState(false);
 
   useEffect(() => {
     if (!isOpen) {
@@ -62,12 +72,65 @@ export const GenerateGrpcModal: React.FC<GenerateGrpcModalProps> = ({
     }
     abortRef.current = { aborted: false };
     resolveVariables().then(setActiveVariables);
+    setCollectionStatus('loading');
     apiRequest<Collection>(`/collections/${collectionId}`)
-      .then(setCollection)
-      .catch(() => setCollection(undefined));
+      .then((c) => {
+        setCollection(c);
+        setCollectionStatus('ready');
+      })
+      .catch(() => {
+        setCollection(undefined);
+        setCollectionStatus('error');
+      });
   }, [activeEnvironmentId, isOpen, collectionId]);
 
   if (!isOpen) return null;
+
+  const inheritBlocked = inheritBlockReason(specAuth, collectionStatus);
+
+  /** Links the server address + spec auth to the generated root folder. Throws on failure. */
+  async function saveSourceSettings(rootFolderId: string, effectiveTls: boolean) {
+    const coll = await apiRequest<any>(`/collections/${collectionId}`);
+    const currentSources = { ...(coll.settings?.grpc_sources || {}) };
+    currentSources[rootFolderId] = {
+      ...(currentSources[rootFolderId] || {}),
+      server_address: serverAddress.trim(),
+      use_tls: effectiveTls,
+      spec_auth: buildSpecAuthPayload(specAuth),
+    };
+    await apiRequest(`/collections/${collectionId}`, {
+      method: 'PATCH',
+      body: JSON.stringify({
+        settings: {
+          ...coll.settings,
+          grpc_sources: currentSources,
+        },
+      }),
+    });
+  }
+
+  function finishSuccess(summary: string) {
+    queryClient.invalidateQueries({ queryKey: ['collections'] });
+    setPendingSave(null);
+    setErrorText(null);
+    setSuccessInfo(summary);
+    setTimeout(() => {
+      onClose();
+    }, 1800);
+  }
+
+  async function handleRetrySave() {
+    if (!pendingSave) return;
+    setRetrying(true);
+    try {
+      await saveSourceSettings(pendingSave.rootFolderId, pendingSave.effectiveTls);
+      finishSuccess(pendingSave.summary);
+    } catch (err: any) {
+      setErrorText(`Saving source settings failed again: ${err?.message || 'unknown error'}`);
+    } finally {
+      setRetrying(false);
+    }
+  }
 
   function handleRequestClose() {
     if (loading) {
@@ -108,6 +171,10 @@ export const GenerateGrpcModal: React.FC<GenerateGrpcModalProps> = ({
     e.preventDefault();
     if (!serverAddress.trim() || !folderName.trim()) {
       setErrorText('Please specify both server address and folder name');
+      return;
+    }
+    if (inheritBlocked) {
+      setErrorText(inheritBlocked);
       return;
     }
 
@@ -153,39 +220,24 @@ export const GenerateGrpcModal: React.FC<GenerateGrpcModalProps> = ({
         return;
       }
 
-      // Link server address to generated root folder in collection settings (Feature 3)
-      try {
-        const coll = await apiRequest<any>(`/collections/${collectionId}`);
-        const currentSources = coll.settings?.grpc_sources || {};
-        currentSources[result.rootFolderId] = {
-          server_address: serverAddress.trim(),
-          use_tls: result.effectiveTls,
-          spec_auth: buildSpecAuthPayload(specAuth),
-        };
-        await apiRequest(`/collections/${collectionId}`, {
-          method: 'PATCH',
-          body: JSON.stringify({
-            settings: {
-              ...coll.settings,
-              grpc_sources: currentSources,
-            },
-          }),
-        });
-      } catch {
-        // ignore
-      }
-
       queryClient.invalidateQueries({ queryKey: ['folders', collectionId] });
       queryClient.invalidateQueries({ queryKey: ['endpoints', collectionId] });
-      queryClient.invalidateQueries({ queryKey: ['collections'] });
 
-      setSuccessInfo(
-        `Generated ${result.createdServiceFoldersCount} service folders and ${result.createdEndpointsCount} gRPC method endpoints under "${folderName.trim()}".`
-      );
+      const summary = `Generated ${result.createdServiceFoldersCount} service folders and ${result.createdEndpointsCount} gRPC method endpoints under "${folderName.trim()}".`;
 
-      setTimeout(() => {
-        onClose();
-      }, 1800);
+      // Link server address and spec auth to the generated root folder (Feature 3).
+      // On failure keep the endpoints and offer a settings-only retry.
+      try {
+        await saveSourceSettings(result.rootFolderId, result.effectiveTls);
+      } catch (saveErr: any) {
+        setPendingSave({ rootFolderId: result.rootFolderId, effectiveTls: result.effectiveTls, summary });
+        setErrorText(
+          `${summary} Saving the source settings (address, Authentication) failed: ${saveErr?.message || 'unknown error'}. Retry to save them without regenerating.`
+        );
+        return;
+      }
+
+      finishSuccess(summary);
     } catch (err: any) {
       if (!abortRef.current.aborted) {
         setErrorText(withAuthHint(err.message || 'Failed to generate gRPC collection'));
@@ -299,6 +351,7 @@ export const GenerateGrpcModal: React.FC<GenerateGrpcModalProps> = ({
             disabled={loading}
             target="reflection"
           />
+          {inheritBlocked && <p className="-mt-2 text-[10px] text-zinc-500">{inheritBlocked}</p>}
 
           {errorText && (
             <div className="p-2.5 bg-red-950/40 border border-red-800/60 rounded text-red-300 text-xs font-mono break-all whitespace-pre-line">
@@ -339,9 +392,20 @@ export const GenerateGrpcModal: React.FC<GenerateGrpcModalProps> = ({
             >
               Cancel
             </button>
+            {pendingSave && (
+              <button
+                type="button"
+                onClick={handleRetrySave}
+                disabled={retrying}
+                className="px-3 py-1.5 bg-zinc-800 hover:bg-zinc-700 disabled:opacity-50 text-zinc-200 rounded font-medium text-xs flex items-center gap-1.5 transition"
+              >
+                <RefreshCw size={12} className={retrying ? 'animate-spin' : ''} />
+                <span>Retry Saving Settings</span>
+              </button>
+            )}
             <button
               type="submit"
-              disabled={loading}
+              disabled={loading || !!pendingSave || !!inheritBlocked}
               className="px-3.5 py-1.5 bg-primary hover:bg-primary-hover disabled:opacity-50 text-white rounded font-medium text-xs flex items-center gap-1.5 shadow transition"
             >
               {loading ? (

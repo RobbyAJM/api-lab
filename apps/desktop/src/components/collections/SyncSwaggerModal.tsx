@@ -311,6 +311,17 @@ export const SyncSwaggerModal: React.FC<SyncSwaggerModalProps> = ({
       const rootFolder = folders.find((f) => f.id === selectedRootFolderId);
       const existingFolderSettings = (rootFolder?.settings as Record<string, any>) || {};
       const specAuthPayload = buildSpecAuthPayload(specAuth);
+
+      // Endpoint updates are already applied: clear their stale drafts before saving settings.
+      if (result.updatedEndpoints.length > 0) {
+        for (const ep of result.updatedEndpoints) {
+          clearEndpointDraft(ep.id);
+        }
+        syncOpenEndpoints(result.updatedEndpoints);
+      }
+
+      // The folder copy is authoritative (it wins on reload), so neither write may fail silently.
+      // Endpoint changes are kept; on failure the user rescans and retries settings only.
       try {
         await apiRequest(`/folders/${selectedRootFolderId}`, {
           method: 'PATCH',
@@ -324,12 +335,8 @@ export const SyncSwaggerModal: React.FC<SyncSwaggerModalProps> = ({
             },
           }),
         });
-      } catch {
-        // ignore
-      }
 
-      // Also keep collection.settings.swagger_sources synced for backward compatibility
-      try {
+        // Also keep collection.settings.swagger_sources synced for backward compatibility
         const currentSettings = (collection.settings as Record<string, any>) || {};
         const sources = withSourceSpecAuth(currentSettings, 'swagger', selectedRootFolderId, specAuthPayload);
         sources[selectedRootFolderId] = {
@@ -347,17 +354,19 @@ export const SyncSwaggerModal: React.FC<SyncSwaggerModalProps> = ({
             },
           }),
         });
-      } catch {
-        // ignore
+      } catch (saveErr: any) {
+        queryClient.invalidateQueries({ queryKey: ['folders', collection.id] });
+        queryClient.invalidateQueries({ queryKey: ['endpoints', collection.id] });
+        setPlan(null);
+        throw new Error(
+          `${hasChanges ? 'Endpoint changes were applied, but saving' : 'Saving'} the folder settings (Base URL, Swagger JSON Path, Authentication) failed: ${
+            saveErr?.message || 'unknown error'
+          }. Scan again, then Save Folder Settings to retry.`
+        );
       }
 
-      // Clear stale drafts & refresh open tabs for updated endpoints
-      if (result.updatedEndpoints.length > 0) {
-        for (const ep of result.updatedEndpoints) {
-          clearEndpointDraft(ep.id);
-        }
-        syncOpenEndpoints(result.updatedEndpoints);
-      } else if (folderConfigChanged) {
+      // Base URL / path changed without endpoint updates: drop drafts that captured the old URL
+      if (result.updatedEndpoints.length === 0 && folderConfigChanged) {
         const descendantIds = getDescendantFolderIds(folders, selectedRootFolderId);
         for (const ep of endpoints) {
           if (ep.folder_id && descendantIds.has(ep.folder_id)) {

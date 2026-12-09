@@ -507,3 +507,29 @@ test('generateSwaggerCollection: forwards headers to the spec fetch', async () =
   );
   assert.equal(seenAuth, 'k1');
 });
+
+test('fetchSwaggerSpec: never caches and refuses redirects when credentials are attached', async () => {
+  const seen: RequestInit[] = [];
+  const mockFetch = (async (_url: string, init?: RequestInit) => {
+    seen.push(init!);
+    return { ok: true, status: 200, statusText: 'OK', type: 'basic', json: async () => ({}) } as Response;
+  }) as typeof fetch;
+
+  await fetchSwaggerSpec('http://localhost:9090/swagger.json', { fetchFn: mockFetch, headers: { 'X-API-KEY': 'k' } });
+  await fetchSwaggerSpec('http://localhost:9090/swagger.json', { fetchFn: mockFetch });
+
+  assert.equal(seen[0].cache, 'no-store');
+  assert.equal(seen[0].redirect, 'manual');
+  assert.equal(seen[1].cache, 'no-store');
+  assert.equal(seen[1].redirect, 'follow');
+});
+
+test('fetchSwaggerSpec: credentialed redirect fails with a clear error instead of being followed', async () => {
+  const mockFetch = (async () =>
+    ({ ok: false, status: 0, statusText: '', type: 'opaqueredirect', headers: new Headers() }) as Response) as typeof fetch;
+
+  await assert.rejects(
+    fetchSwaggerSpec('https://spec.test/swagger.json', { fetchFn: mockFetch, headers: { Authorization: 'Bearer t' } }),
+    /redirected .*another origin/
+  );
+});

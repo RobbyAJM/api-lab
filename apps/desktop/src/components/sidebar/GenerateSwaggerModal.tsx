@@ -22,6 +22,8 @@ import {
   resolveSpecFetchAuth,
   specAuthFormFromSettings,
   withAuthHint,
+  inheritBlockReason,
+  type CollectionLoadStatus,
 } from '../../utils/specFetchAuth';
 
 interface GenerateSwaggerModalProps {
@@ -51,6 +53,10 @@ export const GenerateSwaggerModal: React.FC<GenerateSwaggerModalProps> = ({
   const [previewVariables, setPreviewVariables] = useState<Record<string, string>>({});
   const [specAuth, setSpecAuth] = useState(() => specAuthFormFromSettings(undefined));
   const [collection, setCollection] = useState<Collection | undefined>(undefined);
+  const [collectionStatus, setCollectionStatus] = useState<CollectionLoadStatus>('loading');
+  /** Root folder whose source settings failed to save after generation (retry target). */
+  const [pendingSave, setPendingSave] = useState<{ rootFolderId: string; summary: string } | null>(null);
+  const [retrying, setRetrying] = useState(false);
 
   useEffect(() => {
     if (!isOpen) {
@@ -62,9 +68,16 @@ export const GenerateSwaggerModal: React.FC<GenerateSwaggerModalProps> = ({
       setActiveVariables(vars);
       setPreviewVariables(preview);
     });
+    setCollectionStatus('loading');
     apiRequest<Collection>(`/collections/${collectionId}`)
-      .then(setCollection)
-      .catch(() => setCollection(undefined));
+      .then((c) => {
+        setCollection(c);
+        setCollectionStatus('ready');
+      })
+      .catch(() => {
+        setCollection(undefined);
+        setCollectionStatus('error');
+      });
   }, [activeEnvironmentId, isOpen, collectionId]);
 
   if (!isOpen) return null;
@@ -103,11 +116,61 @@ export const GenerateSwaggerModal: React.FC<GenerateSwaggerModalProps> = ({
 
   const fullSwaggerUrl = combineSwaggerUrl(baseUrl, swaggerPath);
   const resolvedPreviewUrl = normalizeSwaggerUrl(fullSwaggerUrl, previewVariables);
+  const inheritBlocked = inheritBlockReason(specAuth, collectionStatus);
+
+  /** Links the Swagger source + spec auth to the generated root folder. Throws on failure. */
+  async function saveSourceSettings(rootFolderId: string) {
+    const coll = await apiRequest<any>(`/collections/${collectionId}`);
+    const currentSources = { ...(coll.settings?.swagger_sources || {}) };
+    currentSources[rootFolderId] = {
+      ...(currentSources[rootFolderId] || {}),
+      swagger_url: fullSwaggerUrl,
+      base_url: baseUrl.trim(),
+      swagger_path: swaggerPath.trim(),
+      spec_auth: buildSpecAuthPayload(specAuth),
+    };
+    await apiRequest(`/collections/${collectionId}`, {
+      method: 'PATCH',
+      body: JSON.stringify({
+        settings: {
+          ...coll.settings,
+          swagger_sources: currentSources,
+        },
+      }),
+    });
+  }
+
+  function finishSuccess(summary: string) {
+    queryClient.invalidateQueries({ queryKey: ['collections'] });
+    setPendingSave(null);
+    setErrorText(null);
+    setSuccessInfo(summary);
+    setTimeout(() => {
+      onClose();
+    }, 1800);
+  }
+
+  async function handleRetrySave() {
+    if (!pendingSave) return;
+    setRetrying(true);
+    try {
+      await saveSourceSettings(pendingSave.rootFolderId);
+      finishSuccess(pendingSave.summary);
+    } catch (err: any) {
+      setErrorText(`Saving source settings failed again: ${err?.message || 'unknown error'}`);
+    } finally {
+      setRetrying(false);
+    }
+  }
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (!baseUrl.trim() || !swaggerPath.trim() || !folderName.trim()) {
       setErrorText('Please specify folder name, Base URL, and Swagger JSON Path');
+      return;
+    }
+    if (inheritBlocked) {
+      setErrorText(inheritBlocked);
       return;
     }
 
@@ -151,40 +214,24 @@ export const GenerateSwaggerModal: React.FC<GenerateSwaggerModalProps> = ({
         return;
       }
 
-      // Link Swagger URL and separated settings to generated root folder in collection settings
-      try {
-        const coll = await apiRequest<any>(`/collections/${collectionId}`);
-        const currentSources = coll.settings?.swagger_sources || {};
-        currentSources[result.rootFolderId] = {
-          swagger_url: fullSwaggerUrl,
-          base_url: baseUrl.trim(),
-          swagger_path: swaggerPath.trim(),
-          spec_auth: buildSpecAuthPayload(specAuth),
-        };
-        await apiRequest(`/collections/${collectionId}`, {
-          method: 'PATCH',
-          body: JSON.stringify({
-            settings: {
-              ...coll.settings,
-              swagger_sources: currentSources,
-            },
-          }),
-        });
-      } catch {
-        // ignore
-      }
-
       queryClient.invalidateQueries({ queryKey: ['folders', collectionId] });
       queryClient.invalidateQueries({ queryKey: ['endpoints', collectionId] });
-      queryClient.invalidateQueries({ queryKey: ['collections'] });
 
-      setSuccessInfo(
-        `Generated ${result.createdServiceFoldersCount} service folders and ${result.createdEndpointsCount} HTTP endpoints under "${folderName.trim()}".`
-      );
+      const summary = `Generated ${result.createdServiceFoldersCount} service folders and ${result.createdEndpointsCount} HTTP endpoints under "${folderName.trim()}".`;
 
-      setTimeout(() => {
-        onClose();
-      }, 1800);
+      // Link Swagger URL, separated settings and spec auth to the generated root folder.
+      // On failure keep the endpoints and offer a settings-only retry.
+      try {
+        await saveSourceSettings(result.rootFolderId);
+      } catch (saveErr: any) {
+        setPendingSave({ rootFolderId: result.rootFolderId, summary });
+        setErrorText(
+          `${summary} Saving the source settings (URL, Authentication) failed: ${saveErr?.message || 'unknown error'}. Retry to save them without regenerating.`
+        );
+        return;
+      }
+
+      finishSuccess(summary);
     } catch (err: any) {
       if (!abortRef.current.aborted) {
         setErrorText(withAuthHint(err.message || 'Failed to generate Swagger collection'));
@@ -305,6 +352,7 @@ export const GenerateSwaggerModal: React.FC<GenerateSwaggerModalProps> = ({
             disabled={loading}
             target="swagger"
           />
+          {inheritBlocked && <p className="-mt-2 text-[10px] text-zinc-500">{inheritBlocked}</p>}
 
           {loading && progressInfo && (
             <div className="py-1 space-y-1.5">
@@ -330,9 +378,20 @@ export const GenerateSwaggerModal: React.FC<GenerateSwaggerModalProps> = ({
             >
               Cancel
             </button>
+            {pendingSave && (
+              <button
+                type="button"
+                onClick={handleRetrySave}
+                disabled={retrying}
+                className="bg-zinc-800 hover:bg-zinc-700 disabled:opacity-50 text-zinc-200 px-3 py-1.5 rounded text-xs font-medium flex items-center gap-1.5"
+              >
+                <RefreshCw size={12} className={retrying ? 'animate-spin' : ''} />
+                <span>Retry Saving Settings</span>
+              </button>
+            )}
             <button
               type="submit"
-              disabled={loading || !baseUrl.trim() || !swaggerPath.trim() || !folderName.trim()}
+              disabled={loading || !!pendingSave || !!inheritBlocked || !baseUrl.trim() || !swaggerPath.trim() || !folderName.trim()}
               className="bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white px-3 py-1.5 rounded text-xs font-medium flex items-center gap-1.5"
             >
               {loading ? (

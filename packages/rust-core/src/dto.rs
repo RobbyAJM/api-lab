@@ -652,6 +652,10 @@ pub struct HttpExecutionRequest {
     pub body_type: Option<String>, // "none", "json", "text", "form", "multipart", "binary"
     pub auth: Option<HttpAuth>,
     pub timeout_ms: Option<u64>,
+    /// Follow redirects only within the original origin (scheme, host, port).
+    /// Set when sending credentials that must not leak to another origin.
+    #[serde(default)]
+    pub same_origin_redirects: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -354,6 +354,8 @@ export interface HttpExecutionRequest {
   body_type?: 'none' | 'json' | 'text' | 'form' | 'multipart' | 'binary';
   auth?: HttpAuth;
   timeout_ms?: number;
+  /** Follow redirects only within the original origin (used when sending credentials). */
+  same_origin_redirects?: boolean;
 }
 
 export interface HttpExecutionResponse {

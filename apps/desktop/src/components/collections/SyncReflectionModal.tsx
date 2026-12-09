@@ -167,8 +167,10 @@ export const SyncReflectionModal: React.FC<SyncReflectionModalProps> = ({
   }, [folders, selectedRootFolderId, collection?.settings]);
 
   useEffect(() => {
+    // Re-initialise on every folder switch so a draft credential never carries over
+    // to another folder (even when neither folder has saved auth).
     setSpecAuth(specAuthFormFromSettings(savedSpecAuth));
-  }, [savedSpecAuth]);
+  }, [savedSpecAuth, selectedRootFolderId]);
 
   const specAuthChanged = isSpecAuthChanged(savedSpecAuth, specAuth);
   const inheritedAuth = useMemo(
@@ -348,7 +350,9 @@ export const SyncReflectionModal: React.FC<SyncReflectionModalProps> = ({
 
       if (abortRef.current.aborted) return;
 
-      // Save/update root folder gRPC server address + spec auth in folder and collection.settings
+      // Save/update root folder gRPC server address + spec auth in folder and collection.settings.
+      // The folder copy is authoritative (it wins on reload), so a failed write must not be
+      // reported as saved. Endpoint changes above are kept; the user retries settings only.
       const specAuthPayload = buildSpecAuthPayload(specAuth);
       const rootFolder = folders.find((f) => f.id === selectedRootFolderId);
       const existingFolderSettings = (rootFolder?.settings as Record<string, any>) || {};
@@ -360,31 +364,38 @@ export const SyncReflectionModal: React.FC<SyncReflectionModalProps> = ({
             settings: { ...existingFolderSettings, spec_auth: specAuthPayload },
           }),
         });
-      } catch {
-        // ignore
+
+        const currentSources = withSourceSpecAuth(
+          collection.settings as Record<string, any>,
+          'grpc',
+          selectedRootFolderId,
+          specAuthPayload
+        );
+        currentSources[selectedRootFolderId] = {
+          ...currentSources[selectedRootFolderId],
+          server_address: serverAddress.trim(),
+          use_tls: useTls,
+        };
+
+        await apiRequest(`/collections/${collection.id}`, {
+          method: 'PATCH',
+          body: JSON.stringify({
+            settings: {
+              ...collection.settings,
+              grpc_sources: currentSources,
+            },
+          }),
+        });
+      } catch (saveErr: any) {
+        queryClient.invalidateQueries({ queryKey: ['folders', collection.id] });
+        queryClient.invalidateQueries({ queryKey: ['endpoints', collection.id] });
+        setPlan(null);
+        throw new Error(
+          `${hasChanges ? 'Endpoint changes were applied, but saving' : 'Saving'} the folder settings (address, Authentication) failed: ${
+            saveErr?.message || 'unknown error'
+          }. Scan again, then Save Folder Settings to retry.`
+        );
       }
-
-      const currentSources = withSourceSpecAuth(
-        collection.settings as Record<string, any>,
-        'grpc',
-        selectedRootFolderId,
-        specAuthPayload
-      );
-      currentSources[selectedRootFolderId] = {
-        ...currentSources[selectedRootFolderId],
-        server_address: serverAddress.trim(),
-        use_tls: useTls,
-      };
-
-      await apiRequest(`/collections/${collection.id}`, {
-        method: 'PATCH',
-        body: JSON.stringify({
-          settings: {
-            ...collection.settings,
-            grpc_sources: currentSources,
-          },
-        }),
-      });
 
       queryClient.invalidateQueries({ queryKey: ['folders', collection.id] });
       queryClient.invalidateQueries({ queryKey: ['endpoints', collection.id] });
@@ -476,6 +487,7 @@ export const SyncReflectionModal: React.FC<SyncReflectionModalProps> = ({
                 value={serverAddress}
                 onChange={(val) => {
                   setServerAddress(val);
+                  setPlan(null);
                   if (shouldAutoDetectTls(val, effectiveVariables)) {
                     setUseTls(true);
                   }
@@ -491,7 +503,10 @@ export const SyncReflectionModal: React.FC<SyncReflectionModalProps> = ({
             <input
               type="checkbox"
               checked={useTls}
-              onChange={(e) => setUseTls(e.target.checked)}
+              onChange={(e) => {
+                setUseTls(e.target.checked);
+                setPlan(null);
+              }}
               className="rounded bg-zinc-950 border-zinc-700 text-primary"
             />
             <span className="text-zinc-300">Use TLS</span>

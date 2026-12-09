@@ -184,3 +184,16 @@ export function withSourceSpecAuth(
   sources[folderId] = { ...(sources[folderId] || {}), spec_auth: specAuth };
   return sources;
 }
+
+export type CollectionLoadStatus = 'loading' | 'ready' | 'error';
+
+/**
+ * Inherit resolves from the collection, so it cannot be used until the collection has loaded.
+ * Returns why submission is blocked, or null when it may proceed. Explicit types never wait.
+ */
+export function inheritBlockReason(form: AuthFormState, status: CollectionLoadStatus): string | null {
+  if (form.authType !== 'inherit') return null;
+  if (status === 'loading') return 'Loading collection auth to inherit…';
+  if (status === 'error') return 'Could not load collection auth to inherit. Choose an explicit Auth Type or reopen this dialog.';
+  return null;
+}
