@@ -367,6 +367,20 @@ export function interpolateWorkflowTemplate(
 /** How many levels of `{{var}}` references inside variable values are expanded. */
 export const WORKFLOW_TEMPLATE_MAX_DEPTH = 8;
 
+/**
+ * Expands `{{...}}` in `text` against a flat variable map only (no node outputs), including
+ * references nested inside variable values. `selfKey` is the variable `text` was read from, so
+ * a value that references itself stays literal at the first level, like `{{selfKey}}` would.
+ */
+export function expandWorkflowVariables(
+  text: string,
+  variables: Record<string, string>,
+  selfKey?: string
+): string {
+  const resolving = selfKey === undefined ? new Set<string>() : new Set([selfKey]);
+  return interpolateWorkflowTemplate(text, { env: variables, variables, nodes: {} }, 0, resolving);
+}
+
 export function interpolateWorkflowJson(
   val: any,
   ctx: WorkflowExpressionContext

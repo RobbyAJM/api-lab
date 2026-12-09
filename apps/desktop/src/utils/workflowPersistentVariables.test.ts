@@ -181,6 +181,70 @@ describe('pm.workflow.variables', () => {
     assert.deepEqual(localUpdates, { b: '5', obj: '{"x":1}' });
   });
 
+  it('get expands nested references against the live map and keeps the raw template', () => {
+    const vars: Record<string, string> = {
+      ITERATION: '7',
+      EMAIL: 'qa_{{ITERATION}}@mail.test',
+      CONTACT: '{{ EMAIL }} / {{var.ITERATION}}',
+      SELF: 'a{{SELF}}',
+      PING: '{{PONG}}',
+      PONG: '{{PING}}',
+      PARTIAL: '{{MISSING}}-{{ITERATION}}',
+    };
+    const workflowUpdates: Record<string, string> = {};
+    const api = createPmWorkflowApi(vars, { workflowUpdates });
+    assert.equal(api.variables.get('EMAIL'), 'qa_7@mail.test');
+    assert.equal(api.variables.get('CONTACT'), 'qa_7@mail.test / 7');
+    assert.equal(api.variables.get('PARTIAL'), '{{MISSING}}-7');
+    assert.equal(api.variables.get('SELF'), 'a{{SELF}}');
+    assert.equal(api.variables.get('PING'), '{{PING}}');
+    assert.equal(api.variables.get('nope'), undefined);
+
+    api.variables.set('ITERATION', 8);
+    assert.equal(api.variables.get('EMAIL'), 'qa_8@mail.test');
+    assert.equal(vars.EMAIL, 'qa_{{ITERATION}}@mail.test');
+    assert.equal(api.variables.toObject().EMAIL, 'qa_{{ITERATION}}@mail.test');
+    assert.deepEqual(workflowUpdates, { ITERATION: '8' });
+  });
+
+  it('workflow hook scripts expand nested values in get and replaceIn; plain sends do not', async () => {
+    const req = { url: '', method: 'GET', headers: {} };
+    const vars = { ITERATION: '7', EMAIL: 'qa_{{ITERATION}}@mail.test' };
+    const script = `
+      pm.variables.set('a', pm.variables.get('EMAIL'));
+      pm.variables.set('b', pm.environment.get('EMAIL'));
+      pm.variables.set('c', pm.variables.replaceIn('to={{EMAIL}}'));
+      pm.variables.set('d', pm.environment.replaceIn({ to: '{{EMAIL}}' }));
+    `;
+    const wf = await runBeforeHook(`${script} pm.variables.set('e', pm.workflow.variables.get('EMAIL'));`, req, vars, { workflow: true });
+    assert.equal(wf.error, undefined);
+    assert.equal(wf.variables.a, 'qa_7@mail.test');
+    assert.equal(wf.variables.b, 'qa_7@mail.test');
+    assert.equal(wf.variables.c, 'to=qa_7@mail.test');
+    assert.equal(wf.variables.d, '{"to":"qa_7@mail.test"}');
+    assert.equal(wf.variables.e, 'qa_7@mail.test');
+    assert.equal(wf.variables.EMAIL, 'qa_{{ITERATION}}@mail.test');
+    assert.equal('EMAIL' in (wf.localUpdates ?? {}), false);
+
+    const plain = await runBeforeHook(script, req, vars);
+    assert.equal(plain.error, undefined);
+    assert.equal(plain.variables.a, 'qa_{{ITERATION}}@mail.test');
+    assert.equal(plain.variables.c, 'to=qa_{{ITERATION}}@mail.test');
+  });
+
+  it('workflow form bodies written from scripts resolve nested values before encoding', async () => {
+    const req = { url: 'https://example.test', method: 'POST', headers: {}, body: '', body_type: 'form' };
+    const vars = { ITERATION: '7', EMAIL: 'qa_{{ITERATION}}@mail.test' };
+    const res = await runBeforeHook(
+      `pm.request.body.update({ mode: 'urlencoded', urlencoded: [{ key: 'email', value: '{{EMAIL}}' }] });`,
+      req,
+      vars,
+      { workflow: true }
+    );
+    assert.equal(res.error, undefined);
+    assert.equal(res.request.body, 'email=qa_7%40mail.test');
+  });
+
   it('is exposed to workflow hook scripts only', async () => {
     const req = { url: '', method: 'GET', headers: {} };
     const plain = await runBeforeHook('pm.workflow.variables.set("a", 1)', req, {});
@@ -194,6 +258,25 @@ describe('pm.workflow.variables', () => {
     const res = { status_code: 200, status_text: 'OK', headers: {}, body: '{}', response_time_ms: 1, response_size_bytes: 2 };
     const post = await runAfterHook('pm.workflow.variables.set("n", 1)', req, res, {}, { workflow: true });
     assert.deepEqual(post.workflowUpdates, { n: '1' });
+  });
+
+  it('evaluate and assertion scripts read nested values expanded without recording them as updates', async () => {
+    const ctx = { env: {}, variables: { ITERATION: '7', EMAIL: 'qa_{{ITERATION}}@mail.test' }, nodes: {} };
+    const evaluate = await executeEvaluateScript({
+      script: `return [pm.variables.get('EMAIL'), pm.environment.get('EMAIL'), pm.workflow.variables.get('EMAIL')];`,
+      language: 'js',
+      ctx,
+    });
+    assert.equal(evaluate.error, undefined);
+    assert.deepEqual(evaluate.returnValue, ['qa_7@mail.test', 'qa_7@mail.test', 'qa_7@mail.test']);
+    assert.deepEqual(evaluate.updatedVariables, {});
+
+    const asserted = await evaluateAssertions([], undefined, ctx, {
+      script: `pm.test('email', () => pm.expect(pm.variables.get('EMAIL')).to.equal('qa_7@mail.test'));`,
+    });
+    assert.equal(asserted.passed, true);
+    assert.deepEqual(asserted.localUpdates, {});
+    assert.equal(asserted.updatedVariables.EMAIL, 'qa_{{ITERATION}}@mail.test');
   });
 
   it('flows through assertion scripts and evaluate nodes', async () => {

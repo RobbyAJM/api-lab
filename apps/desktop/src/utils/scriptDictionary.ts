@@ -758,12 +758,15 @@ const WORKFLOW_SECTION: ScriptDictionarySection = {
   id: 'workflow',
   title: 'Workflow',
   description: 'Available only in workflow runs.',
-  notes: ["Scripts tab: uncheck a script to skip it on that node."],
+  notes: [
+    "Scripts tab: uncheck a script to skip it on that node.",
+    'In workflow runs, get() and replaceIn() also resolve {{name}} references inside variable values.',
+  ],
   entries: [
     {
       id: 'pm.workflow.variables.get',
       signature: 'pm.workflow.variables.get(key: string): string | undefined',
-      description: 'Reads a workflow variable for this run.',
+      description: 'Reads a workflow variable for this run. {{name}} references inside the value are resolved.',
       phases: WORKFLOW,
       protocols: BOTH,
       example: "const cursor = pm.workflow.variables.get('cursor');",
