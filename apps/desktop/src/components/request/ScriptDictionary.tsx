@@ -34,20 +34,26 @@ const TOKEN_CLASS: Partial<Record<JsSyntaxToken['type'], string>> = {
 const STEP_NOTE = /^\d+\.\s/;
 const entryAnchor = (id: string) => `script-dictionary-${id}`;
 
-async function copyText(text: string): Promise<boolean> {
+type CopyStatus = 'copied' | 'failed' | undefined;
+
+async function copyText(text: string, host: HTMLElement): Promise<boolean> {
   try {
     await navigator.clipboard.writeText(text);
     return true;
   } catch {
-    // Clipboard API unavailable (permissions / insecure context): fall back to a hidden textarea.
+    // Clipboard API unavailable: hidden textarea fallback. It goes inside the open modal dialog,
+    // because everything outside it is inert and cannot take focus or a selection.
+    const previous = document.activeElement as HTMLElement | null;
     const area = document.createElement('textarea');
     area.value = text;
     area.style.position = 'fixed';
     area.style.opacity = '0';
-    document.body.appendChild(area);
+    host.appendChild(area);
+    area.focus();
     area.select();
-    const ok = document.execCommand('copy');
+    const ok = document.activeElement === area && document.execCommand('copy');
     area.remove();
+    previous?.focus();
     return ok;
   }
 }
@@ -72,21 +78,30 @@ const CodeBlock: React.FC<{ code: string }> = ({ code }) => (
 
 interface CopyButtonProps {
   label: string;
-  copied: boolean;
+  status: CopyStatus;
   onCopy: () => void;
 }
 
-const CopyButton: React.FC<CopyButtonProps> = ({ label, copied, onCopy }) => (
-  <button
-    type="button"
-    onClick={onCopy}
-    title={label}
-    aria-label={label}
-    className="flex items-center p-1 rounded-[3px] text-zinc-500 hover:text-zinc-200 hover:bg-zinc-800 transition-colors select-none flex-shrink-0"
-  >
-    {copied ? <Check size={12} className="text-emerald-400" /> : <Copy size={12} />}
-  </button>
-);
+const CopyButton: React.FC<CopyButtonProps> = ({ label, status, onCopy }) => {
+  const text = status === 'failed' ? `${label} failed` : status === 'copied' ? 'Copied' : label;
+  return (
+    <button
+      type="button"
+      onClick={onCopy}
+      title={text}
+      aria-label={text}
+      className="flex items-center p-1 rounded-[3px] text-zinc-500 hover:text-zinc-200 hover:bg-zinc-800 transition-colors select-none flex-shrink-0"
+    >
+      {status === 'copied' ? (
+        <Check size={12} className="text-emerald-400" />
+      ) : status === 'failed' ? (
+        <X size={12} className="text-red-400" />
+      ) : (
+        <Copy size={12} />
+      )}
+    </button>
+  );
+};
 
 interface SegmentedProps<T extends string> {
   value: T | 'all';
@@ -161,14 +176,19 @@ const Notes: React.FC<{ notes: readonly string[] }> = ({ notes }) => {
 
 interface EntryRowProps {
   entry: ScriptDictionaryEntry;
-  copied: boolean;
+  copyStatus: CopyStatus;
   onCopy: () => void;
 }
 
-const EntryRow: React.FC<EntryRowProps> = ({ entry, copied, onCopy }) => {
+const EntryRow: React.FC<EntryRowProps> = ({ entry, copyStatus, onCopy }) => {
   const scope = formatScriptScope(entry);
   return (
-    <article id={entryAnchor(entry.id)} className="py-4 border-t border-zinc-800/70 scroll-mt-2">
+    // tabIndex -1: index links move focus here so the next Tab continues inside this entry.
+    <article
+      id={entryAnchor(entry.id)}
+      tabIndex={-1}
+      className="py-4 border-t border-zinc-800/70 scroll-mt-2 outline-none focus-visible:ring-1 focus-visible:ring-primary/60 rounded-[3px]"
+    >
       <div className="flex items-baseline gap-2">
         <h3
           className={`flex-1 min-w-0 break-words ${
@@ -178,7 +198,7 @@ const EntryRow: React.FC<EntryRowProps> = ({ entry, copied, onCopy }) => {
           {entry.signature}
         </h3>
         {scope && <span className="text-[11px] text-zinc-500 whitespace-nowrap">{scope}</span>}
-        <CopyButton label="Copy entry" copied={copied} onCopy={onCopy} />
+        <CopyButton label="Copy entry" status={copyStatus} onCopy={onCopy} />
       </div>
       <p className="mt-1 text-[13px] leading-relaxed text-zinc-400">{entry.description}</p>
       <CodeBlock code={entry.example} />
@@ -195,7 +215,9 @@ const MethodIndex: React.FC<{ entries: readonly ScriptDictionaryEntry[] }> = ({ 
             href={`#${entryAnchor(e.id)}`}
             onClick={(ev) => {
               ev.preventDefault();
-              document.getElementById(entryAnchor(e.id))?.scrollIntoView({ block: 'start' });
+              const target = document.getElementById(entryAnchor(e.id));
+              target?.scrollIntoView({ block: 'start' });
+              target?.focus({ preventScroll: true });
             }}
             className={`break-words text-primary hover:underline ${e.kind === 'recipe' ? '' : 'font-mono'}`}
           >
@@ -209,19 +231,19 @@ const MethodIndex: React.FC<{ entries: readonly ScriptDictionaryEntry[] }> = ({ 
 
 interface SectionViewProps {
   section: ScriptDictionarySection;
-  copiedKey: string | null;
+  copyStatus: (key: string) => CopyStatus;
   onCopy: (key: string, text: string) => void;
   /** Topic page (intro, notes, method index) rather than a search result group. */
   full: boolean;
 }
 
-const SectionView: React.FC<SectionViewProps> = ({ section, copiedKey, onCopy, full }) => (
+const SectionView: React.FC<SectionViewProps> = ({ section, copyStatus, onCopy, full }) => (
   <section className={full ? '' : 'mb-6'}>
     <header className="flex items-center gap-2">
       <h2 className={`flex-1 font-semibold text-zinc-100 ${full ? 'text-lg' : 'text-sm'}`}>{section.title}</h2>
       <CopyButton
         label="Copy section"
-        copied={copiedKey === `section:${section.id}`}
+        status={copyStatus(`section:${section.id}`)}
         onCopy={() => onCopy(`section:${section.id}`, scriptDictionarySectionToMarkdown(section))}
       />
     </header>
@@ -232,7 +254,7 @@ const SectionView: React.FC<SectionViewProps> = ({ section, copiedKey, onCopy, f
       <EntryRow
         key={entry.id}
         entry={entry}
-        copied={copiedKey === `entry:${entry.id}`}
+        copyStatus={copyStatus(`entry:${entry.id}`)}
         onCopy={() => onCopy(`entry:${entry.id}`, scriptDictionaryEntryToMarkdown(entry))}
       />
     ))}
@@ -261,7 +283,7 @@ export const ScriptDictionaryDialog: React.FC<ScriptDictionaryDialogProps> = ({
   query,
   onQueryChange,
 }) => {
-  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [copy, setCopy] = useState<{ key: string; status: 'copied' | 'failed' } | null>(null);
   const timer = useRef<number | undefined>(undefined);
   const searchRef = useRef<HTMLInputElement>(null);
   const mainRef = useRef<HTMLDivElement>(null);
@@ -285,14 +307,18 @@ export const ScriptDictionaryDialog: React.FC<ScriptDictionaryDialogProps> = ({
     mainRef.current?.scrollTo({ top: 0 });
   }, [current?.id, results === null]);
 
-  const handleCopy = useCallback((key: string, text: string) => {
-    void copyText(text).then((ok) => {
-      if (!ok) return;
-      setCopiedKey(key);
-      window.clearTimeout(timer.current);
-      timer.current = window.setTimeout(() => setCopiedKey(null), 1400);
-    });
-  }, []);
+  const handleCopy = useCallback(
+    (key: string, text: string) => {
+      const host = dialogRef.current ?? document.body;
+      void copyText(text, host).then((ok) => {
+        setCopy({ key, status: ok ? 'copied' : 'failed' });
+        window.clearTimeout(timer.current);
+        timer.current = window.setTimeout(() => setCopy(null), 1400);
+      });
+    },
+    [dialogRef]
+  );
+  const copyStatus = useCallback((key: string): CopyStatus => (copy?.key === key ? copy.status : undefined), [copy]);
 
   return (
     <dialog
@@ -352,7 +378,7 @@ export const ScriptDictionaryDialog: React.FC<ScriptDictionaryDialogProps> = ({
           <div className="ml-auto flex items-center gap-1">
             <CopyButton
               label="Copy all as Markdown"
-              copied={copiedKey === 'all'}
+              status={copyStatus('all')}
               onCopy={() => handleCopy('all', scriptDictionaryToMarkdown())}
             />
             <button
@@ -400,12 +426,12 @@ export const ScriptDictionaryDialog: React.FC<ScriptDictionaryDialogProps> = ({
                     {resultCount} {resultCount === 1 ? 'result' : 'results'}
                   </p>
                   {results.map((s) => (
-                    <SectionView key={s.id} section={s} copiedKey={copiedKey} onCopy={handleCopy} full={false} />
+                    <SectionView key={s.id} section={s} copyStatus={copyStatus} onCopy={handleCopy} full={false} />
                   ))}
                 </>
               )
             ) : (
-              current && <SectionView section={current} copiedKey={copiedKey} onCopy={handleCopy} full />
+              current && <SectionView section={current} copyStatus={copyStatus} onCopy={handleCopy} full />
             )}
           </div>
         </div>
