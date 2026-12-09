@@ -2,12 +2,15 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   SCRIPT_DICTIONARY,
+  SCRIPT_DICTIONARY_LIMITS,
   SCRIPT_PHASES,
   SCRIPT_PROTOCOLS,
   allScriptDictionaryEntries,
   filterScriptDictionary,
   isScriptDictionaryShortcut,
   scriptDictionaryShortcutAction,
+  scriptDictionaryEntryLabel,
+  formatScriptScope,
   matchesScriptDictionaryEntry,
   scriptDictionaryEntryToMarkdown,
   scriptDictionarySectionToMarkdown,
@@ -47,7 +50,7 @@ test('entry and section ids are unique', () => {
 });
 
 test('dictionary covers the execution order, every phase and complete examples per phase', () => {
-  const order = SCRIPT_DICTIONARY.find((s) => s.id === 'execution-order');
+  const order = SCRIPT_DICTIONARY.find((s) => s.id === 'basics');
   assert.ok(order?.notes && order.notes.length >= 5);
   const recipes = entries.filter((e) => e.kind === 'recipe');
   for (const phase of SCRIPT_PHASES) {
@@ -56,14 +59,29 @@ test('dictionary covers the execution order, every phase and complete examples p
   }
 });
 
-test('filter by phase keeps only entries of that phase', () => {
-  const sections = filterScriptDictionary({ phase: 'before-response' });
-  const shown = sections.flatMap((s) => s.entries);
-  assert.ok(shown.length > 0);
-  assert.ok(shown.every((e) => e.phases.includes('before-response')));
-  assert.ok(shown.some((e) => e.id === 'pm.response.setBody'));
-  assert.ok(!shown.some((e) => e.id === 'pm.request.body.update'));
-  assert.ok(!shown.some((e) => e.id === 'pm.workflow.variables.set'));
+test('scope line omits parts that cover every phase / protocol', () => {
+  assert.equal(formatScriptScope({ phases: SCRIPT_PHASES, protocols: SCRIPT_PROTOCOLS }), '');
+  assert.equal(formatScriptScope({ phases: ['before-response'], protocols: SCRIPT_PROTOCOLS }), 'Before Response');
+  assert.equal(formatScriptScope({ phases: SCRIPT_PHASES, protocols: ['grpc'] }), 'gRPC');
+  assert.equal(formatScriptScope({ phases: ['pre', 'workflow'], protocols: ['http'] }), 'Pre Request, Workflow · HTTP');
+});
+
+test('method index label is the bare API name', () => {
+  assert.equal(scriptDictionaryEntryLabel({ signature: 'pm.variables.get(key: string): string | undefined' }), 'pm.variables.get');
+  assert.equal(scriptDictionaryEntryLabel({ signature: 'pm.request.body = string | object' }), 'pm.request.body');
+  assert.equal(scriptDictionaryEntryLabel({ signature: 'pm.context: Record<string, any>' }), 'pm.context');
+  assert.equal(scriptDictionaryEntryLabel({ signature: 'Workflow: carry a cursor', kind: 'recipe' }), 'Workflow: carry a cursor');
+});
+
+test('descriptions, section intros and notes stay short enough to read', () => {
+  const { description, note } = SCRIPT_DICTIONARY_LIMITS;
+  for (const s of SCRIPT_DICTIONARY) {
+    assert.ok(s.description.length <= description, `${s.id} intro is ${s.description.length} chars`);
+    for (const n of s.notes ?? []) assert.ok(n.length <= note, `${s.id} note is ${n.length} chars: ${n}`);
+  }
+  for (const e of entries) {
+    assert.ok(e.description.length <= description, `${e.id} description is ${e.description.length} chars`);
+  }
 });
 
 test('filter by protocol drops entries of the other protocol only', () => {
@@ -84,17 +102,17 @@ test('text filter is case-insensitive, matches every term and drops empty sectio
   assert.deepEqual(filterScriptDictionary({ query: 'zzzz-no-such-thing' }), []);
 });
 
-test('execution order section stays visible without a query and matches its prose', () => {
-  assert.ok(filterScriptDictionary({ phase: 'pre' }).some((s) => s.id === 'execution-order'));
-  assert.ok(filterScriptDictionary({ query: 'priority' }).some((s) => s.id === 'execution-order'));
-  assert.ok(!filterScriptDictionary({ query: 'toObject' }).some((s) => s.id === 'execution-order'));
+test('basics section stays visible without a query and matches its prose', () => {
+  assert.ok(filterScriptDictionary({}).some((s) => s.id === 'basics'));
+  assert.ok(filterScriptDictionary({ query: 'priority' }).some((s) => s.id === 'basics'));
+  assert.ok(!filterScriptDictionary({ query: 'toObject' }).some((s) => s.id === 'basics'));
 });
 
 test('combined filters', () => {
   const entry = entries.find((e) => e.id === 'pm.request.payload')!;
-  assert.equal(matchesScriptDictionaryEntry(entry, { phase: 'pre', protocol: 'grpc', query: 'payload' }), true);
-  assert.equal(matchesScriptDictionaryEntry(entry, { phase: 'pre', protocol: 'http' }), false);
-  assert.equal(matchesScriptDictionaryEntry(entry, { phase: 'all', protocol: 'all' }), true);
+  assert.equal(matchesScriptDictionaryEntry(entry, { protocol: 'grpc', query: 'payload' }), true);
+  assert.equal(matchesScriptDictionaryEntry(entry, { protocol: 'http' }), false);
+  assert.equal(matchesScriptDictionaryEntry(entry, { protocol: 'all' }), true);
 });
 
 test('markdown contains every signature, description and example', () => {
@@ -119,9 +137,9 @@ test('markdown code fences are balanced and survive backticks in examples', () =
 });
 
 test('section markdown lists phases and protocols per entry', () => {
-  const section = SCRIPT_DICTIONARY.find((s) => s.id === 'request-grpc')!;
+  const section = SCRIPT_DICTIONARY.find((s) => s.id === 'request')!;
   const md = scriptDictionarySectionToMarkdown(section);
-  assert.match(md, /^## Request \(gRPC\)/);
+  assert.match(md, /^## Request$/m);
   assert.match(md, /^### `pm\.request\.payload/m);
   assert.match(md, /Protocols: gRPC\./);
   assert.match(md, /Phases: Pre Request, Before Response, After Response, Workflow\./);
@@ -164,7 +182,7 @@ test('encrypted payloads recipe is documented with global-script priorities', ()
 
 test('Copy all as Markdown contains the encryption recipe verbatim', () => {
   const md = scriptDictionaryToMarkdown();
-  assert.ok(md.includes('## Recipe: encrypted payloads'));
+  assert.ok(md.includes('## Encrypted payloads'));
   for (const entry of encryptionSection.entries) {
     assert.ok(md.includes('```js\n' + entry.example + '\n```'), `recipe ${entry.id} not verbatim`);
   }
