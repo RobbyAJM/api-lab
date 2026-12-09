@@ -48,6 +48,15 @@ describe('workflowAssertions', () => {
     );
   });
 
+  it('fails a rule whose expected value expands past the size limit instead of throwing', () => {
+    const variables: Record<string, string> = { V0: 'x' };
+    for (let i = 1; i <= 8; i++) variables[`V${i}`] = `{{V${i - 1}}}`.repeat(20);
+    const ctx: WorkflowExpressionContext = { env: {}, variables, nodes: {} };
+    const result = evaluateAssertionRule({ id: 'big', target: 'V0', operator: 'equals', expected: '{{V8}}' }, ctx);
+    assert.equal(result.passed, false);
+    assert.match(result.error ?? '', /larger than/);
+  });
+
   it('supports FIX tag assertions and pm.test() JS assertion scripts', async () => {
     const fixOutput: WorkflowNodeOutput = {
       nodeId: 'fix1',

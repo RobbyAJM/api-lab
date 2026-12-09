@@ -232,6 +232,35 @@ describe('pm.workflow.variables', () => {
     assert.equal(plain.variables.c, 'to=qa_{{ITERATION}}@mail.test');
   });
 
+  it('workflow replaceIn and form fields read variables named trigger / prev', async () => {
+    const req = { url: 'https://example.test', method: 'POST', headers: {}, body: '', body_type: 'form' };
+    const res = await runBeforeHook(
+      `pm.variables.set('out', pm.variables.replaceIn('{{trigger}}/{{prev}}'));
+       pm.request.body.update({ mode: 'urlencoded', urlencoded: [{ key: 'src', value: '{{trigger}}' }] });`,
+      req,
+      { trigger: 'manual', prev: 'step_1' },
+      { workflow: true }
+    );
+    assert.equal(res.error, undefined);
+    assert.equal(res.variables.out, 'manual/step_1');
+    assert.equal(res.request.body, 'src=manual');
+  });
+
+  it('a script read that expands past the size limit fails as a script error', async () => {
+    const variables: Record<string, string> = { V0: 'x' };
+    for (let i = 1; i <= 8; i++) variables[`V${i}`] = `{{V${i - 1}}}`.repeat(20);
+    const evaluate = await executeEvaluateScript({
+      script: `return pm.workflow.variables.get('V8').length;`,
+      language: 'js',
+      ctx: { env: {}, variables, nodes: {} },
+    });
+    assert.match(evaluate.error ?? '', /larger than/);
+    const hook = await runBeforeHook(`pm.variables.replaceIn('{{V8}}');`, { url: '', method: 'GET', headers: {} }, variables, {
+      workflow: true,
+    });
+    assert.match(hook.error ?? '', /larger than/);
+  });
+
   it('workflow form bodies written from scripts resolve nested values before encoding', async () => {
     const req = { url: 'https://example.test', method: 'POST', headers: {}, body: '', body_type: 'form' };
     const vars = { ITERATION: '7', EMAIL: 'qa_{{ITERATION}}@mail.test' };

@@ -760,7 +760,7 @@ const WORKFLOW_SECTION: ScriptDictionarySection = {
   description: 'Available only in workflow runs.',
   notes: [
     "Scripts tab: uncheck a script to skip it on that node.",
-    'In workflow runs, get() and replaceIn() also resolve {{name}} references inside variable values.',
+    'Workflow runs: get() resolves {{name}} references inside variable values; so does replaceIn() in request scripts.',
   ],
   entries: [
     {

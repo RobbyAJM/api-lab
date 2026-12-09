@@ -93,10 +93,20 @@ export function evaluateAssertionRule(
   ctx: WorkflowExpressionContext
 ): WorkflowAssertionResult {
   const actual = resolveWorkflowValue(rule.target, ctx);
-  const expected =
-    rule.expected !== undefined
-      ? interpolateWorkflowTemplate(rule.expected, ctx)
-      : '';
+  let expected = '';
+  try {
+    expected = rule.expected !== undefined ? interpolateWorkflowTemplate(rule.expected, ctx) : '';
+  } catch (err: any) {
+    return {
+      id: rule.id,
+      name: rule.name?.trim() || `${rule.target} ${rule.operator}`,
+      target: rule.target,
+      operator: rule.operator,
+      passed: false,
+      actual,
+      error: err?.message || String(err),
+    };
+  }
   const name =
     rule.name?.trim() ||
     `${rule.target} ${rule.operator}${expected !== '' ? ` ${expected}` : ''}`;
