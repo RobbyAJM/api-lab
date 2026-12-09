@@ -48,6 +48,7 @@ import {
   isSpecAuthChanged,
   resolveSpecFetchAuth,
   specAuthFormFromSettings,
+  insecureHttpCredentialWarning,
   withAuthHint,
   withSourceSpecAuth,
 } from '../../utils/specFetchAuth';
@@ -139,6 +140,14 @@ export const SyncSwaggerModal: React.FC<SyncSwaggerModalProps> = ({
   const [baseUrl, setBaseUrl] = useState<string>('');
   const [swaggerPath, setSwaggerPath] = useState<string>('');
   const [specAuth, setSpecAuth] = useState(() => specAuthFormFromSettings(undefined));
+  /**
+   * A settings write failed (possibly after the folder copy succeeded, which makes the draft look
+   * saved). Keeps "Save Folder Settings" available until both writes succeed.
+   */
+  const [settingsSavePending, setSettingsSavePending] = useState(false);
+  useEffect(() => {
+    setSettingsSavePending(false);
+  }, [selectedRootFolderId]);
 
   const [scanning, setScanning] = useState(false);
   const [syncing, setSyncing] = useState(false);
@@ -210,7 +219,11 @@ export const SyncSwaggerModal: React.FC<SyncSwaggerModalProps> = ({
     return getStoredSpecAuth(rootFolder, collection?.settings, 'swagger');
   }, [folders, selectedRootFolderId, collection?.settings]);
   const specAuthChanged = isSpecAuthChanged(savedSpecAuth, specAuth);
-  const settingsChanged = folderConfigChanged || specAuthChanged;
+  const settingsChanged = folderConfigChanged || specAuthChanged || settingsSavePending;
+  const plaintextWarning = insecureHttpCredentialWarning(
+    normalizeSwaggerUrl(fullSwaggerUrl, effectiveVariables),
+    resolveSpecFetchAuth(specAuth, collection, folders, selectedRootFolderId) !== null
+  );
   const inheritedAuth = useMemo(
     () => resolveInheritedAuth(collection, folders, selectedRootFolderId),
     [collection, folders, selectedRootFolderId]
@@ -358,12 +371,15 @@ export const SyncSwaggerModal: React.FC<SyncSwaggerModalProps> = ({
         queryClient.invalidateQueries({ queryKey: ['folders', collection.id] });
         queryClient.invalidateQueries({ queryKey: ['endpoints', collection.id] });
         setPlan(null);
+        setSettingsSavePending(true);
         throw new Error(
           `${hasChanges ? 'Endpoint changes were applied, but saving' : 'Saving'} the folder settings (Base URL, Swagger JSON Path, Authentication) failed: ${
             saveErr?.message || 'unknown error'
           }. Scan again, then Save Folder Settings to retry.`
         );
       }
+
+      setSettingsSavePending(false);
 
       // Base URL / path changed without endpoint updates: drop drafts that captured the old URL
       if (result.updatedEndpoints.length === 0 && folderConfigChanged) {
@@ -556,6 +572,7 @@ export const SyncSwaggerModal: React.FC<SyncSwaggerModalProps> = ({
               disabled={scanning || syncing}
               target="swagger"
             />
+            {plaintextWarning && <p className="text-[10px] text-amber-400">{plaintextWarning}</p>}
 
             <div className="pt-1">
               <button

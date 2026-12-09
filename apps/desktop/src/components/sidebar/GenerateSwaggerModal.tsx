@@ -12,7 +12,7 @@ import {
 } from '../../utils/swaggerGenerator';
 import { VariableInput } from '../common/VariableInput';
 import { X, RefreshCw, FolderPlus, Globe, CheckCircle2, AlertTriangle } from 'lucide-react';
-import type { Collection, VariableResponse } from '@api-lab/api-types';
+import type { Collection, CollectionAuthSettings, VariableResponse } from '@api-lab/api-types';
 import { effectiveValue } from '../../utils/variableResolution';
 import { SpecAuthSection } from '../collections/SpecAuthSection';
 import { resolveInheritedAuth } from '../../utils/folderSettings';
@@ -23,8 +23,17 @@ import {
   specAuthFormFromSettings,
   withAuthHint,
   inheritBlockReason,
+  insecureHttpCredentialWarning,
   type CollectionLoadStatus,
 } from '../../utils/specFetchAuth';
+
+/** Swagger source settings persisted on the collection for a generated root folder. */
+interface SwaggerSourceSnapshot {
+  swagger_url: string;
+  base_url: string;
+  swagger_path: string;
+  spec_auth: CollectionAuthSettings;
+}
 
 interface GenerateSwaggerModalProps {
   collectionId: string;
@@ -55,12 +64,20 @@ export const GenerateSwaggerModal: React.FC<GenerateSwaggerModalProps> = ({
   const [collection, setCollection] = useState<Collection | undefined>(undefined);
   const [collectionStatus, setCollectionStatus] = useState<CollectionLoadStatus>('loading');
   /** Root folder whose source settings failed to save after generation (retry target). */
-  const [pendingSave, setPendingSave] = useState<{ rootFolderId: string; summary: string } | null>(null);
+  const [pendingSave, setPendingSave] = useState<{
+    rootFolderId: string;
+    summary: string;
+    /** Source config as used for generation; the retry saves exactly this, not later edits. */
+    source: SwaggerSourceSnapshot;
+  } | null>(null);
   const [retrying, setRetrying] = useState(false);
 
   useEffect(() => {
     if (!isOpen) {
       setShowCancelConfirm(false);
+      // Closing discards a failed settings save; the generated endpoints stay.
+      setPendingSave(null);
+      setErrorText(null);
       return;
     }
     abortRef.current = { aborted: false };
@@ -117,17 +134,18 @@ export const GenerateSwaggerModal: React.FC<GenerateSwaggerModalProps> = ({
   const fullSwaggerUrl = combineSwaggerUrl(baseUrl, swaggerPath);
   const resolvedPreviewUrl = normalizeSwaggerUrl(fullSwaggerUrl, previewVariables);
   const inheritBlocked = inheritBlockReason(specAuth, collectionStatus);
+  const plaintextWarning = insecureHttpCredentialWarning(
+    normalizeSwaggerUrl(fullSwaggerUrl, activeVariables),
+    resolveSpecFetchAuth(specAuth, collection, [], null) !== null
+  );
 
-  /** Links the Swagger source + spec auth to the generated root folder. Throws on failure. */
-  async function saveSourceSettings(rootFolderId: string) {
+  /** Links a Swagger source snapshot + spec auth to the generated root folder. Throws on failure. */
+  async function saveSourceSettings(rootFolderId: string, source: SwaggerSourceSnapshot) {
     const coll = await apiRequest<any>(`/collections/${collectionId}`);
     const currentSources = { ...(coll.settings?.swagger_sources || {}) };
     currentSources[rootFolderId] = {
       ...(currentSources[rootFolderId] || {}),
-      swagger_url: fullSwaggerUrl,
-      base_url: baseUrl.trim(),
-      swagger_path: swaggerPath.trim(),
-      spec_auth: buildSpecAuthPayload(specAuth),
+      ...source,
     };
     await apiRequest(`/collections/${collectionId}`, {
       method: 'PATCH',
@@ -154,7 +172,7 @@ export const GenerateSwaggerModal: React.FC<GenerateSwaggerModalProps> = ({
     if (!pendingSave) return;
     setRetrying(true);
     try {
-      await saveSourceSettings(pendingSave.rootFolderId);
+      await saveSourceSettings(pendingSave.rootFolderId, pendingSave.source);
       finishSuccess(pendingSave.summary);
     } catch (err: any) {
       setErrorText(`Saving source settings failed again: ${err?.message || 'unknown error'}`);
@@ -181,6 +199,12 @@ export const GenerateSwaggerModal: React.FC<GenerateSwaggerModalProps> = ({
 
     try {
       const { vars: activeVars } = await resolveVariables();
+      const source: SwaggerSourceSnapshot = {
+        swagger_url: fullSwaggerUrl,
+        base_url: baseUrl.trim(),
+        swagger_path: swaggerPath.trim(),
+        spec_auth: buildSpecAuthPayload(specAuth),
+      };
       const fetchAuth = resolveSpecFetchAuth(specAuth, collection, [], null);
       const apiCaller = {
         post: (path: string, body: any) =>
@@ -222,9 +246,9 @@ export const GenerateSwaggerModal: React.FC<GenerateSwaggerModalProps> = ({
       // Link Swagger URL, separated settings and spec auth to the generated root folder.
       // On failure keep the endpoints and offer a settings-only retry.
       try {
-        await saveSourceSettings(result.rootFolderId);
+        await saveSourceSettings(result.rootFolderId, source);
       } catch (saveErr: any) {
-        setPendingSave({ rootFolderId: result.rootFolderId, summary });
+        setPendingSave({ rootFolderId: result.rootFolderId, summary, source });
         setErrorText(
           `${summary} Saving the source settings (URL, Authentication) failed: ${saveErr?.message || 'unknown error'}. Retry to save them without regenerating.`
         );
@@ -353,6 +377,7 @@ export const GenerateSwaggerModal: React.FC<GenerateSwaggerModalProps> = ({
             target="swagger"
           />
           {inheritBlocked && <p className="-mt-2 text-[10px] text-zinc-500">{inheritBlocked}</p>}
+          {plaintextWarning && <p className="-mt-2 text-[10px] text-amber-400">{plaintextWarning}</p>}
 
           {loading && progressInfo && (
             <div className="py-1 space-y-1.5">
@@ -376,7 +401,7 @@ export const GenerateSwaggerModal: React.FC<GenerateSwaggerModalProps> = ({
               onClick={handleRequestClose}
               className="px-3 py-1.5 text-xs text-zinc-400 hover:text-zinc-200"
             >
-              Cancel
+              {pendingSave ? 'Discard Settings & Close' : 'Cancel'}
             </button>
             {pendingSave && (
               <button

@@ -120,7 +120,7 @@ export function buildSpecAuthHeaders(
   }
 
   if (type === 'custom') {
-    const name = (auth.header_name || '').trim();
+    const name = substituteAuthVariables(auth.header_name || '', variables).trim();
     const value = substituteAuthVariables(auth.header_value || '', variables).trim();
     if (!name || !value) return {};
     return { [name]: value };
@@ -196,4 +196,47 @@ export function inheritBlockReason(form: AuthFormState, status: CollectionLoadSt
   if (status === 'loading') return 'Loading collection auth to inherit…';
   if (status === 'error') return 'Could not load collection auth to inherit. Choose an explicit Auth Type or reopen this dialog.';
   return null;
+}
+
+/** True for loopback hosts, where plaintext is acceptable for local development. */
+export function isLoopbackHost(host: string): boolean {
+  const h = host.trim().toLowerCase().replace(/^\[|\]$/g, '');
+  return (
+    h === 'localhost' ||
+    h.endsWith('.localhost') ||
+    h === '::1' ||
+    /^127(\.\d{1,3}){3}$/.test(h)
+  );
+}
+
+const PLAINTEXT_WARNING =
+  'Credentials will be sent unencrypted to a non-local host. Anyone on the network path can read them; use HTTPS / TLS.';
+
+/** Warning when credentials would go to a non-loopback `http://` spec URL; null otherwise. */
+export function insecureHttpCredentialWarning(resolvedUrl: string, hasCredentials: boolean): string | null {
+  if (!hasCredentials) return null;
+  try {
+    const url = new URL(resolvedUrl);
+    if (url.protocol !== 'http:') return null;
+    return isLoopbackHost(url.hostname) ? null : PLAINTEXT_WARNING;
+  } catch {
+    return null;
+  }
+}
+
+/** Warning when credentials would go to a non-loopback gRPC target without TLS; null otherwise. */
+export function insecureGrpcCredentialWarning(
+  resolvedAddress: string,
+  useTls: boolean,
+  hasCredentials: boolean
+): string | null {
+  if (!hasCredentials) return null;
+  const raw = resolvedAddress.trim();
+  if (!raw) return null;
+  if (/^(grpcs|https):\/\//i.test(raw)) return null;
+  const forcedPlain = /^(grpc|http):\/\//i.test(raw);
+  if (useTls && !forcedPlain) return null;
+  const hostPort = raw.replace(/^[a-z]+:\/\//i, '').split('/')[0];
+  const host = hostPort.startsWith('[') ? hostPort.slice(0, hostPort.indexOf(']') + 1) : hostPort.split(':')[0];
+  return isLoopbackHost(host) ? null : PLAINTEXT_WARNING;
 }

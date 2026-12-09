@@ -44,6 +44,8 @@ import {
   isSpecAuthChanged,
   resolveSpecFetchAuth,
   specAuthFormFromSettings,
+  substituteAuthVariables,
+  insecureGrpcCredentialWarning,
   withAuthHint,
   withSourceSpecAuth,
 } from '../../utils/specFetchAuth';
@@ -119,6 +121,14 @@ export const SyncReflectionModal: React.FC<SyncReflectionModalProps> = ({
   const [serverAddress, setServerAddress] = useState<string>(DEFAULT_GRPC_SERVER_ADDRESS);
   const [useTls, setUseTls] = useState<boolean>(DEFAULT_GRPC_USE_TLS);
   const [specAuth, setSpecAuth] = useState(() => specAuthFormFromSettings(undefined));
+  /**
+   * A settings write failed (possibly after the folder copy succeeded, which makes the draft look
+   * saved). Keeps "Save Folder Settings" available until both writes succeed.
+   */
+  const [settingsSavePending, setSettingsSavePending] = useState(false);
+  useEffect(() => {
+    setSettingsSavePending(false);
+  }, [selectedRootFolderId]);
 
   const [scanning, setScanning] = useState(false);
   const [syncing, setSyncing] = useState(false);
@@ -173,6 +183,11 @@ export const SyncReflectionModal: React.FC<SyncReflectionModalProps> = ({
   }, [savedSpecAuth, selectedRootFolderId]);
 
   const specAuthChanged = isSpecAuthChanged(savedSpecAuth, specAuth);
+  const plaintextWarning = insecureGrpcCredentialWarning(
+    substituteAuthVariables(serverAddress, effectiveVariables),
+    useTls || shouldAutoDetectTls(serverAddress, effectiveVariables),
+    resolveSpecFetchAuth(specAuth, collection, folders, selectedRootFolderId) !== null
+  );
   const inheritedAuth = useMemo(
     () => resolveInheritedAuth(collection, folders, selectedRootFolderId),
     [collection, folders, selectedRootFolderId]
@@ -390,6 +405,7 @@ export const SyncReflectionModal: React.FC<SyncReflectionModalProps> = ({
         queryClient.invalidateQueries({ queryKey: ['folders', collection.id] });
         queryClient.invalidateQueries({ queryKey: ['endpoints', collection.id] });
         setPlan(null);
+        setSettingsSavePending(true);
         throw new Error(
           `${hasChanges ? 'Endpoint changes were applied, but saving' : 'Saving'} the folder settings (address, Authentication) failed: ${
             saveErr?.message || 'unknown error'
@@ -401,6 +417,8 @@ export const SyncReflectionModal: React.FC<SyncReflectionModalProps> = ({
       queryClient.invalidateQueries({ queryKey: ['endpoints', collection.id] });
       queryClient.invalidateQueries({ queryKey: ['collection', collection.id] });
       queryClient.invalidateQueries({ queryKey: ['collections'] });
+
+      setSettingsSavePending(false);
 
       setSuccessInfo(
         !hasChanges
@@ -523,6 +541,7 @@ export const SyncReflectionModal: React.FC<SyncReflectionModalProps> = ({
             disabled={scanning || syncing}
             target="reflection"
           />
+          {plaintextWarning && <p className="text-[10px] text-amber-400">{plaintextWarning}</p>}
 
           <button
             onClick={handleScanAndCompare}
@@ -837,7 +856,7 @@ export const SyncReflectionModal: React.FC<SyncReflectionModalProps> = ({
           >
             Close
           </button>
-          {plan && (hasChanges || specAuthChanged) && (
+          {plan && (hasChanges || specAuthChanged || settingsSavePending) && (
             <button
               type="button"
               onClick={handleApplySync}

@@ -11,6 +11,9 @@ import {
   getStoredSpecAuth,
   withSourceSpecAuth,
   inheritBlockReason,
+  isLoopbackHost,
+  insecureHttpCredentialWarning,
+  insecureGrpcCredentialWarning,
 } from './specFetchAuth.ts';
 
 const collection = {
@@ -156,4 +159,40 @@ test('inheritBlockReason waits for the collection only when inheriting', () => {
   assert.equal(inheritBlockReason(inherit, 'ready'), null);
   assert.equal(inheritBlockReason(bearer, 'loading'), null);
   assert.equal(inheritBlockReason(specAuthFormFromSettings(undefined), 'error'), null);
+});
+
+test('custom header names resolve variables too', () => {
+  assert.deepEqual(
+    buildSpecAuthHeaders(
+      { auth_type: 'custom', header_name: '{{AUTH_HEADER}}', header_value: '{{KEY}}' },
+      { AUTH_HEADER: 'x-api-key', KEY: 'k1' }
+    ),
+    { 'x-api-key': 'k1' }
+  );
+  assert.deepEqual(buildSpecAuthHeaders({ auth_type: 'custom', header_name: 'X-Literal', header_value: 'v' }), {
+    'X-Literal': 'v',
+  });
+});
+
+test('isLoopbackHost recognises local hosts only', () => {
+  for (const h of ['localhost', 'api.localhost', '127.0.0.1', '127.1.2.3', '::1', '[::1]']) assert.equal(isLoopbackHost(h), true, h);
+  for (const h of ['10.0.0.5', 'nu-gateway.dev.example', '128.0.0.1', 'localhost.evil.com']) assert.equal(isLoopbackHost(h), false, h);
+});
+
+test('insecureHttpCredentialWarning flags non-loopback http with credentials', () => {
+  assert.match(insecureHttpCredentialWarning('http://gw.example.com/swagger.json', true) ?? '', /unencrypted/);
+  assert.equal(insecureHttpCredentialWarning('http://localhost:8080/swagger.json', true), null);
+  assert.equal(insecureHttpCredentialWarning('https://gw.example.com/swagger.json', true), null);
+  assert.equal(insecureHttpCredentialWarning('http://gw.example.com/swagger.json', false), null);
+  assert.equal(insecureHttpCredentialWarning('not a url', true), null);
+});
+
+test('insecureGrpcCredentialWarning flags plaintext gRPC to non-loopback hosts', () => {
+  assert.match(insecureGrpcCredentialWarning('api.example.com:50051', false, true) ?? '', /unencrypted/);
+  assert.match(insecureGrpcCredentialWarning('grpc://api.example.com:50051', true, true) ?? '', /unencrypted/);
+  assert.equal(insecureGrpcCredentialWarning('api.example.com:50051', true, true), null);
+  assert.equal(insecureGrpcCredentialWarning('grpcs://api.example.com', false, true), null);
+  assert.equal(insecureGrpcCredentialWarning('localhost:50051', false, true), null);
+  assert.equal(insecureGrpcCredentialWarning('[::1]:50051', false, true), null);
+  assert.equal(insecureGrpcCredentialWarning('api.example.com:50051', false, false), null);
 });
