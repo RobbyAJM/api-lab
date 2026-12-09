@@ -1,6 +1,8 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  WORKFLOW_TEMPLATE_MAX_NESTED_CHARS,
+  expandWorkflowVariables,
   extractVariablesFromOutput,
   getPathValue,
   interpolateWorkflowTemplate,
@@ -132,6 +134,31 @@ describe('workflowExpressions', () => {
     assert.equal(
       interpolateWorkflowTemplate('{{X}}', { ...ctx, variables: { X: 'id-{{MISSING}}' } }),
       'id-{{MISSING}}'
+    );
+  });
+
+  it('stops nested expansion that grows past the size limit', () => {
+    // Each variable repeats the previous one 20 times: 20^8 characters within the depth limit.
+    const variables: Record<string, string> = { V0: 'x' };
+    for (let i = 1; i <= 8; i++) variables[`V${i}`] = `{{V${i - 1}}}`.repeat(20);
+    const ctx: WorkflowExpressionContext = { env: {}, variables, nodes: {} };
+    assert.throws(() => interpolateWorkflowTemplate('{{V8}}', ctx), /larger than/);
+    assert.throws(() => expandWorkflowVariables(variables.V8, variables, 'V8'), /larger than/);
+    // Ordinary nesting below the limit still expands.
+    assert.equal(interpolateWorkflowTemplate('{{V2}}', ctx), 'x'.repeat(400));
+  });
+
+  it('does not count a large value resolved directly from the template', () => {
+    const big = 'x'.repeat(WORKFLOW_TEMPLATE_MAX_NESTED_CHARS + 1);
+    const ctx: WorkflowExpressionContext = { env: {}, variables: { BODY: big }, nodes: {} };
+    assert.equal(interpolateWorkflowTemplate('{{BODY}}', ctx).length, big.length);
+  });
+
+  it('flat-map expansion reads plain names such as trigger and prev from the map', () => {
+    const variables = { trigger: 'manual', prev: 'p{{N}}', N: '1', 'loop.index': '0' };
+    assert.equal(
+      expandWorkflowVariables('{{trigger}}-{{ prev }}-{{var.N}}-{{env.N}}-{{loop.index}}-{{TRIGGER}}', variables),
+      'manual-p1-1-1-0-manual'
     );
   });
 });

@@ -575,12 +575,13 @@ export function normalizeGrpcPayload(value: unknown): unknown {
  */
 export function createScriptRequestApi(
   req: Record<string, any>,
-  options: { variables?: Record<string, string> } = {}
+  options: { variables?: Record<string, string>; resolve?: ScriptTemplateResolver } = {}
 ): any {
   // Form fields are URL-encoded on write, so their {{variables}} are resolved then (live map).
-  const resolve: ScriptTemplateResolver = options.variables
-    ? (text) => replaceVariablesLikeSender(text, options.variables!)
-    : identityResolver;
+  // `resolve` overrides the sender rules (workflow runs also expand nested references).
+  const resolve: ScriptTemplateResolver =
+    options.resolve ??
+    (options.variables ? (text) => replaceVariablesLikeSender(text, options.variables!) : identityResolver);
   const isHttp = 'headers' in req || 'url' in req;
   const isGrpc = 'metadata' in req || 'payload' in req;
 

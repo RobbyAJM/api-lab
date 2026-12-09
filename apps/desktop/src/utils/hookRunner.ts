@@ -1,4 +1,4 @@
-import { createPmWorkflowApi } from './workflowScriptApi.ts';
+import { createPmWorkflowApi, readExpandedVariable, replaceWorkflowVariablesIn } from './workflowScriptApi.ts';
 import {
   createScriptRequestApi,
   createScriptResponseApi,
@@ -618,8 +618,18 @@ function buildPmContext(
     currentAssertionCount++;
   };
 
+  // Workflow runs interpolate requests with nested `{{var}}` expansion, so script reads and
+  // replaceIn match that there. Plain sends keep the native sender's single pass.
+  const isWorkflow = workflowUpdates !== undefined;
+  const getVariable = isWorkflow
+    ? (key: string) => readExpandedVariable(varMap, key)
+    : (key: string) => varMap[key];
+  const replaceIn = isWorkflow
+    ? (text: unknown) => replaceWorkflowVariablesIn(text, varMap)
+    : (text: unknown) => replaceVariablesLikeSender(text, varMap);
+
   const pmVariables = {
-    get: (key: string) => varMap[key],
+    get: getVariable,
     set: (key: string, val: any) => {
       const strVal = String(val);
       varMap[key] = strVal;
@@ -627,11 +637,11 @@ function buildPmContext(
     },
     has: (key: string) => Object.prototype.hasOwnProperty.call(varMap, key),
     toObject: () => ({ ...varMap }),
-    replaceIn: (text: unknown) => replaceVariablesLikeSender(text, varMap),
+    replaceIn,
   };
 
   const pmEnvironment = {
-    get: (key: string) => varMap[key],
+    get: getVariable,
     set: (key: string, val: any) => {
       const strVal = String(val);
       varMap[key] = strVal;
@@ -639,10 +649,13 @@ function buildPmContext(
     },
     has: (key: string) => Object.prototype.hasOwnProperty.call(varMap, key),
     toObject: () => ({ ...varMap }),
-    replaceIn: (text: unknown) => replaceVariablesLikeSender(text, varMap),
+    replaceIn,
   };
 
-  const pmRequest = createScriptRequestApi(req as Record<string, any>, { variables: varMap });
+  const pmRequest = createScriptRequestApi(req as Record<string, any>, {
+    variables: varMap,
+    ...(isWorkflow ? { resolve: (text: string) => replaceWorkflowVariablesIn(text, varMap) } : {}),
+  });
 
   let pmResponse: any = undefined;
   if (res) {
