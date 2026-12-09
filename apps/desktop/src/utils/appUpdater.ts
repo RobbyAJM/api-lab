@@ -3,13 +3,41 @@ import { isTauriRuntime, normalizeVersion } from './appVersion.ts';
 export const GITHUB_REPO_SLUG = 'RobbyAJM/api-lab';
 export const GITHUB_RELEASES_URL = `https://github.com/${GITHUB_REPO_SLUG}/releases`;
 export const UPDATE_MANIFEST_URL = `${GITHUB_RELEASES_URL}/latest/download/latest.json`;
+export const GITHUB_RELEASES_API_URL = `https://api.github.com/repos/${GITHUB_REPO_SLUG}/releases`;
+
+/** Release notes of a single version, as shown in the update changelog. */
+export interface ReleaseChangelogEntry {
+  version: string;
+  date?: string;
+  notes?: string;
+}
 
 export interface AvailableUpdateInfo {
   version: string;
   currentVersion: string;
   date?: string;
   notes?: string;
+  /**
+   * Every release newer than `currentVersion` up to and including `version`, newest first.
+   * Always contains at least the latest release.
+   */
+  releases: ReleaseChangelogEntry[];
 }
+
+/** Subset of a GitHub REST `GET /repos/{owner}/{repo}/releases` item that the changelog uses. */
+export interface GitHubReleaseSummary {
+  tag_name: string;
+  name?: string | null;
+  body?: string | null;
+  draft?: boolean;
+  prerelease?: boolean;
+  published_at?: string | null;
+}
+
+export type FetchChangelog = (range: {
+  currentVersion: string;
+  latestVersion: string;
+}) => Promise<ReleaseChangelogEntry[]>;
 
 export interface UpdateDownloadProgress {
   downloadedBytes: number;
@@ -41,6 +69,8 @@ export type CheckUpdateResult =
 export interface CheckUpdateDeps {
   isTauri?: boolean;
   checkNative?: () => Promise<NativeUpdateHandle | null>;
+  /** Loads notes for every release between the current and latest version. */
+  fetchChangelog?: FetchChangelog;
 }
 
 export interface RelaunchDeps {
@@ -170,6 +200,144 @@ export function normalizeUpdaterError(error: unknown): string {
 }
 
 /**
+ * Compares two dotted versions (`0.1.10` vs `0.1.9`, optional `v` prefix and `-pre` suffix).
+ * Returns a negative number when `a < b`, positive when `a > b`, 0 when equal.
+ * A pre-release (`1.0.0-rc.1`) sorts before its release (`1.0.0`).
+ */
+export function compareVersions(a: string, b: string): number {
+  const split = (raw: string) => {
+    const normalized = normalizeVersion(raw) ?? '0';
+    const dash = normalized.indexOf('-');
+    const core = dash >= 0 ? normalized.slice(0, dash) : normalized;
+    const pre = dash >= 0 ? normalized.slice(dash + 1) : '';
+    return { parts: core.split('.').map((p) => Number.parseInt(p, 10) || 0), pre };
+  };
+  const left = split(a);
+  const right = split(b);
+  const len = Math.max(left.parts.length, right.parts.length);
+  for (let i = 0; i < len; i += 1) {
+    const diff = (left.parts[i] ?? 0) - (right.parts[i] ?? 0);
+    if (diff !== 0) return diff;
+  }
+  if (left.pre === right.pre) return 0;
+  if (!left.pre) return 1;
+  if (!right.pre) return -1;
+  return left.pre.localeCompare(right.pre, undefined, { numeric: true });
+}
+
+/**
+ * Removes GitHub's auto-generated release-note chrome (the "What's Changed" heading and
+ * the "Full Changelog" compare link) so stacked notes from many releases stay compact.
+ */
+export function cleanReleaseNotes(body?: string | null): string | undefined {
+  if (!body) return undefined;
+  const lines = body
+    .replace(/\r\n/g, '\n')
+    .split('\n')
+    .filter((line) => !/^\s*#{1,6}\s*what'?s changed\s*$/i.test(line))
+    .filter((line) => !/^\s*\*\*full changelog\*\*/i.test(line));
+  const cleaned = lines.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+  return cleaned.length > 0 ? cleaned : undefined;
+}
+
+/**
+ * Picks the published releases newer than `currentVersion` and no newer than
+ * `latestVersion`, de-duplicated and sorted newest first.
+ */
+export function selectChangelogEntries(
+  releases: readonly GitHubReleaseSummary[],
+  currentVersion: string,
+  latestVersion: string
+): ReleaseChangelogEntry[] {
+  const byVersion = new Map<string, ReleaseChangelogEntry>();
+  for (const release of releases) {
+    if (release.draft) continue;
+    const version = normalizeVersion(release.tag_name);
+    if (!version) continue;
+    if (compareVersions(version, currentVersion) <= 0) continue;
+    if (compareVersions(version, latestVersion) > 0) continue;
+    // Pre-releases are not offered by the stable `latest.json` channel, so their notes only
+    // belong in the list when the offered update is itself that pre-release.
+    if (release.prerelease && compareVersions(version, latestVersion) !== 0) continue;
+    if (byVersion.has(version)) continue;
+    byVersion.set(version, {
+      version,
+      date: release.published_at ?? undefined,
+      notes: cleanReleaseNotes(release.body),
+    });
+  }
+  return [...byVersion.values()].sort((x, y) => compareVersions(y.version, x.version));
+}
+
+/**
+ * Makes sure the offered (latest) version leads the changelog, falling back to the notes
+ * shipped in `latest.json` when GitHub has no entry for it (API lag or fetch failure).
+ */
+export function mergeLatestIntoChangelog(
+  entries: readonly ReleaseChangelogEntry[],
+  latest: ReleaseChangelogEntry
+): ReleaseChangelogEntry[] {
+  const rest = entries.filter((e) => compareVersions(e.version, latest.version) !== 0);
+  const fromGitHub = entries.find((e) => compareVersions(e.version, latest.version) === 0);
+  const head: ReleaseChangelogEntry = {
+    version: latest.version,
+    date: fromGitHub?.date ?? latest.date,
+    notes: fromGitHub?.notes ?? latest.notes,
+  };
+  return [head, ...rest].sort((x, y) => compareVersions(y.version, x.version));
+}
+
+export interface FetchReleaseChangelogDeps {
+  fetchImpl?: typeof fetch;
+  /** Pages of 100 releases to scan at most before giving up on older history. */
+  maxPages?: number;
+  timeoutMs?: number;
+}
+
+/**
+ * Loads release notes for every GitHub release between `currentVersion` (exclusive) and
+ * `latestVersion` (inclusive). Stops paging once it reaches a release at or below the
+ * current version.
+ */
+export async function fetchReleaseChangelog(
+  range: { currentVersion: string; latestVersion: string },
+  deps: FetchReleaseChangelogDeps = {}
+): Promise<ReleaseChangelogEntry[]> {
+  const fetchImpl = deps.fetchImpl ?? fetch;
+  const maxPages = deps.maxPages ?? 5;
+  const timeoutMs = deps.timeoutMs ?? 15_000;
+  const collected: GitHubReleaseSummary[] = [];
+
+  for (let page = 1; page <= maxPages; page += 1) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    let batch: GitHubReleaseSummary[];
+    try {
+      const res = await fetchImpl(`${GITHUB_RELEASES_API_URL}?per_page=100&page=${page}`, {
+        headers: { Accept: 'application/vnd.github+json' },
+        signal: controller.signal,
+      });
+      if (!res.ok) {
+        throw new Error(`GitHub releases request failed (${res.status})`);
+      }
+      batch = (await res.json()) as GitHubReleaseSummary[];
+    } finally {
+      clearTimeout(timer);
+    }
+    if (!Array.isArray(batch) || batch.length === 0) break;
+    collected.push(...batch);
+
+    const reachedCurrent = batch.some((r) => {
+      const v = normalizeVersion(r.tag_name);
+      return v !== null && compareVersions(v, range.currentVersion) <= 0;
+    });
+    if (reachedCurrent || batch.length < 100) break;
+  }
+
+  return selectChangelogEntries(collected, range.currentVersion, range.latestVersion);
+}
+
+/**
  * Checks GitHub Releases (`latest.json`) for a newer signed desktop release.
  */
 export async function checkForAppUpdate(
@@ -193,13 +361,29 @@ export async function checkForAppUpdate(
     return { status: 'up-to-date' };
   }
 
+  const version = normalizeVersion(update.version) ?? update.version;
+  const currentVersion = normalizeVersion(update.currentVersion) ?? update.currentVersion;
+  const notes = update.body?.trim() ? update.body.trim() : undefined;
+  const latestEntry: ReleaseChangelogEntry = { version, date: update.date, notes };
+
+  // `latest.json` only carries the newest release's notes; pull the rest from GitHub so
+  // users who skipped several releases see everything they are about to get.
+  const fetchChangelog = deps.fetchChangelog ?? ((range) => fetchReleaseChangelog(range));
+  let history: ReleaseChangelogEntry[] = [];
+  try {
+    history = await fetchChangelog({ currentVersion, latestVersion: version });
+  } catch {
+    history = [];
+  }
+
   return {
     status: 'available',
     info: {
-      version: normalizeVersion(update.version) ?? update.version,
-      currentVersion: normalizeVersion(update.currentVersion) ?? update.currentVersion,
+      version,
+      currentVersion,
       date: update.date,
-      notes: update.body?.trim() ? update.body.trim() : undefined,
+      notes,
+      releases: mergeLatestIntoChangelog(history, latestEntry),
     },
     handle: update,
   };

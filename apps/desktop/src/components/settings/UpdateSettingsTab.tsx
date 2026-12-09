@@ -87,6 +87,11 @@ export const UpdateSettingsTab: React.FC = () => {
 
   const releaseUrl = getReleaseTagUrl(availableUpdate?.version);
   const releaseDateLabel = formatReleaseDate(availableUpdate?.date);
+  const releases = availableUpdate
+    ? availableUpdate.releases?.length
+      ? availableUpdate.releases
+      : [{ version: availableUpdate.version, date: availableUpdate.date, notes: availableUpdate.notes }]
+    : [];
 
   const handleOpenReleases = () => {
     void openExternalUrl(releaseUrl);
@@ -269,14 +274,42 @@ export const UpdateSettingsTab: React.FC = () => {
         <div className="space-y-1.5 pt-1">
           <div className="flex items-center justify-between text-[11px] font-medium text-zinc-400">
             <span>
-              Release Notes · {formatVersionLabel(availableUpdate.version)}
+              {releases.length > 1
+                ? `Release Notes · ${formatVersionLabel(
+                    availableUpdate.currentVersion
+                  )} → ${formatVersionLabel(availableUpdate.version)} · ${releases.length} releases`
+                : `Release Notes · ${formatVersionLabel(availableUpdate.version)}`}
             </span>
-            {releaseDateLabel && (
+            {releases.length <= 1 && releaseDateLabel && (
               <span className="font-mono text-zinc-500 tabular-nums">{releaseDateLabel}</span>
             )}
           </div>
-          <div className="border border-zinc-800/80 rounded bg-zinc-900/40 max-h-44 overflow-y-auto px-3 py-2.5 text-xs text-zinc-300 whitespace-pre-wrap break-words leading-relaxed select-text">
-            {availableUpdate.notes || 'No release notes provided for this version.'}
+          <div className="border border-zinc-800/80 rounded bg-zinc-900/40 max-h-72 overflow-y-auto divide-y divide-zinc-800/60 text-xs select-text">
+            {releases.map((entry) => {
+              const entryDate = formatReleaseDate(entry.date);
+              return (
+                <section key={entry.version} className="px-3 py-2.5 space-y-1">
+                  {releases.length > 1 && (
+                    <div className="flex items-center justify-between text-[11px]">
+                      <button
+                        type="button"
+                        onClick={() => void openExternalUrl(getReleaseTagUrl(entry.version))}
+                        className="font-mono font-semibold text-zinc-200 hover:text-zinc-50 transition"
+                        title={`Open ${getReleaseTagUrl(entry.version)}`}
+                      >
+                        {formatVersionLabel(entry.version)}
+                      </button>
+                      {entryDate && (
+                        <span className="font-mono text-zinc-500 tabular-nums">{entryDate}</span>
+                      )}
+                    </div>
+                  )}
+                  <div className="text-zinc-300 whitespace-pre-wrap break-words leading-relaxed">
+                    {entry.notes || 'No release notes provided for this version.'}
+                  </div>
+                </section>
+              );
+            })}
           </div>
         </div>
       )}
