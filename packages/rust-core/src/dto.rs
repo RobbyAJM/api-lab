@@ -700,6 +700,9 @@ pub struct GrpcExecutionResponse {
 pub struct GrpcReflectionRequest {
     pub server_address: String,
     pub use_tls: Option<bool>,
+    /// Metadata sent with every reflection call (e.g. `authorization`).
+    #[serde(default)]
+    pub metadata: HashMap<String, String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -744,6 +747,9 @@ pub struct GrpcSamplePayloadRequest {
     pub service: String,
     pub method: String,
     pub use_tls: Option<bool>,
+    /// Metadata sent with the reflection call used to build the sample.
+    #[serde(default)]
+    pub metadata: HashMap<String, String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

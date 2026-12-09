@@ -294,9 +294,15 @@ export async function fetchSwaggerSpec(
     timeoutMs?: number;
     variables?: Record<string, string>;
     fetchFn?: typeof fetch;
+    /** Extra request headers, e.g. Authorization from the spec Authentication setting. */
+    headers?: Record<string, string>;
   }
 ): Promise<SwaggerDoc> {
   const timeoutMs = options?.timeoutMs ?? 30_000;
+  const requestHeaders: Record<string, string> = {
+    Accept: 'application/json, */*',
+    ...(options?.headers || {}),
+  };
   const effectiveUrl = normalizeSwaggerUrl(url, options?.variables);
   if (!effectiveUrl) {
     throw new Error('Please specify a Swagger URL');
@@ -309,9 +315,7 @@ export async function fetchSwaggerSpec(
     try {
       const res = await options.fetchFn(effectiveUrl, {
         method: 'GET',
-        headers: {
-          Accept: 'application/json, */*',
-        },
+        headers: requestHeaders,
         signal: controller.signal,
       });
 
@@ -337,7 +341,7 @@ export async function fetchSwaggerSpec(
       {
         url: effectiveUrl,
         method: 'GET',
-        headers: { Accept: 'application/json, */*' },
+        headers: requestHeaders,
         query_params: [],
         body: undefined,
         body_type: 'none',
@@ -369,7 +373,7 @@ export async function fetchSwaggerSpec(
       const timer = setTimeout(() => controller.abort(), timeoutMs);
       const res = await fetch(effectiveUrl, {
         method: 'GET',
-        headers: { Accept: 'application/json, */*' },
+        headers: requestHeaders,
         signal: controller.signal,
       });
       clearTimeout(timer);
@@ -398,6 +402,8 @@ export async function generateSwaggerCollection(options: {
   signal?: SwaggerAbortSignal;
   apiCaller: ApiCaller;
   fetchFn?: typeof fetch;
+  /** Extra headers sent when fetching the spec (spec Authentication). */
+  headers?: Record<string, string>;
 }): Promise<{
   rootFolderId: string;
   createdServiceFoldersCount: number;
@@ -414,6 +420,7 @@ export async function generateSwaggerCollection(options: {
     timeoutMs: options.timeoutMs,
     variables: options.variables,
     fetchFn: options.fetchFn,
+    headers: options.headers,
   });
 
   if (options.signal?.aborted) {

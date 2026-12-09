@@ -14,6 +14,7 @@ async fn main() {
     let res = grpc_client::discover_services(GrpcReflectionRequest {
         server_address: addr,
         use_tls: Some(use_tls),
+        metadata: Default::default(),
     })
     .await;
 

@@ -12,8 +12,17 @@ import {
 } from '../../utils/swaggerGenerator';
 import { VariableInput } from '../common/VariableInput';
 import { X, RefreshCw, FolderPlus, Globe, CheckCircle2, AlertTriangle } from 'lucide-react';
-import type { VariableResponse } from '@api-lab/api-types';
+import type { Collection, VariableResponse } from '@api-lab/api-types';
 import { effectiveValue } from '../../utils/variableResolution';
+import { SpecAuthSection } from '../collections/SpecAuthSection';
+import { resolveInheritedAuth } from '../../utils/folderSettings';
+import {
+  buildSpecAuthHeaders,
+  buildSpecAuthPayload,
+  resolveSpecFetchAuth,
+  specAuthFormFromSettings,
+  withAuthHint,
+} from '../../utils/specFetchAuth';
 
 interface GenerateSwaggerModalProps {
   collectionId: string;
@@ -40,6 +49,8 @@ export const GenerateSwaggerModal: React.FC<GenerateSwaggerModalProps> = ({
   const [successInfo, setSuccessInfo] = useState<string | null>(null);
   const [activeVariables, setActiveVariables] = useState<Record<string, string>>({});
   const [previewVariables, setPreviewVariables] = useState<Record<string, string>>({});
+  const [specAuth, setSpecAuth] = useState(() => specAuthFormFromSettings(undefined));
+  const [collection, setCollection] = useState<Collection | undefined>(undefined);
 
   useEffect(() => {
     if (!isOpen) {
@@ -51,7 +62,10 @@ export const GenerateSwaggerModal: React.FC<GenerateSwaggerModalProps> = ({
       setActiveVariables(vars);
       setPreviewVariables(preview);
     });
-  }, [activeEnvironmentId, isOpen]);
+    apiRequest<Collection>(`/collections/${collectionId}`)
+      .then(setCollection)
+      .catch(() => setCollection(undefined));
+  }, [activeEnvironmentId, isOpen, collectionId]);
 
   if (!isOpen) return null;
 
@@ -104,6 +118,7 @@ export const GenerateSwaggerModal: React.FC<GenerateSwaggerModalProps> = ({
 
     try {
       const { vars: activeVars } = await resolveVariables();
+      const fetchAuth = resolveSpecFetchAuth(specAuth, collection, [], null);
       const apiCaller = {
         post: (path: string, body: any) =>
           apiRequest(path, {
@@ -119,6 +134,7 @@ export const GenerateSwaggerModal: React.FC<GenerateSwaggerModalProps> = ({
         baseUrl: baseUrl.trim(),
         swaggerPath: swaggerPath.trim(),
         variables: activeVars,
+        headers: buildSpecAuthHeaders(fetchAuth, activeVars),
         timeoutMs: 60_000,
         signal: abortRef.current,
         onProgress: (info) => {
@@ -143,6 +159,7 @@ export const GenerateSwaggerModal: React.FC<GenerateSwaggerModalProps> = ({
           swagger_url: fullSwaggerUrl,
           base_url: baseUrl.trim(),
           swagger_path: swaggerPath.trim(),
+          spec_auth: buildSpecAuthPayload(specAuth),
         };
         await apiRequest(`/collections/${collectionId}`, {
           method: 'PATCH',
@@ -170,7 +187,7 @@ export const GenerateSwaggerModal: React.FC<GenerateSwaggerModalProps> = ({
       }, 1800);
     } catch (err: any) {
       if (!abortRef.current.aborted) {
-        setErrorText(err.message || 'Failed to generate Swagger collection');
+        setErrorText(withAuthHint(err.message || 'Failed to generate Swagger collection'));
       }
     } finally {
       setLoading(false);
@@ -207,7 +224,7 @@ export const GenerateSwaggerModal: React.FC<GenerateSwaggerModalProps> = ({
         {/* Content */}
         <form onSubmit={handleSubmit} className="p-4 space-y-4">
           {errorText && (
-            <div className="p-2.5 bg-red-950/40 border border-red-800/60 rounded text-xs text-red-200">
+            <div className="p-2.5 bg-red-950/40 border border-red-800/60 rounded text-xs text-red-200 whitespace-pre-line">
               {errorText}
             </div>
           )}
@@ -279,6 +296,15 @@ export const GenerateSwaggerModal: React.FC<GenerateSwaggerModalProps> = ({
               )}
             </div>
           </div>
+
+          <SpecAuthSection
+            value={specAuth}
+            onChange={setSpecAuth}
+            inheritedAuth={resolveInheritedAuth(collection, [], null)}
+            variables={activeVariables}
+            disabled={loading}
+            target="swagger"
+          />
 
           {loading && progressInfo && (
             <div className="py-1 space-y-1.5">

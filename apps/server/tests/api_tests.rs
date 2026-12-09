@@ -566,6 +566,7 @@ async fn test_grpc_reflection_unavailable_response() {
     let req = GrpcReflectionRequest {
         server_address: "localhost:59999".into(), // non-existent gRPC port
         use_tls: Some(false),
+        metadata: Default::default(),
     };
     let res = grpc_client::discover_services(req).await;
     assert!(res.error.is_some());

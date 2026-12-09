@@ -15,8 +15,17 @@ import {
 } from '../../utils/grpcReflectionGenerator';
 import { VariableInput } from '../common/VariableInput';
 import { X, RefreshCw, FolderPlus, Radio, CheckCircle2, AlertTriangle } from 'lucide-react';
-import type { VariableResponse } from '@api-lab/api-types';
+import type { Collection, VariableResponse } from '@api-lab/api-types';
 import { effectiveValue } from '../../utils/variableResolution';
+import { SpecAuthSection } from '../collections/SpecAuthSection';
+import { resolveInheritedAuth } from '../../utils/folderSettings';
+import {
+  buildSpecAuthHeaders,
+  buildSpecAuthPayload,
+  resolveSpecFetchAuth,
+  specAuthFormFromSettings,
+  withAuthHint,
+} from '../../utils/specFetchAuth';
 
 interface GenerateGrpcModalProps {
   collectionId: string;
@@ -43,6 +52,8 @@ export const GenerateGrpcModal: React.FC<GenerateGrpcModalProps> = ({
   const [errorText, setErrorText] = useState<string | null>(null);
   const [successInfo, setSuccessInfo] = useState<string | null>(null);
   const [activeVariables, setActiveVariables] = useState<Record<string, string>>({});
+  const [specAuth, setSpecAuth] = useState(() => specAuthFormFromSettings(undefined));
+  const [collection, setCollection] = useState<Collection | undefined>(undefined);
 
   useEffect(() => {
     if (!isOpen) {
@@ -51,7 +62,10 @@ export const GenerateGrpcModal: React.FC<GenerateGrpcModalProps> = ({
     }
     abortRef.current = { aborted: false };
     resolveVariables().then(setActiveVariables);
-  }, [activeEnvironmentId, isOpen]);
+    apiRequest<Collection>(`/collections/${collectionId}`)
+      .then(setCollection)
+      .catch(() => setCollection(undefined));
+  }, [activeEnvironmentId, isOpen, collectionId]);
 
   if (!isOpen) return null;
 
@@ -104,6 +118,7 @@ export const GenerateGrpcModal: React.FC<GenerateGrpcModalProps> = ({
 
     try {
       const activeVars = await resolveVariables();
+      const fetchAuth = resolveSpecFetchAuth(specAuth, collection, [], null);
       const apiCaller = {
         post: (path: string, body: any) =>
           apiRequest(path, {
@@ -119,6 +134,7 @@ export const GenerateGrpcModal: React.FC<GenerateGrpcModalProps> = ({
         useTls,
         generatePayloads,
         variables: activeVars,
+        metadata: buildSpecAuthHeaders(fetchAuth, activeVars),
         timeoutMs: 60_000,
         signal: abortRef.current,
         onProgress: (info) => {
@@ -144,6 +160,7 @@ export const GenerateGrpcModal: React.FC<GenerateGrpcModalProps> = ({
         currentSources[result.rootFolderId] = {
           server_address: serverAddress.trim(),
           use_tls: result.effectiveTls,
+          spec_auth: buildSpecAuthPayload(specAuth),
         };
         await apiRequest(`/collections/${collectionId}`, {
           method: 'PATCH',
@@ -171,7 +188,7 @@ export const GenerateGrpcModal: React.FC<GenerateGrpcModalProps> = ({
       }, 1800);
     } catch (err: any) {
       if (!abortRef.current.aborted) {
-        setErrorText(err.message || 'Failed to generate gRPC collection');
+        setErrorText(withAuthHint(err.message || 'Failed to generate gRPC collection'));
       }
     } finally {
       setLoading(false);
@@ -274,8 +291,17 @@ export const GenerateGrpcModal: React.FC<GenerateGrpcModalProps> = ({
             </label>
           </div>
 
+          <SpecAuthSection
+            value={specAuth}
+            onChange={setSpecAuth}
+            inheritedAuth={resolveInheritedAuth(collection, [], null)}
+            variables={activeVariables}
+            disabled={loading}
+            target="reflection"
+          />
+
           {errorText && (
-            <div className="p-2.5 bg-red-950/40 border border-red-800/60 rounded text-red-300 text-xs font-mono break-all">
+            <div className="p-2.5 bg-red-950/40 border border-red-800/60 rounded text-red-300 text-xs font-mono break-all whitespace-pre-line">
               {errorText}
             </div>
           )}

@@ -115,6 +115,7 @@ mod tests {
         let req_none = rust_core::dto::GrpcReflectionRequest {
             server_address: "grpcb.in:9001".into(),
             use_tls: None,
+            metadata: Default::default(),
         };
         let res_none = client::discover_services(req_none).await;
         assert!(!res_none.services.is_empty(), "None TLS should succeed via auto negotiation: {:?}", res_none.error);
@@ -123,6 +124,7 @@ mod tests {
         let req_false = rust_core::dto::GrpcReflectionRequest {
             server_address: "grpcb.in:9001".into(),
             use_tls: Some(false),
+            metadata: Default::default(),
         };
         let res_false = client::discover_services(req_false).await;
         assert!(!res_false.services.is_empty(), "False TLS should succeed via fallback: {:?}", res_false.error);
@@ -131,6 +133,7 @@ mod tests {
         let req_true = rust_core::dto::GrpcReflectionRequest {
             server_address: "grpcb.in:9001".into(),
             use_tls: Some(true),
+            metadata: Default::default(),
         };
         let res_true = client::discover_services(req_true).await;
         assert!(!res_true.services.is_empty(), "True TLS should succeed: {:?}", res_true.error);

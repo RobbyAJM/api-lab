@@ -36,6 +36,18 @@ import {
   ChevronRight,
 } from 'lucide-react';
 import { effectiveValue } from '../../utils/variableResolution';
+import { resolveInheritedAuth } from '../../utils/folderSettings';
+import {
+  buildSpecAuthHeaders,
+  buildSpecAuthPayload,
+  getStoredSpecAuth,
+  isSpecAuthChanged,
+  resolveSpecFetchAuth,
+  specAuthFormFromSettings,
+  withAuthHint,
+  withSourceSpecAuth,
+} from '../../utils/specFetchAuth';
+import { SpecAuthSection } from './SpecAuthSection';
 
 interface SyncReflectionModalProps {
   collection: Collection;
@@ -106,6 +118,7 @@ export const SyncReflectionModal: React.FC<SyncReflectionModalProps> = ({
   );
   const [serverAddress, setServerAddress] = useState<string>(DEFAULT_GRPC_SERVER_ADDRESS);
   const [useTls, setUseTls] = useState<boolean>(DEFAULT_GRPC_USE_TLS);
+  const [specAuth, setSpecAuth] = useState(() => specAuthFormFromSettings(undefined));
 
   const [scanning, setScanning] = useState(false);
   const [syncing, setSyncing] = useState(false);
@@ -147,6 +160,21 @@ export const SyncReflectionModal: React.FC<SyncReflectionModalProps> = ({
       setSelectedRootFolderId(rootFolders[0].id);
     }
   }, [isOpen, initialFolderId, folders, rootFolders, selectedRootFolderId]);
+
+  const savedSpecAuth = useMemo(() => {
+    const rootFolder = folders.find((f) => f.id === selectedRootFolderId);
+    return getStoredSpecAuth(rootFolder, collection?.settings as Record<string, any>, 'grpc');
+  }, [folders, selectedRootFolderId, collection?.settings]);
+
+  useEffect(() => {
+    setSpecAuth(specAuthFormFromSettings(savedSpecAuth));
+  }, [savedSpecAuth]);
+
+  const specAuthChanged = isSpecAuthChanged(savedSpecAuth, specAuth);
+  const inheritedAuth = useMemo(
+    () => resolveInheritedAuth(collection, folders, selectedRootFolderId),
+    [collection, folders, selectedRootFolderId]
+  );
 
   useEffect(() => {
     if (!selectedRootFolderId) return;
@@ -208,10 +236,16 @@ export const SyncReflectionModal: React.FC<SyncReflectionModalProps> = ({
     setPlan(null);
 
     const effectiveTls = useTls || shouldAutoDetectTls(serverAddress, effectiveVariables);
+    const fetchAuth = resolveSpecFetchAuth(specAuth, collection, folders, selectedRootFolderId);
+    const metadata = buildSpecAuthHeaders(fetchAuth, effectiveVariables);
 
     try {
       const res = await discoverNativeGrpcServices(
-        { server_address: serverAddress.trim(), use_tls: effectiveTls },
+        {
+          server_address: serverAddress.trim(),
+          use_tls: effectiveTls,
+          ...(Object.keys(metadata).length > 0 ? { metadata } : {}),
+        },
         effectiveVariables
       );
 
@@ -235,6 +269,7 @@ export const SyncReflectionModal: React.FC<SyncReflectionModalProps> = ({
         serverAddress: serverAddress.trim(),
         useTls: effectiveTls,
         variables: effectiveVariables,
+        metadata,
         generateSamplePayload: generateNativeGrpcSamplePayload,
         concurrency: 6,
         onProgress: (comp, tot) => {
@@ -268,7 +303,7 @@ export const SyncReflectionModal: React.FC<SyncReflectionModalProps> = ({
       setPlan(calculatedPlan);
     } catch (err: any) {
       if (!abortRef.current.aborted) {
-        setErrorMessage(err.message || 'Failed to scan reflection');
+        setErrorMessage(withAuthHint(err.message || 'Failed to scan reflection'));
       }
     } finally {
       setScanning(false);
@@ -313,18 +348,30 @@ export const SyncReflectionModal: React.FC<SyncReflectionModalProps> = ({
 
       if (abortRef.current.aborted) return;
 
-      // Save/update root folder gRPC server address in folder and collection.settings
+      // Save/update root folder gRPC server address + spec auth in folder and collection.settings
+      const specAuthPayload = buildSpecAuthPayload(specAuth);
+      const rootFolder = folders.find((f) => f.id === selectedRootFolderId);
+      const existingFolderSettings = (rootFolder?.settings as Record<string, any>) || {};
       try {
         await apiRequest(`/folders/${selectedRootFolderId}`, {
           method: 'PATCH',
-          body: JSON.stringify({ grpc_url: serverAddress.trim() }),
+          body: JSON.stringify({
+            grpc_url: serverAddress.trim(),
+            settings: { ...existingFolderSettings, spec_auth: specAuthPayload },
+          }),
         });
       } catch {
         // ignore
       }
 
-      const currentSources = (collection.settings as any)?.grpc_sources || {};
+      const currentSources = withSourceSpecAuth(
+        collection.settings as Record<string, any>,
+        'grpc',
+        selectedRootFolderId,
+        specAuthPayload
+      );
       currentSources[selectedRootFolderId] = {
+        ...currentSources[selectedRootFolderId],
         server_address: serverAddress.trim(),
         use_tls: useTls,
       };
@@ -345,7 +392,9 @@ export const SyncReflectionModal: React.FC<SyncReflectionModalProps> = ({
       queryClient.invalidateQueries({ queryKey: ['collections'] });
 
       setSuccessInfo(
-        `Sync completed: +${result.servicesCreated} services, -${result.servicesDeleted} services, +${result.methodsCreated} methods, ~${result.methodsUpdated} updated, -${result.methodsDeleted} removed.`
+        !hasChanges
+          ? 'Updated reflection folder settings.'
+          : `Sync completed: +${result.servicesCreated} services, -${result.servicesDeleted} services, +${result.methodsCreated} methods, ~${result.methodsUpdated} updated, -${result.methodsDeleted} removed.`
       );
 
       setTimeout(() => {
@@ -353,7 +402,7 @@ export const SyncReflectionModal: React.FC<SyncReflectionModalProps> = ({
       }, 2000);
     } catch (err: any) {
       if (!abortRef.current.aborted) {
-        setErrorMessage(err.message || 'Failed to apply reflection sync');
+        setErrorMessage(withAuthHint(err.message || 'Failed to apply reflection sync'));
       }
     } finally {
       setSyncing(false);
@@ -448,6 +497,18 @@ export const SyncReflectionModal: React.FC<SyncReflectionModalProps> = ({
             <span className="text-zinc-300">Use TLS</span>
           </label>
 
+          <SpecAuthSection
+            value={specAuth}
+            onChange={(next) => {
+              setSpecAuth(next);
+              setPlan(null);
+            }}
+            inheritedAuth={inheritedAuth}
+            variables={effectiveVariables}
+            disabled={scanning || syncing}
+            target="reflection"
+          />
+
           <button
             onClick={handleScanAndCompare}
             disabled={scanning || syncing}
@@ -460,7 +521,7 @@ export const SyncReflectionModal: React.FC<SyncReflectionModalProps> = ({
           {errorMessage && (
             <div className="p-2.5 bg-red-950/40 border border-red-800/60 rounded text-red-300 text-xs font-mono break-all flex items-start gap-1.5">
               <AlertCircle size={14} className="flex-shrink-0 mt-0.5" />
-              <span>{errorMessage}</span>
+              <span className="whitespace-pre-line">{errorMessage}</span>
             </div>
           )}
 
@@ -761,7 +822,7 @@ export const SyncReflectionModal: React.FC<SyncReflectionModalProps> = ({
           >
             Close
           </button>
-          {plan && hasChanges && (
+          {plan && (hasChanges || specAuthChanged) && (
             <button
               type="button"
               onClick={handleApplySync}
@@ -775,7 +836,7 @@ export const SyncReflectionModal: React.FC<SyncReflectionModalProps> = ({
                 </>
               ) : (
                 <>
-                  <span>Apply Sync</span>
+                  <span>{hasChanges ? 'Apply Sync' : 'Save Folder Settings'}</span>
                   <ArrowRight size={12} />
                 </>
               )}

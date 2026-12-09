@@ -394,6 +394,8 @@ export interface GrpcExecutionResponse {
 export interface GrpcReflectionRequest {
   server_address: string;
   use_tls?: boolean;
+  /** Metadata sent with every reflection call (e.g. `authorization`). */
+  metadata?: Record<string, string>;
 }
 
 export interface GrpcFieldSummary {
@@ -429,6 +431,8 @@ export interface GrpcSamplePayloadRequest {
   service: string;
   method: string;
   use_tls?: boolean;
+  /** Metadata sent with the reflection call used to build the sample. */
+  metadata?: Record<string, string>;
 }
 
 export interface GrpcSamplePayloadResponse {
