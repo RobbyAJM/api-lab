@@ -40,6 +40,19 @@ import {
   ChevronRight,
 } from 'lucide-react';
 import { effectiveValue } from '../../utils/variableResolution';
+import { resolveInheritedAuth } from '../../utils/folderSettings';
+import {
+  buildSpecAuthHeaders,
+  buildSpecAuthPayload,
+  getStoredSpecAuth,
+  isSpecAuthChanged,
+  resolveSpecFetchAuth,
+  specAuthFormFromSettings,
+  insecureHttpCredentialWarning,
+  withAuthHint,
+  withSourceSpecAuth,
+} from '../../utils/specFetchAuth';
+import { SpecAuthSection } from './SpecAuthSection';
 
 interface SyncSwaggerModalProps {
   collection: Collection;
@@ -126,6 +139,15 @@ export const SyncSwaggerModal: React.FC<SyncSwaggerModalProps> = ({
   );
   const [baseUrl, setBaseUrl] = useState<string>('');
   const [swaggerPath, setSwaggerPath] = useState<string>('');
+  const [specAuth, setSpecAuth] = useState(() => specAuthFormFromSettings(undefined));
+  /**
+   * A settings write failed (possibly after the folder copy succeeded, which makes the draft look
+   * saved). Keeps "Save Folder Settings" available until both writes succeed.
+   */
+  const [settingsSavePending, setSettingsSavePending] = useState(false);
+  useEffect(() => {
+    setSettingsSavePending(false);
+  }, [selectedRootFolderId]);
 
   const [scanning, setScanning] = useState(false);
   const [syncing, setSyncing] = useState(false);
@@ -173,6 +195,7 @@ export const SyncSwaggerModal: React.FC<SyncSwaggerModalProps> = ({
       const cfg = getFolderSwaggerConfig(rootFolder, collection?.settings);
       setBaseUrl(cfg?.baseUrl || '');
       setSwaggerPath(cfg?.swaggerPath || '');
+      setSpecAuth(specAuthFormFromSettings(getStoredSpecAuth(rootFolder, collection?.settings, 'swagger')));
     }
   }, [selectedRootFolderId, collection.settings, folders]);
 
@@ -189,6 +212,21 @@ export const SyncSwaggerModal: React.FC<SyncSwaggerModalProps> = ({
       ? savedFolderConfig.baseUrl !== baseUrl.trim() ||
         savedFolderConfig.swaggerPath !== swaggerPath.trim()
       : Boolean(baseUrl.trim() || swaggerPath.trim())
+  );
+
+  const savedSpecAuth = useMemo(() => {
+    const rootFolder = folders.find((f) => f.id === selectedRootFolderId);
+    return getStoredSpecAuth(rootFolder, collection?.settings, 'swagger');
+  }, [folders, selectedRootFolderId, collection?.settings]);
+  const specAuthChanged = isSpecAuthChanged(savedSpecAuth, specAuth);
+  const settingsChanged = folderConfigChanged || specAuthChanged || settingsSavePending;
+  const plaintextWarning = insecureHttpCredentialWarning(
+    normalizeSwaggerUrl(fullSwaggerUrl, effectiveVariables),
+    resolveSpecFetchAuth(specAuth, collection, folders, selectedRootFolderId) !== null
+  );
+  const inheritedAuth = useMemo(
+    () => resolveInheritedAuth(collection, folders, selectedRootFolderId),
+    [collection, folders, selectedRootFolderId]
   );
 
   if (!isOpen) return null;
@@ -215,8 +253,10 @@ export const SyncSwaggerModal: React.FC<SyncSwaggerModalProps> = ({
     setExpandedIds(new Set());
 
     try {
+      const fetchAuth = resolveSpecFetchAuth(specAuth, collection, folders, selectedRootFolderId);
       const doc = await fetchSwaggerSpec(fullSwaggerUrl, {
         variables: effectiveVariables,
+        headers: buildSpecAuthHeaders(fetchAuth, effectiveVariables),
       });
 
       if (abortRef.current.aborted) return;
@@ -236,7 +276,7 @@ export const SyncSwaggerModal: React.FC<SyncSwaggerModalProps> = ({
       setPlan(p);
     } catch (err: any) {
       if (!abortRef.current.aborted) {
-        setErrorMessage(err.message || 'Failed to scan and compare Swagger specification');
+        setErrorMessage(withAuthHint(err.message || 'Failed to scan and compare Swagger specification'));
       }
     } finally {
       setScanning(false);
@@ -283,6 +323,18 @@ export const SyncSwaggerModal: React.FC<SyncSwaggerModalProps> = ({
       const trimmedSwaggerPath = swaggerPath.trim();
       const rootFolder = folders.find((f) => f.id === selectedRootFolderId);
       const existingFolderSettings = (rootFolder?.settings as Record<string, any>) || {};
+      const specAuthPayload = buildSpecAuthPayload(specAuth);
+
+      // Endpoint updates are already applied: clear their stale drafts before saving settings.
+      if (result.updatedEndpoints.length > 0) {
+        for (const ep of result.updatedEndpoints) {
+          clearEndpointDraft(ep.id);
+        }
+        syncOpenEndpoints(result.updatedEndpoints);
+      }
+
+      // The folder copy is authoritative (it wins on reload), so neither write may fail silently.
+      // Endpoint changes are kept; on failure the user rescans and retries settings only.
       try {
         await apiRequest(`/folders/${selectedRootFolderId}`, {
           method: 'PATCH',
@@ -292,17 +344,14 @@ export const SyncSwaggerModal: React.FC<SyncSwaggerModalProps> = ({
               ...existingFolderSettings,
               swagger_base_url: trimmedBaseUrl,
               swagger_path: trimmedSwaggerPath,
+              spec_auth: specAuthPayload,
             },
           }),
         });
-      } catch {
-        // ignore
-      }
 
-      // Also keep collection.settings.swagger_sources synced for backward compatibility
-      try {
+        // Also keep collection.settings.swagger_sources synced for backward compatibility
         const currentSettings = (collection.settings as Record<string, any>) || {};
-        const sources = { ...(currentSettings.swagger_sources || {}) };
+        const sources = withSourceSpecAuth(currentSettings, 'swagger', selectedRootFolderId, specAuthPayload);
         sources[selectedRootFolderId] = {
           ...(sources[selectedRootFolderId] || {}),
           swagger_url: fullSwaggerUrl,
@@ -318,17 +367,22 @@ export const SyncSwaggerModal: React.FC<SyncSwaggerModalProps> = ({
             },
           }),
         });
-      } catch {
-        // ignore
+      } catch (saveErr: any) {
+        queryClient.invalidateQueries({ queryKey: ['folders', collection.id] });
+        queryClient.invalidateQueries({ queryKey: ['endpoints', collection.id] });
+        setPlan(null);
+        setSettingsSavePending(true);
+        throw new Error(
+          `${hasChanges ? 'Endpoint changes were applied, but saving' : 'Saving'} the folder settings (Base URL, Swagger JSON Path, Authentication) failed: ${
+            saveErr?.message || 'unknown error'
+          }. Scan again, then Save Folder Settings to retry.`
+        );
       }
 
-      // Clear stale drafts & refresh open tabs for updated endpoints
-      if (result.updatedEndpoints.length > 0) {
-        for (const ep of result.updatedEndpoints) {
-          clearEndpointDraft(ep.id);
-        }
-        syncOpenEndpoints(result.updatedEndpoints);
-      } else if (folderConfigChanged) {
+      setSettingsSavePending(false);
+
+      // Base URL / path changed without endpoint updates: drop drafts that captured the old URL
+      if (result.updatedEndpoints.length === 0 && folderConfigChanged) {
         const descendantIds = getDescendantFolderIds(folders, selectedRootFolderId);
         for (const ep of endpoints) {
           if (ep.folder_id && descendantIds.has(ep.folder_id)) {
@@ -347,7 +401,7 @@ export const SyncSwaggerModal: React.FC<SyncSwaggerModalProps> = ({
           ? `Sync completed: +${result.createdServicesCount} services, +${result.createdEndpointsCount} endpoints, ` +
             `-${result.deletedServicesCount} services, -${result.deletedEndpointsCount} endpoints, ` +
             `~${result.updatedEndpointsCount} modified.`
-          : 'Updated Swagger folder Base URL and JSON path settings.'
+          : 'Updated Swagger folder settings.'
       );
 
       setTimeout(() => {
@@ -415,7 +469,7 @@ export const SyncSwaggerModal: React.FC<SyncSwaggerModalProps> = ({
           {errorMessage && (
             <div className="p-2.5 bg-red-950/40 border border-red-800/60 rounded text-xs text-red-200 flex items-start gap-2">
               <AlertCircle size={14} className="flex-shrink-0 mt-0.5 text-red-400" />
-              <span>{errorMessage}</span>
+              <span className="whitespace-pre-line break-words min-w-0">{errorMessage}</span>
             </div>
           )}
 
@@ -507,6 +561,19 @@ export const SyncSwaggerModal: React.FC<SyncSwaggerModalProps> = ({
               </div>
             </div>
 
+            <SpecAuthSection
+              value={specAuth}
+              onChange={(next) => {
+                setSpecAuth(next);
+                setPlan(null);
+              }}
+              inheritedAuth={inheritedAuth}
+              variables={envVars}
+              disabled={scanning || syncing}
+              target="swagger"
+            />
+            {plaintextWarning && <p className="text-[10px] text-amber-400">{plaintextWarning}</p>}
+
             <div className="pt-1">
               <button
                 type="button"
@@ -533,8 +600,8 @@ export const SyncSwaggerModal: React.FC<SyncSwaggerModalProps> = ({
               {!hasChanges ? (
                 <div className="p-4 text-center text-xs text-zinc-400 bg-zinc-950/30 rounded border border-zinc-800">
                   <CheckCircle2 size={16} className="mx-auto mb-1 text-emerald-400" />
-                  {folderConfigChanged
-                    ? 'Endpoints match the Swagger specification. Apply to save your updated Base URL / Swagger JSON Path settings.'
+                  {settingsChanged
+                    ? 'Endpoints match the Swagger specification. Apply to save your updated folder settings (Base URL, Swagger JSON Path, Authentication).'
                     : 'Your local Swagger folder endpoints are identical to the Swagger specification.'}
                 </div>
               ) : (
@@ -1000,7 +1067,7 @@ export const SyncSwaggerModal: React.FC<SyncSwaggerModalProps> = ({
           </button>
           <button
             type="button"
-            disabled={(!hasChanges && !(plan && folderConfigChanged)) || syncing || scanning}
+            disabled={(!hasChanges && !(plan && settingsChanged)) || syncing || scanning}
             onClick={handleApplySync}
             className="bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white px-3 py-1.5 rounded text-xs font-medium flex items-center gap-1.5"
           >

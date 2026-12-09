@@ -13,6 +13,14 @@ interface FolderAuthPanelProps {
   parentResolvedAuth: ResolvedInheritedAuth | null;
   variables?: VariableSource;
   disabled?: boolean;
+  /** Auth type choices; defaults to the folder request-auth options. */
+  options?: { value: AuthType; label: string }[];
+  /** Hint shown for "inherit" when no parent auth exists. */
+  inheritEmptyHint?: string;
+  /** Hint shown when "none" is selected. */
+  noneHint?: string;
+  /** Label above the auth type picker. */
+  typeLabel?: string;
 }
 
 /**
@@ -26,6 +34,10 @@ export const FolderAuthPanel: React.FC<FolderAuthPanelProps> = ({
   parentResolvedAuth,
   variables,
   disabled,
+  options = AUTH_TYPE_OPTIONS,
+  inheritEmptyHint = 'Endpoints inside this folder will inherit from the nearest parent folder or collection settings.',
+  noneHint = 'Endpoints set to inherit inside this folder send no authorization, even if the collection defines one.',
+  typeLabel = 'Authentication Type',
 }) => {
   const set = <K extends keyof AuthFormState>(key: K, v: AuthFormState[K]) =>
     onChange({ ...value, [key]: v });
@@ -33,12 +45,13 @@ export const FolderAuthPanel: React.FC<FolderAuthPanelProps> = ({
   return (
     <div className="space-y-3.5 text-xs">
       <div>
-        <label className="block text-zinc-400 font-medium mb-1 text-[11px]">Authentication Type</label>
+        <label className="block text-zinc-400 font-medium mb-1 text-[11px]">{typeLabel}</label>
         <Select
           value={value.authType}
           onChange={(val) => set('authType', val as AuthType)}
-          options={AUTH_TYPE_OPTIONS}
+          options={options}
           fontMono
+          disabled={disabled}
         />
       </div>
 
@@ -55,15 +68,13 @@ export const FolderAuthPanel: React.FC<FolderAuthPanelProps> = ({
           <div className="text-zinc-400 text-[11px]">
             {parentResolvedAuth
               ? `Type: ${parentResolvedAuth.auth.auth_type.toUpperCase()}`
-              : 'Endpoints inside this folder will inherit from the nearest parent folder or collection settings.'}
+              : inheritEmptyHint}
           </div>
         </div>
       )}
 
       {value.authType === 'none' && (
-        <div className="text-zinc-400 text-[11px]">
-          Endpoints set to inherit inside this folder send no authorization, even if the collection defines one.
-        </div>
+        <div className="text-zinc-400 text-[11px]">{noneHint}</div>
       )}
 
       {value.authType === 'bearer' && (

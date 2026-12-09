@@ -310,6 +310,8 @@ export interface GenerateSamplePayloadsBatchOptions {
   serverAddress: string;
   useTls: boolean;
   variables?: Record<string, string>;
+  /** Metadata sent with each reflection call (spec Authentication). */
+  metadata?: Record<string, string>;
   generateSamplePayload: (
     req: GrpcSamplePayloadRequest,
     vars: Record<string, string>
@@ -330,6 +332,7 @@ export async function generateSamplePayloadsBatch(
     serverAddress,
     useTls,
     variables = {},
+    metadata,
     generateSamplePayload,
     concurrency = 6,
     onProgress,
@@ -365,6 +368,7 @@ export async function generateSamplePayloadsBatch(
             service: current.service,
             method: current.method,
             use_tls: useTls,
+            ...(metadata && Object.keys(metadata).length > 0 ? { metadata } : {}),
           },
           variables
         );
@@ -390,6 +394,8 @@ export interface GenerateGrpcCollectionOptions {
   useTls?: boolean;
   generatePayloads?: boolean;
   variables?: Record<string, string>;
+  /** Metadata sent with reflection calls (spec Authentication), e.g. `{ authorization: 'Bearer …' }`. */
+  metadata?: Record<string, string>;
   timeoutMs?: number; // default 60_000 (1 minute)
   concurrency?: number; // default 6
   onProgress?: (info: GrpcProgressInfo | string, phase?: GrpcGenerationPhase) => void;
@@ -428,6 +434,7 @@ export async function generateGrpcCollection(
     useTls,
     generatePayloads = true,
     variables = {},
+    metadata,
     timeoutMs = 60_000,
     concurrency = 6,
     onProgress,
@@ -481,7 +488,11 @@ export async function generateGrpcCollection(
     onProgress?.({ message: 'Discovering services via server reflection...', percent: 10 }, 'discovery');
 
     const reflection = await discoverServices(
-      { server_address: cleanAddr, use_tls: effectiveTls },
+      {
+        server_address: cleanAddr,
+        use_tls: effectiveTls,
+        ...(metadata && Object.keys(metadata).length > 0 ? { metadata } : {}),
+      },
       variables
     );
 
@@ -532,6 +543,7 @@ export async function generateGrpcCollection(
         serverAddress: cleanAddr,
         useTls: effectiveTls,
         variables,
+        metadata,
         generateSamplePayload,
         concurrency,
         onProgress: (comp, tot) => {

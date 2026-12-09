@@ -279,6 +279,16 @@ export function substituteUrlVariables(url: string, variables?: Record<string, s
   });
 }
 
+/** Error for a credentialed spec fetch whose redirect left the original origin. */
+export function crossOriginRedirectError(status: number, location?: string): Error {
+  const err = new Error(
+    `Spec URL redirected (HTTP ${status}) to another origin${location ? ` (${location})` : ''}. ` +
+      'Authentication is only sent to the original origin; use the final spec URL directly.'
+  );
+  (err as any).noFallback = true;
+  return err;
+}
+
 export function normalizeSwaggerUrl(url: string, variables?: Record<string, string>): string {
   const substituted = substituteUrlVariables((url || '').trim(), variables);
   return normalizeSubstitutedHttpUrl(substituted);
@@ -294,9 +304,18 @@ export async function fetchSwaggerSpec(
     timeoutMs?: number;
     variables?: Record<string, string>;
     fetchFn?: typeof fetch;
+    /** Extra request headers, e.g. Authorization from the spec Authentication setting. */
+    headers?: Record<string, string>;
   }
 ): Promise<SwaggerDoc> {
   const timeoutMs = options?.timeoutMs ?? 30_000;
+  const requestHeaders: Record<string, string> = {
+    Accept: 'application/json, */*',
+    ...(options?.headers || {}),
+  };
+  // Credentials must stay on the spec's origin: no cross-origin redirects, no shared cache.
+  const hasCredentials = Object.keys(options?.headers || {}).length > 0;
+  const redirectMode: RequestRedirect = hasCredentials ? 'manual' : 'follow';
   const effectiveUrl = normalizeSwaggerUrl(url, options?.variables);
   if (!effectiveUrl) {
     throw new Error('Please specify a Swagger URL');
@@ -309,11 +328,14 @@ export async function fetchSwaggerSpec(
     try {
       const res = await options.fetchFn(effectiveUrl, {
         method: 'GET',
-        headers: {
-          Accept: 'application/json, */*',
-        },
+        headers: requestHeaders,
+        cache: 'no-store',
+        redirect: redirectMode,
         signal: controller.signal,
       });
+      if (res.type === 'opaqueredirect' || (hasCredentials && res.status >= 300 && res.status < 400)) {
+        throw crossOriginRedirectError(res.status, res.headers?.get?.('location') ?? undefined);
+      }
 
       if (!res.ok) {
         throw new Error(`Failed to fetch Swagger spec: HTTP ${res.status} ${res.statusText}`);
@@ -337,17 +359,22 @@ export async function fetchSwaggerSpec(
       {
         url: effectiveUrl,
         method: 'GET',
-        headers: { Accept: 'application/json, */*' },
+        headers: requestHeaders,
         query_params: [],
         body: undefined,
         body_type: 'none',
         timeout_ms: timeoutMs,
+        ...(hasCredentials ? { same_origin_redirects: true } : {}),
       },
       options?.variables || {}
     );
 
     if (nativeRes.error) {
       throw new Error(nativeRes.error);
+    }
+    if (nativeRes.status_code >= 300 && nativeRes.status_code < 400) {
+      // Native runner stopped at a cross-origin redirect (same-origin ones are followed).
+      throw crossOriginRedirectError(nativeRes.status_code, nativeRes.headers?.location);
     }
     if (nativeRes.status_code >= 400 || nativeRes.status_code === 0) {
       throw new Error(
@@ -363,13 +390,16 @@ export async function fetchSwaggerSpec(
       throw new Error('Swagger specification is not valid JSON');
     }
   } catch (nativeErr: any) {
+    if (nativeErr?.noFallback) throw nativeErr;
     // If native execution failed or was unavailable, try browser fetch as fallback
     try {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), timeoutMs);
       const res = await fetch(effectiveUrl, {
         method: 'GET',
-        headers: { Accept: 'application/json, */*' },
+        headers: requestHeaders,
+        cache: 'no-store',
+        redirect: redirectMode,
         signal: controller.signal,
       });
       clearTimeout(timer);
@@ -398,6 +428,8 @@ export async function generateSwaggerCollection(options: {
   signal?: SwaggerAbortSignal;
   apiCaller: ApiCaller;
   fetchFn?: typeof fetch;
+  /** Extra headers sent when fetching the spec (spec Authentication). */
+  headers?: Record<string, string>;
 }): Promise<{
   rootFolderId: string;
   createdServiceFoldersCount: number;
@@ -414,6 +446,7 @@ export async function generateSwaggerCollection(options: {
     timeoutMs: options.timeoutMs,
     variables: options.variables,
     fetchFn: options.fetchFn,
+    headers: options.headers,
   });
 
   if (options.signal?.aborted) {

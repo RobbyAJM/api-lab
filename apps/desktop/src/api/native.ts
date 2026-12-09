@@ -38,6 +38,24 @@ async function invokeLogged<T>(command: string, args?: Record<string, unknown>):
   }
 }
 
+/**
+ * `fetch` options for the browser dev-mode fallback. Never caches (responses can depend on
+ * credential headers the HTTP cache does not key on), and when `same_origin_redirects` is set
+ * refuses redirects, because the browser cannot inspect a redirect target before following it.
+ */
+export function browserFetchInit(req: HttpExecutionRequest): RequestInit {
+  return {
+    method: req.method,
+    headers: req.headers,
+    body: req.body,
+    cache: 'no-store',
+    redirect: req.same_origin_redirects ? 'manual' : 'follow',
+  };
+}
+
+export const BROWSER_REDIRECT_BLOCKED_ERROR =
+  'Redirect not followed: credentials are only sent to the original origin. Use the final spec URL directly.';
+
 async function isTauri(): Promise<boolean> {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 }
@@ -59,11 +77,18 @@ export async function executeNativeHttp(
     const resolvedUrl = normalizeSubstitutedHttpUrl(
       substituteVariables(req.url, variables)
     );
-    const res = await fetch(resolvedUrl, {
-      method: req.method,
-      headers: req.headers,
-      body: req.body,
-    });
+    const res = await fetch(resolvedUrl, browserFetchInit(req));
+    if (res.type === 'opaqueredirect') {
+      return {
+        status_code: 0,
+        status_text: 'Redirect Blocked',
+        response_time_ms: Math.round(performance.now() - start),
+        response_size_bytes: 0,
+        headers: {},
+        body: '',
+        error: BROWSER_REDIRECT_BLOCKED_ERROR,
+      };
+    }
     const body = await res.text();
     const headers: Record<string, string> = {};
     res.headers.forEach((v, k) => {

@@ -516,3 +516,44 @@ test('generateGrpcCollection: reports granular progress percentages and respects
   assert.ok(progressUpdates.some((p) => typeof p === 'object' && p.percent === 25));
 });
 
+
+test('generateGrpcCollection: forwards spec auth metadata to discovery and sample payloads', async () => {
+  const seen: Array<Record<string, string> | undefined> = [];
+  await generateGrpcCollection({
+    collectionId: 'c',
+    folderName: 'Root',
+    serverAddress: 'localhost:50051',
+    useTls: false,
+    timeoutMs: 5000,
+    metadata: { Authorization: 'Bearer t1' },
+    discoverServices: async (req) => {
+      seen.push(req.metadata);
+      return { services: mockServices };
+    },
+    generateSamplePayload: async (req) => {
+      seen.push(req.metadata);
+      return { payload: {} };
+    },
+    apiCaller: { post: async () => ({ id: 'x' }) },
+  });
+  assert.ok(seen.length > 1);
+  for (const m of seen) assert.deepEqual(m, { Authorization: 'Bearer t1' });
+});
+
+test('generateGrpcCollection: omits metadata when no spec auth is set', async () => {
+  let discoveryReq: any;
+  await generateGrpcCollection({
+    collectionId: 'c',
+    folderName: 'Root',
+    serverAddress: 'localhost:50051',
+    useTls: false,
+    timeoutMs: 5000,
+    generatePayloads: false,
+    discoverServices: async (req) => {
+      discoveryReq = req;
+      return { services: mockServices };
+    },
+    apiCaller: { post: async () => ({ id: 'x' }) },
+  });
+  assert.equal('metadata' in discoveryReq, false);
+});

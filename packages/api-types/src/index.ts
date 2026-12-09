@@ -354,6 +354,8 @@ export interface HttpExecutionRequest {
   body_type?: 'none' | 'json' | 'text' | 'form' | 'multipart' | 'binary';
   auth?: HttpAuth;
   timeout_ms?: number;
+  /** Follow redirects only within the original origin (used when sending credentials). */
+  same_origin_redirects?: boolean;
 }
 
 export interface HttpExecutionResponse {
@@ -394,6 +396,8 @@ export interface GrpcExecutionResponse {
 export interface GrpcReflectionRequest {
   server_address: string;
   use_tls?: boolean;
+  /** Metadata sent with every reflection call (e.g. `authorization`). */
+  metadata?: Record<string, string>;
 }
 
 export interface GrpcFieldSummary {
@@ -429,6 +433,8 @@ export interface GrpcSamplePayloadRequest {
   service: string;
   method: string;
   use_tls?: boolean;
+  /** Metadata sent with the reflection call used to build the sample. */
+  metadata?: Record<string, string>;
 }
 
 export interface GrpcSamplePayloadResponse {

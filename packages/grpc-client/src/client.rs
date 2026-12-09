@@ -30,15 +30,29 @@ fn push_bounded_stream_message(
     buf.push_back(msg);
 }
 
-fn apply_request_metadata<T>(request: &mut tonic::Request<T>, req: &GrpcExecutionRequest) {
-    for (k, v) in &req.metadata {
-        let key_lower = k.to_lowercase();
+/// Inserts a plain key/value map as gRPC metadata. Keys are lower-cased (gRPC requires
+/// ASCII lowercase); invalid keys or values are skipped.
+fn insert_metadata_map<T>(request: &mut tonic::Request<T>, metadata: &HashMap<String, String>) {
+    for (k, v) in metadata {
+        let key_lower = k.trim().to_lowercase();
         if let Ok(key) = tonic::metadata::MetadataKey::from_bytes(key_lower.as_bytes()) {
             if let Ok(val) = tonic::metadata::MetadataValue::try_from(v.trim()) {
                 request.metadata_mut().insert(key, val);
             }
         }
     }
+}
+
+/// Wraps a reflection stream in a request carrying the caller's metadata
+/// (e.g. `authorization` from the spec Authentication setting).
+fn reflection_request<T>(message: T, metadata: &HashMap<String, String>) -> tonic::Request<T> {
+    let mut request = tonic::Request::new(message);
+    insert_metadata_map(&mut request, metadata);
+    request
+}
+
+fn apply_request_metadata<T>(request: &mut tonic::Request<T>, req: &GrpcExecutionRequest) {
+    insert_metadata_map(request, &req.metadata);
 
     let Some(auth) = &req.auth else { return };
     match auth.auth_type.to_lowercase().as_str() {
@@ -75,6 +89,12 @@ pub struct TargetAddressInfo {
     pub host_port: String,
     pub use_tls: bool,
     pub scheme_locked: bool,
+}
+
+/// Whether a failed reflection attempt may be retried with the opposite TLS setting.
+/// Never downgrades TLS to plaintext when metadata (e.g. credentials) would be sent.
+fn may_retry_with_flipped_tls(target: &TargetAddressInfo, metadata: &HashMap<String, String>) -> bool {
+    !target.scheme_locked && !(target.use_tls && !metadata.is_empty())
 }
 
 pub fn parse_target_address(addr: &str, explicit_tls: Option<bool>) -> TargetAddressInfo {
@@ -206,15 +226,18 @@ pub async fn create_channel_smart(addr: &str, explicit_tls: Option<bool>) -> Res
     }
 }
 
-async fn try_discover_all_versions(channel: Channel) -> Result<GrpcReflectionResponse, String> {
+async fn try_discover_all_versions(
+    channel: Channel,
+    metadata: &HashMap<String, String>,
+) -> Result<GrpcReflectionResponse, String> {
     // Try v1 first
-    match try_discover_v1(channel.clone()).await {
+    match try_discover_v1(channel.clone(), metadata).await {
         Ok(res) if !res.services.is_empty() => return Ok(res),
         _ => {}
     }
 
     // Fallback to v1alpha
-    try_discover_v1alpha(channel).await
+    try_discover_v1alpha(channel, metadata).await
 }
 
 // Try v1 first, fallback to v1alpha, with auto TLS negotiation for remote domains
@@ -225,7 +248,7 @@ pub async fn discover_services(
 
     // 1. Try initial connection & discovery
     let first_res = match create_channel_direct(&target.host_port, target.use_tls).await {
-        Ok(c) => try_discover_all_versions(c).await,
+        Ok(c) => try_discover_all_versions(c, &req.metadata).await,
         Err(e) => Err(e),
     };
 
@@ -236,10 +259,11 @@ pub async fn discover_services(
     }
 
     // 2. If initial attempt failed and scheme wasn't locked, try fallback
-    if !target.scheme_locked {
+    //    (never TLS -> plaintext when credentials are attached)
+    if may_retry_with_flipped_tls(&target, &req.metadata) {
         let fallback_tls = !target.use_tls;
         if let Ok(c) = create_channel_direct(&target.host_port, fallback_tls).await {
-            if let Ok(res) = try_discover_all_versions(c).await {
+            if let Ok(res) = try_discover_all_versions(c, &req.metadata).await {
                 if !res.services.is_empty() {
                     return res;
                 }
@@ -263,6 +287,7 @@ pub async fn discover_services(
 
 async fn try_discover_v1(
     channel: Channel,
+    metadata: &HashMap<String, String>,
 ) -> Result<GrpcReflectionResponse, String> {
     use tonic_reflection::pb::v1::server_reflection_client::ServerReflectionClient;
     use tonic_reflection::pb::v1::server_reflection_request::MessageRequest;
@@ -280,7 +305,7 @@ async fn try_discover_v1(
 
     tx.send(list_req).await.map_err(|e| e.to_string())?;
 
-    let mut response_stream = tokio::time::timeout(REQUEST_TIMEOUT, client.server_reflection_info(outbound))
+    let mut response_stream = tokio::time::timeout(REQUEST_TIMEOUT, client.server_reflection_info(reflection_request(outbound, metadata)))
         .await
         .map_err(|_| "v1 reflection request timed out".to_string())?
         .map_err(|e| e.to_string())?
@@ -342,6 +367,7 @@ async fn try_discover_v1(
 
 async fn try_discover_v1alpha(
     channel: Channel,
+    metadata: &HashMap<String, String>,
 ) -> Result<GrpcReflectionResponse, String> {
     use tonic_reflection::pb::v1alpha::server_reflection_client::ServerReflectionClient;
     use tonic_reflection::pb::v1alpha::server_reflection_request::MessageRequest;
@@ -359,7 +385,7 @@ async fn try_discover_v1alpha(
 
     tx.send(list_req).await.map_err(|e| e.to_string())?;
 
-    let mut response_stream = tokio::time::timeout(REQUEST_TIMEOUT, client.server_reflection_info(outbound))
+    let mut response_stream = tokio::time::timeout(REQUEST_TIMEOUT, client.server_reflection_info(reflection_request(outbound, metadata)))
         .await
         .map_err(|_| "v1alpha reflection request timed out".to_string())?
         .map_err(|e| e.to_string())?
@@ -619,21 +645,22 @@ async fn connect_and_fetch_pool(
     service: &str,
     explicit_tls: Option<bool>,
     request_timeout: Option<Duration>,
+    metadata: &HashMap<String, String>,
 ) -> Result<(Channel, DescriptorPool), String> {
     let target = parse_target_address(addr, explicit_tls);
 
     let first_res = match create_channel_with_timeout(&target.host_port, target.use_tls, request_timeout).await {
-        Ok(c) => match fetch_pool_for_symbol(c.clone(), service).await {
+        Ok(c) => match fetch_pool_for_symbol(c.clone(), service, metadata).await {
             Ok(pool) => return Ok((c, pool)),
             Err(e) => Err(e),
         },
         Err(e) => Err(e),
     };
 
-    if !target.scheme_locked {
+    if may_retry_with_flipped_tls(&target, metadata) {
         let fallback_tls = !target.use_tls;
         if let Ok(c) = create_channel_with_timeout(&target.host_port, fallback_tls, request_timeout).await {
-            if let Ok(pool) = fetch_pool_for_symbol(c.clone(), service).await {
+            if let Ok(pool) = fetch_pool_for_symbol(c.clone(), service, metadata).await {
                 return Ok((c, pool));
             }
         }
@@ -647,7 +674,7 @@ pub async fn execute_unary(req: GrpcExecutionRequest) -> GrpcExecutionResponse {
 
     let unary_timeout = Duration::from_millis(req.timeout_ms.unwrap_or(REQUEST_TIMEOUT.as_millis() as u64));
     // ponytail: fallback handles mixed env ports; full URL parser planned if per-service config needed
-    let (channel, pool) = match connect_and_fetch_pool(&req.server_address, &req.service, req.use_tls, Some(unary_timeout)).await {
+    let (channel, pool) = match connect_and_fetch_pool(&req.server_address, &req.service, req.use_tls, Some(unary_timeout), &HashMap::new()).await {
         Ok(cp) => cp,
         Err(e) => {
             return GrpcExecutionResponse {
@@ -868,7 +895,7 @@ where
     let start = Instant::now();
 
     // Streams omit total request deadline so long-lived Market Data / workflow listeners stay open
-    let (channel, pool) = match connect_and_fetch_pool(&req.server_address, &req.service, req.use_tls, None).await {
+    let (channel, pool) = match connect_and_fetch_pool(&req.server_address, &req.service, req.use_tls, None, &HashMap::new()).await {
         Ok(cp) => cp,
         Err(e) => {
             return GrpcExecutionResponse {
@@ -1101,20 +1128,24 @@ where
     }
 }
 
-async fn fetch_pool_for_symbol(channel: Channel, symbol: &str) -> Result<DescriptorPool, String> {
+async fn fetch_pool_for_symbol(
+    channel: Channel,
+    symbol: &str,
+    metadata: &HashMap<String, String>,
+) -> Result<DescriptorPool, String> {
     // Try v1 first
-    if let Ok(pool) = fetch_pool_v1(channel.clone(), symbol).await {
+    if let Ok(pool) = fetch_pool_v1(channel.clone(), symbol, metadata).await {
         if pool.services().count() > 0 {
             return Ok(pool);
         }
     }
     // Fallback v1alpha
-    fetch_pool_v1alpha(channel, symbol).await
+    fetch_pool_v1alpha(channel, symbol, metadata).await
 }
 
 const REFL_STEP_TIMEOUT: Duration = Duration::from_millis(2500);
 
-async fn fetch_pool_v1(channel: Channel, symbol: &str) -> Result<DescriptorPool, String> {
+async fn fetch_pool_v1(channel: Channel, symbol: &str, metadata: &HashMap<String, String>) -> Result<DescriptorPool, String> {
     use tonic_reflection::pb::v1::server_reflection_client::ServerReflectionClient;
     use tonic_reflection::pb::v1::server_reflection_request::MessageRequest;
     use tonic_reflection::pb::v1::server_reflection_response::MessageResponse;
@@ -1131,7 +1162,7 @@ async fn fetch_pool_v1(channel: Channel, symbol: &str) -> Result<DescriptorPool,
     };
     tx.send(sym_req).await.map_err(|e| e.to_string())?;
 
-    let mut response_stream = tokio::time::timeout(REFL_STEP_TIMEOUT, client.server_reflection_info(outbound))
+    let mut response_stream = tokio::time::timeout(REFL_STEP_TIMEOUT, client.server_reflection_info(reflection_request(outbound, metadata)))
         .await
         .map_err(|_| "v1 timeout".to_string())?
         .map_err(|e| e.to_string())?
@@ -1243,7 +1274,7 @@ async fn fetch_pool_v1(channel: Channel, symbol: &str) -> Result<DescriptorPool,
     Ok(pool)
 }
 
-async fn fetch_pool_v1alpha(channel: Channel, symbol: &str) -> Result<DescriptorPool, String> {
+async fn fetch_pool_v1alpha(channel: Channel, symbol: &str, metadata: &HashMap<String, String>) -> Result<DescriptorPool, String> {
     use tonic_reflection::pb::v1alpha::server_reflection_client::ServerReflectionClient;
     use tonic_reflection::pb::v1alpha::server_reflection_request::MessageRequest;
     use tonic_reflection::pb::v1alpha::server_reflection_response::MessageResponse;
@@ -1260,7 +1291,7 @@ async fn fetch_pool_v1alpha(channel: Channel, symbol: &str) -> Result<Descriptor
     };
     tx.send(sym_req).await.map_err(|e| e.to_string())?;
 
-    let mut response_stream = tokio::time::timeout(REFL_STEP_TIMEOUT, client.server_reflection_info(outbound))
+    let mut response_stream = tokio::time::timeout(REFL_STEP_TIMEOUT, client.server_reflection_info(reflection_request(outbound, metadata)))
         .await
         .map_err(|_| "v1alpha timeout".to_string())?
         .map_err(|e| e.to_string())?
@@ -1426,7 +1457,7 @@ pub async fn generate_sample_for_method(
     req: GrpcSamplePayloadRequest,
 ) -> GrpcSamplePayloadResponse {
     // ponytail: fallback handles mixed env ports; full URL parser planned if per-service config needed
-    let (_channel, pool) = match connect_and_fetch_pool(&req.server_address, &req.service, req.use_tls, Some(REQUEST_TIMEOUT)).await {
+    let (_channel, pool) = match connect_and_fetch_pool(&req.server_address, &req.service, req.use_tls, Some(REQUEST_TIMEOUT), &req.metadata).await {
         Ok(cp) => cp,
         Err(e) => {
             return GrpcSamplePayloadResponse {
@@ -1485,5 +1516,69 @@ mod stream_buffer_tests {
             .filter_map(|v| v.get("seq").and_then(|s| s.as_i64()))
             .collect();
         assert_eq!(values, vec![2, 3, 4]);
+    }
+}
+
+#[cfg(test)]
+mod reflection_metadata_tests {
+    use super::*;
+
+    #[test]
+    fn reflection_request_lowercases_keys_and_trims_values() {
+        let mut metadata = HashMap::new();
+        metadata.insert("Authorization".to_string(), " Bearer abc ".to_string());
+        metadata.insert("X-API-KEY".to_string(), "k1".to_string());
+
+        let request = reflection_request((), &metadata);
+
+        assert_eq!(request.metadata().get("authorization").unwrap(), "Bearer abc");
+        assert_eq!(request.metadata().get("x-api-key").unwrap(), "k1");
+    }
+
+    #[test]
+    fn reflection_request_skips_invalid_keys_and_values() {
+        let mut metadata = HashMap::new();
+        metadata.insert("bad key".to_string(), "v".to_string());
+        metadata.insert("ok".to_string(), "line\nbreak".to_string());
+
+        let request = reflection_request((), &metadata);
+
+        assert!(request.metadata().is_empty());
+    }
+
+    #[test]
+    fn tls_fallback_never_downgrades_when_metadata_present() {
+        let mut auth = HashMap::new();
+        auth.insert("authorization".to_string(), "Bearer t".to_string());
+        let none = HashMap::new();
+
+        let tls = parse_target_address("api.example.com:50051", Some(true));
+        assert!(!tls.scheme_locked);
+        assert!(!may_retry_with_flipped_tls(&tls, &auth), "TLS -> plaintext with credentials");
+        assert!(may_retry_with_flipped_tls(&tls, &none), "unauthenticated negotiation kept");
+
+        let plain = parse_target_address("localhost:50051", Some(false));
+        assert!(may_retry_with_flipped_tls(&plain, &auth), "plaintext -> TLS upgrade is fine");
+
+        let locked = parse_target_address("grpcs://api.example.com:443", None);
+        assert!(!may_retry_with_flipped_tls(&locked, &none));
+    }
+
+    #[test]
+    fn reflection_request_without_metadata_is_empty() {
+        let request = reflection_request((), &HashMap::new());
+        assert!(request.metadata().is_empty());
+    }
+
+    #[test]
+    fn reflection_request_dto_defaults_metadata_when_missing() {
+        let req: GrpcReflectionRequest =
+            serde_json::from_str(r#"{"server_address":"localhost:50051","use_tls":false}"#).unwrap();
+        assert!(req.metadata.is_empty());
+        let sample: GrpcSamplePayloadRequest = serde_json::from_str(
+            r#"{"server_address":"a","service":"s","method":"m","use_tls":null,"metadata":{"authorization":"Bearer t"}}"#,
+        )
+        .unwrap();
+        assert_eq!(sample.metadata.get("authorization").map(String::as_str), Some("Bearer t"));
     }
 }
