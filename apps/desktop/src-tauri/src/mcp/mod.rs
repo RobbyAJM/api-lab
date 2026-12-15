@@ -10,6 +10,7 @@
 
 pub mod activity;
 pub mod bridge;
+pub mod clients;
 pub mod config;
 pub mod gate;
 pub mod server;

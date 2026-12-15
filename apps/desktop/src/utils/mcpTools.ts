@@ -53,8 +53,13 @@ export interface McpCallContext {
 
 const NO_CONTEXT: McpCallContext = { callId: '', client: null };
 
+/** What the host asks for (`CallKind` in `mcp/bridge.rs`); absent means a tool call. */
+export type McpCallKind = 'tool' | 'resources_list' | 'resource_read' | 'prompt_get';
+
 export interface McpBridgeCall {
   call_id: string;
+  kind?: McpCallKind;
+  /** Tool name; for `prompt_get` the prompt name. */
   tool: string;
   arguments: unknown;
   client?: string | null;
@@ -188,6 +193,43 @@ export async function dispatchMcpCall(
   } catch (error) {
     return { status: 'error', message: error instanceof Error ? error.message : String(error) };
   }
+}
+
+/** Answers the non-tool calls: `resources/list`, `resources/read`, `prompts/get`. */
+export interface McpExtrasHandlers {
+  listResources: () => Promise<unknown>;
+  readResource: (uri: string) => Promise<unknown>;
+  getPrompt: (name: string, args: Record<string, unknown>) => Promise<unknown>;
+}
+
+/** Routes a host call by kind. Tool names and prompt names never mix. */
+export async function dispatchMcpRequest(
+  tools: readonly McpToolDefinition[],
+  extras: McpExtrasHandlers,
+  call: McpBridgeCall
+): Promise<McpBridgeOutcome> {
+  const kind = call.kind ?? 'tool';
+  if (kind === 'tool') return dispatchMcpCall(tools, call);
+  const args = (call.arguments && typeof call.arguments === 'object' ? call.arguments : {}) as Record<string, unknown>;
+  try {
+    let value: unknown;
+    if (kind === 'resources_list') value = await extras.listResources();
+    else if (kind === 'resource_read') {
+      if (typeof args.uri !== 'string') throw new Error('uri is required');
+      value = await extras.readResource(args.uri);
+    } else if (kind === 'prompt_get') value = await extras.getPrompt(call.tool, args);
+    else throw new Error(`unknown call kind: ${String(kind)}`);
+    return { status: 'ok', value };
+  } catch (error) {
+    return { status: 'error', message: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+/** Runs a tool from code (resources, prompts) and returns its value; throws with its error. */
+export async function callToolValue(tools: readonly McpToolDefinition[], name: string, args: Record<string, unknown>): Promise<any> {
+  const outcome = await dispatchMcpCall(tools, { tool: name, arguments: args });
+  if (outcome.status === 'error') throw new Error(outcome.message);
+  return outcome.value;
 }
 
 // ---------------------------------------------------------------------------

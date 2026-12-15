@@ -1,7 +1,9 @@
 //! The MCP server: `rmcp` Streamable HTTP on `127.0.0.1`, behind a bearer-token check.
 //!
-//! `tools/list` serves the catalog the webview registered; `tools/call` goes through the
-//! [`Bridge`] to the webview. Nothing here knows about Tauri.
+//! `tools/list` serves the catalog the webview registered; `tools/call`, `resources/list`,
+//! `resources/read` and `prompts/get` go through the [`Bridge`] to the webview. Connected
+//! clients are kept in [`Clients`] so list changes can be announced. Nothing here knows
+//! about Tauri.
 
 use std::net::SocketAddr;
 use std::sync::{Arc, RwLock};
@@ -12,17 +14,20 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use rmcp::handler::server::ServerHandler;
 use rmcp::model::{
-    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
-    InitializeResult, ListToolsResult, PaginatedRequestParams, ServerCapabilities,
+    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, GetPromptRequestParams,
+    GetPromptResponse, GetPromptResult, Implementation, InitializeResult, ListPromptsResult,
+    ListResourceTemplatesResult, ListResourcesResult, ListToolsResult, PaginatedRequestParams,
+    ReadResourceRequestParams, ReadResourceResponse, ReadResourceResult, ServerCapabilities,
 };
-use rmcp::service::{RequestContext, RoleServer};
+use rmcp::service::{NotificationContext, RequestContext, RoleServer};
 use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
 use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService};
 use rmcp::ErrorData;
 use tokio_util::sync::CancellationToken;
 
 use super::activity::{ActivityEntry, ActivityLog};
-use super::bridge::{tool_timeout, Bridge, BridgeOutcome};
+use super::bridge::{tool_timeout, Bridge, BridgeOutcome, CallKind};
+use super::clients::Clients;
 use super::config::MCP_PATH;
 use super::gate::Gate;
 
@@ -37,23 +42,57 @@ pub struct ApiLabMcp {
     bridge: Arc<Bridge>,
     activity: Arc<ActivityLog>,
     gate: Arc<Gate>,
+    clients: Arc<Clients>,
     version: String,
+}
+
+/// What [`start`] serves.
+pub struct Services {
+    pub bridge: Arc<Bridge>,
+    pub activity: Arc<ActivityLog>,
+    pub gate: Arc<Gate>,
+    pub clients: Arc<Clients>,
 }
 
 impl ApiLabMcp {
     #[must_use]
-    pub fn new(
-        bridge: Arc<Bridge>,
-        activity: Arc<ActivityLog>,
-        gate: Arc<Gate>,
-        version: impl Into<String>,
-    ) -> Self {
+    pub fn new(services: &Services, version: impl Into<String>) -> Self {
         Self {
-            bridge,
-            activity,
-            gate,
+            bridge: Arc::clone(&services.bridge),
+            activity: Arc::clone(&services.activity),
+            gate: Arc::clone(&services.gate),
+            clients: Arc::clone(&services.clients),
             version: version.into(),
         }
+    }
+
+    /// A resource or prompt request answered by the webview, parsed into its MCP result.
+    async fn ask<T: serde::de::DeserializeOwned>(
+        &self,
+        kind: CallKind,
+        name: &str,
+        arguments: serde_json::Value,
+        context: &RequestContext<RoleServer>,
+        label: &str,
+    ) -> Result<T, ErrorData> {
+        let client = context.peer.peer_info().map(|info| info.client_info.name.clone());
+        let started = std::time::Instant::now();
+        let outcome = tokio::select! {
+            result = self.bridge.request(kind, name, arguments, client.clone(), None) => result,
+            () = context.ct.cancelled() => return Err(ErrorData::internal_error("cancelled by the client", None)),
+        };
+        let result = match outcome {
+            Ok(BridgeOutcome::Ok { value }) => serde_json::from_value::<T>(value)
+                .map_err(|e| ErrorData::internal_error(format!("API Lab answered {label} in an unexpected shape: {e}"), None)),
+            Ok(BridgeOutcome::Error { message }) => Err(ErrorData::invalid_params(message, None)),
+            Err(error) => Err(ErrorData::internal_error(error.to_string(), None)),
+        };
+        if kind != CallKind::ResourcesList {
+            let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+            let error = result.as_ref().err().map(|e| e.message.to_string());
+            self.activity.record(ActivityEntry::new(client, label, error.as_deref(), elapsed_ms));
+        }
+        result
     }
 }
 
@@ -76,9 +115,66 @@ pub fn tool_result(outcome: Result<BridgeOutcome, String>) -> CallToolResult {
 
 impl ServerHandler for ApiLabMcp {
     fn get_info(&self) -> InitializeResult {
-        InitializeResult::new(ServerCapabilities::builder().enable_tools().build())
+        let capabilities = ServerCapabilities::builder()
+            .enable_prompts()
+            .enable_resources()
+            .enable_tools()
+            .enable_tool_list_changed()
+            .enable_resources_list_changed()
+            .build();
+        InitializeResult::new(capabilities)
             .with_server_info(Implementation::new("api-lab", self.version.clone()))
             .with_instructions(INSTRUCTIONS)
+    }
+
+    async fn on_initialized(&self, context: NotificationContext<RoleServer>) {
+        self.clients.add(context.peer);
+    }
+
+    async fn list_resources(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<ListResourcesResult, ErrorData> {
+        self.ask(CallKind::ResourcesList, "", serde_json::json!({}), &context, "resources/list").await
+    }
+
+    async fn list_resource_templates(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ListResourceTemplatesResult, ErrorData> {
+        Ok(ListResourceTemplatesResult::with_all_items(self.bridge.extras().resource_templates))
+    }
+
+    async fn read_resource(
+        &self,
+        request: ReadResourceRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<ReadResourceResponse, ErrorData> {
+        let arguments = serde_json::json!({ "uri": request.uri });
+        let label = format!("resource {}", request.uri);
+        let result: ReadResourceResult = self.ask(CallKind::ResourceRead, "", arguments, &context, &label).await?;
+        Ok(result.into())
+    }
+
+    async fn list_prompts(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ListPromptsResult, ErrorData> {
+        Ok(ListPromptsResult::with_all_items(self.bridge.extras().prompts))
+    }
+
+    async fn get_prompt(
+        &self,
+        request: GetPromptRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<GetPromptResponse, ErrorData> {
+        let arguments = request.arguments.map(serde_json::Value::Object).unwrap_or_else(|| serde_json::json!({}));
+        let label = format!("prompt {}", request.name);
+        let result: GetPromptResult = self.ask(CallKind::PromptGet, &request.name, arguments, &context, &label).await?;
+        Ok(result.into())
     }
 
     async fn list_tools(
@@ -159,9 +255,7 @@ impl ServerHandle {
 pub async fn start(
     port: u16,
     token: SharedToken,
-    bridge: Arc<Bridge>,
-    activity: Arc<ActivityLog>,
-    gate: Arc<Gate>,
+    services: &Services,
     version: impl Into<String>,
 ) -> std::io::Result<ServerHandle> {
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
@@ -176,7 +270,7 @@ pub async fn start(
         ])
         .enforce_origin_validation()
         .with_cancellation_token(cancel.child_token());
-    let handler = ApiLabMcp::new(bridge, activity, gate, version);
+    let handler = ApiLabMcp::new(services, version);
     let service = StreamableHttpService::new(
         move || Ok(handler.clone()),
         Arc::new(LocalSessionManager::default()),
@@ -255,5 +349,40 @@ mod tests {
         assert_eq!(from_tool.is_error, Some(true));
         let from_bridge = tool_result(Err("timeout".into()));
         assert_eq!(from_bridge.is_error, Some(true));
+    }
+
+    /// The shapes `mcpResources.ts` sends (prompts, templates, list/read/prompt results) parse here.
+    #[test]
+    fn webview_shapes_parse() -> Result<(), serde_json::Error> {
+        use rmcp::model::{Prompt, ResourceTemplate};
+        let prompt: Prompt = serde_json::from_value(serde_json::json!({
+            "name": "debug-failing-request", "title": "Debug a failing request", "description": "d",
+            "arguments": [{ "name": "endpoint_id", "description": "e", "required": true }]
+        }))?;
+        assert_eq!(prompt.arguments.map(|a| a.len()), Some(1));
+        let template: ResourceTemplate = serde_json::from_value(serde_json::json!({
+            "uriTemplate": "apilab://endpoint/{endpoint_id}", "name": "endpoint", "title": "Endpoint",
+            "description": "d", "mimeType": "application/json"
+        }))?;
+        assert_eq!(template.uri_template, "apilab://endpoint/{endpoint_id}");
+        let list: ListResourcesResult = serde_json::from_value(serde_json::json!({
+            "resources": [{ "uri": "apilab://endpoint/e1", "name": "Create order", "title": "POST Create order",
+                            "description": "Shop / Orders", "mimeType": "application/json" }]
+        }))?;
+        assert_eq!(list.resources[0].uri, "apilab://endpoint/e1");
+        let read: ReadResourceResult = serde_json::from_value(serde_json::json!({
+            "contents": [{ "uri": "apilab://endpoint/e1", "mimeType": "application/json", "text": "{}" }]
+        }))?;
+        assert_eq!(read.contents.len(), 1);
+        let prompt: GetPromptResult = serde_json::from_value(serde_json::json!({
+            "description": "d",
+            "messages": [
+                { "role": "user", "content": { "type": "text", "text": "hi" } },
+                { "role": "user", "content": { "type": "resource",
+                  "resource": { "uri": "apilab://endpoint/e1", "mimeType": "application/json", "text": "{}" } } }
+            ]
+        }))?;
+        assert_eq!(prompt.messages.len(), 2);
+        Ok(())
     }
 }

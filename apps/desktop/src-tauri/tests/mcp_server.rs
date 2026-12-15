@@ -5,10 +5,11 @@ use std::sync::{Arc, Mutex, RwLock, Weak};
 use std::time::Duration;
 
 use api_lab_desktop::mcp::activity::ActivityLog;
-use api_lab_desktop::mcp::bridge::{Bridge, BridgeCall, BridgeOutcome};
+use api_lab_desktop::mcp::bridge::{Bridge, BridgeCall, BridgeOutcome, CallKind, Extras};
+use api_lab_desktop::mcp::clients::{Clients, ListChange};
 use api_lab_desktop::mcp::config::generate_token;
 use api_lab_desktop::mcp::gate::{ApprovalRequest, ApprovalUi, Gate, Permissions};
-use api_lab_desktop::mcp::server::{self, ServerHandle};
+use api_lab_desktop::mcp::server::{self, ServerHandle, Services};
 use rmcp::model::Tool;
 use serde_json::{json, Value};
 
@@ -23,6 +24,7 @@ struct Harness {
     activity: Arc<ActivityLog>,
     gate: Arc<Gate>,
     approvals: Arc<RecordingUi>,
+    clients: Arc<Clients>,
 }
 
 /// Records approval prompts so a test can answer them.
@@ -60,12 +62,25 @@ async fn harness() -> Harness {
             let call = call.clone();
             tokio::spawn(async move {
                 let Some(bridge) = weak.upgrade() else { return };
-                let outcome = match call.tool.as_str() {
+                let outcome = match (call.kind, call.tool.as_str()) {
+                    (CallKind::ResourcesList, _) => BridgeOutcome::Ok {
+                        value: json!({ "resources": [{ "uri": "apilab://endpoint/e1", "name": "Get user", "mimeType": "application/json" }] }),
+                    },
+                    (CallKind::ResourceRead, _) if call.arguments["uri"] == "apilab://endpoint/e1" => BridgeOutcome::Ok {
+                        value: json!({ "contents": [{ "uri": "apilab://endpoint/e1", "mimeType": "application/json", "text": "{\"id\":\"e1\"}" }] }),
+                    },
+                    (CallKind::ResourceRead, _) => BridgeOutcome::Error { message: "unknown resource".into() },
+                    (CallKind::PromptGet, "greet") => BridgeOutcome::Ok {
+                        value: json!({ "description": "Greets", "messages": [{ "role": "user", "content": { "type": "text", "text": format!("hello {}", call.arguments["who"].as_str().unwrap_or("?")) } }] }),
+                    },
+                    (CallKind::PromptGet, _) => BridgeOutcome::Error { message: "unknown prompt".into() },
+                    (CallKind::Tool, _) => match call.tool.as_str() {
                     "echo" | "save" | "remove" => {
                         BridgeOutcome::Ok { value: json!({ "echo": call.arguments }) }
                     }
                     "fail" => BridgeOutcome::Error { message: "not signed in".into() },
                     _ => return,
+                    },
                 };
                 bridge.resolve(&call.call_id, outcome);
             });
@@ -81,23 +96,27 @@ async fn harness() -> Harness {
         tool("save", "write"),
         tool("remove", "destructive"),
     ]);
+    bridge.register_extras(Extras {
+        prompts: vec![serde_json::from_value(json!({ "name": "greet", "arguments": [{ "name": "who", "required": true }] })).unwrap()],
+        resource_templates: vec![serde_json::from_value(json!({ "uriTemplate": "apilab://endpoint/{id}", "name": "Endpoint" })).unwrap()],
+    });
     let approvals = Arc::new(RecordingUi::default());
     let gate = Arc::new(Gate::new(Permissions::default(), Arc::clone(&approvals) as Arc<dyn ApprovalUi>));
 
     let token = generate_token();
     let activity = Arc::new(ActivityLog::default());
-    let handle = server::start(
-        0,
-        Arc::new(RwLock::new(token.clone())),
-        Arc::clone(&bridge),
-        Arc::clone(&activity),
-        Arc::clone(&gate),
-        "0.0.0-test",
-    )
-    .await
-    .expect("server starts");
+    let clients = Arc::new(Clients::default());
+    let services = Services {
+        bridge: Arc::clone(&bridge),
+        activity: Arc::clone(&activity),
+        gate: Arc::clone(&gate),
+        clients: Arc::clone(&clients),
+    };
+    let handle = server::start(0, Arc::new(RwLock::new(token.clone())), &services, "0.0.0-test")
+        .await
+        .expect("server starts");
     let url = format!("http://{}/mcp", handle.local_addr);
-    Harness { handle, token, url, client: reqwest::Client::new(), bridge, activity, gate, approvals }
+    Harness { handle, token, url, client: reqwest::Client::new(), bridge, activity, gate, approvals, clients }
 }
 
 impl Harness {
@@ -143,6 +162,9 @@ impl Harness {
         let body = read_message(resp).await;
         assert_eq!(body["result"]["serverInfo"]["name"], "api-lab");
         assert!(body["result"]["capabilities"]["tools"].is_object());
+        assert_eq!(body["result"]["capabilities"]["tools"]["listChanged"], true);
+        assert_eq!(body["result"]["capabilities"]["resources"]["listChanged"], true);
+        assert!(body["result"]["capabilities"]["prompts"].is_object());
 
         let resp = self
             .post(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }), Some(&session))
@@ -263,7 +285,8 @@ async fn token_rotation_applies_immediately() {
     let bridge = Arc::new(Bridge::new(Arc::new(|_| Ok(()))));
     let token = Arc::new(RwLock::new(generate_token()));
     let gate = Arc::new(Gate::new(Permissions::default(), Arc::new(RecordingUi::default())));
-    let handle = server::start(0, Arc::clone(&token), bridge, Arc::new(ActivityLog::default()), gate, "t")
+    let services = Services { bridge, activity: Arc::new(ActivityLog::default()), gate, clients: Arc::new(Clients::default()) };
+    let handle = server::start(0, Arc::clone(&token), &services, "t")
         .await
         .unwrap();
     let url = format!("http://{}/mcp", handle.local_addr);
@@ -343,5 +366,75 @@ async fn write_and_delete_tools_follow_the_users_permissions() {
     assert_eq!(approved["result"]["isError"], false);
     assert_eq!(approved["result"]["structuredContent"], json!({ "echo": { "id": "y" } }));
 
+    h.handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn resources_and_prompts_come_from_the_webview() {
+    let h = harness().await;
+    let session = h.initialize().await;
+
+    let list = h.rpc(&session, 2, "resources/list", json!({})).await;
+    assert_eq!(list["result"]["resources"][0]["uri"], "apilab://endpoint/e1");
+    let templates = h.rpc(&session, 3, "resources/templates/list", json!({})).await;
+    assert_eq!(templates["result"]["resourceTemplates"][0]["uriTemplate"], "apilab://endpoint/{id}");
+
+    let read = h.rpc(&session, 4, "resources/read", json!({ "uri": "apilab://endpoint/e1" })).await;
+    assert_eq!(read["result"]["contents"][0]["text"], "{\"id\":\"e1\"}");
+    let missing = h.rpc(&session, 5, "resources/read", json!({ "uri": "apilab://endpoint/zz" })).await;
+    assert_eq!(missing["error"]["message"], "unknown resource");
+
+    let prompts = h.rpc(&session, 6, "prompts/list", json!({})).await;
+    assert_eq!(prompts["result"]["prompts"][0]["name"], "greet");
+    let got = h.rpc(&session, 7, "prompts/get", json!({ "name": "greet", "arguments": { "who": "Ada" } })).await;
+    assert_eq!(got["result"]["messages"][0]["content"]["text"], "hello Ada");
+
+    // A prompt name never reaches a tool of the same name, and tools/call cannot reach prompts.
+    let not_a_tool = h.rpc(&session, 8, "prompts/get", json!({ "name": "echo" })).await;
+    assert_eq!(not_a_tool["error"]["message"], "unknown prompt");
+
+    let labels: Vec<String> = h.activity.recent(10).iter().map(|e| e.tool.clone()).collect();
+    assert!(labels.contains(&"resource apilab://endpoint/e1".to_owned()), "{labels:?}");
+    assert!(labels.contains(&"prompt greet".to_owned()), "{labels:?}");
+    h.handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn connected_clients_hear_about_list_changes() {
+    let h = harness().await;
+    let session = h.initialize().await;
+    // Give the server a moment to register the initialized client.
+    for _ in 0..50 {
+        if h.clients.count() == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(h.clients.count(), 1);
+
+    // The standalone SSE stream carries server notifications.
+    let mut stream = h
+        .client
+        .get(&h.url)
+        .bearer_auth(&h.token)
+        .header("Accept", "text/event-stream")
+        .header("MCP-Protocol-Version", PROTOCOL)
+        .header("Mcp-Session-Id", &session)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(stream.status(), 200);
+
+    assert_eq!(h.clients.notify(ListChange::Tools).await, 1);
+    assert_eq!(h.clients.notify(ListChange::Resources).await, 1);
+    let mut seen = String::new();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while !(seen.contains("notifications/tools/list_changed") && seen.contains("notifications/resources/list_changed")) {
+        let chunk = tokio::time::timeout_at(deadline, stream.chunk()).await.expect("notifications arrive").unwrap();
+        let Some(chunk) = chunk else { break };
+        seen.push_str(&String::from_utf8_lossy(&chunk));
+    }
+    assert!(seen.contains("notifications/tools/list_changed"), "{seen}");
+    assert!(seen.contains("notifications/resources/list_changed"), "{seen}");
     h.handle.shutdown().await;
 }

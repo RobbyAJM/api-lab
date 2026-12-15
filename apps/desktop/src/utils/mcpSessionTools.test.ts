@@ -1,0 +1,253 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import type { FixMessageEvent, GrpcExecutionRequest, GrpcExecutionResponse } from '@api-lab/api-types';
+import {
+  buildFixRaw,
+  createSessionTools,
+  EventBuffer,
+  fixMessagesAfter,
+  shapeFixMessage,
+  type SessionToolDeps,
+} from './mcpSessionTools.ts';
+import { dispatchMcpCall } from './mcpTools.ts';
+import { MASKED, REDACTED } from './mcpRedact.ts';
+import type { FixSessionRuntimeState } from './fixSession.ts';
+
+const SECRET = 'tok-secret-123';
+const SOH = '\u0001';
+
+test('event buffer: cursors, limits and waiting', async () => {
+  const b = new EventBuffer<string>(3);
+  assert.deepEqual(b.read(0, 10), { events: [], cursor: 0, dropped: 0, more: false });
+  for (const x of ['a', 'b', 'c', 'd']) b.push(x);
+  const all = b.read(0, 10);
+  assert.deepEqual(all.events.map((e) => e.item), ['b', 'c', 'd']);
+  assert.equal(all.dropped, 1, 'a fell out of the buffer');
+  assert.equal(all.cursor, 4);
+  const page = b.read(1, 1);
+  assert.deepEqual([page.events[0].item, page.cursor, page.more], ['b', 2, true]);
+  assert.deepEqual(b.read(4, 10).events, []);
+
+  const t0 = Date.now();
+  setTimeout(() => b.push('e'), 20);
+  await b.waitAfter(4, 2000);
+  assert.ok(Date.now() - t0 < 1000, 'woke on push');
+  await b.waitAfter(5, 10); // times out quietly
+});
+
+test('FIX helpers: masking, cursors, raw building', () => {
+  const msg: FixMessageEvent = {
+    direction: 'out',
+    raw: `8=FIX.4.4${SOH}35=A${SOH}553=user${SOH}554=hunter2${SOH}96=tok${SOH}`,
+    fields: [['8', 'FIX.4.4'], ['35', 'A'], ['553', 'user'], ['554', 'hunter2'], ['96', 'tok']],
+    sensitive_fields: [{ field_index: 4, tag: '96', value: 'tok' }],
+    message_type: 'A',
+    sequence_number: 1,
+    is_admin: true,
+    timestamp: 't',
+  };
+  const shaped = shapeFixMessage(msg);
+  assert.equal(shaped.raw, `8=FIX.4.4|35=A|553=user|554=${REDACTED}|96=${REDACTED}`);
+  assert.deepEqual(shaped.fields[3], ['554', REDACTED]);
+  assert.deepEqual(shaped.fields[4], ['96', REDACTED]);
+  assert.ok(!JSON.stringify(shaped).includes('hunter2'));
+
+  const newestFirst = [{ id: 'm3' }, { id: 'm2' }, { id: 'm1' }];
+  assert.deepEqual(fixMessagesAfter(newestFirst, null).messages.map((m) => m.id), ['m1', 'm2', 'm3']);
+  assert.deepEqual(fixMessagesAfter(newestFirst, 'm1').messages.map((m) => m.id), ['m2', 'm3']);
+  assert.deepEqual(fixMessagesAfter(newestFirst, 'm3').messages, []);
+  assert.equal(fixMessagesAfter(newestFirst, 'gone').gap, true);
+
+  assert.equal(buildFixRaw('D', { 55: 'AAPL', 54: 1 }), '35=D|54=1|55=AAPL');
+  assert.equal(buildFixRaw('D', [['55', 'AAPL'], ['54', '1']]), '35=D|55=AAPL|54=1');
+  assert.throws(() => buildFixRaw('D', { x: '1' }), /numeric/);
+  assert.throws(() => buildFixRaw('D', { 35: 'D' }), /msg_type/);
+});
+
+function harness(opts: { preScript?: string } = {}) {
+  const grpcEndpoint = {
+    id: 'g1',
+    collection_id: 'c1',
+    folder_id: null,
+    name: 'Watch prices',
+    protocol: 'grpc',
+    config: {
+      server_address: 'localhost:50051',
+      use_tls: false,
+      service: 'shop.Prices',
+      method: 'Watch',
+      payload: { symbol: 'AAPL' },
+      metadata: { authorization: 'Bearer {{API_TOKEN}}' },
+      ...(opts.preScript ? { pre_request_script: opts.preScript } : {}),
+    },
+  };
+  const fixEndpoint = {
+    id: 'f1',
+    collection_id: 'c1',
+    folder_id: null,
+    name: 'Venue',
+    protocol: 'fix',
+    config: { host: 'fix.test', port: '9876', sender_comp_id: 'ME', target_comp_id: 'THEM', password: '{{API_TOKEN}}' },
+  };
+  const routes: Record<string, unknown> = {
+    '/endpoints/g1': grpcEndpoint,
+    '/endpoints/f1': fixEndpoint,
+    '/collections/c1': { id: 'c1', name: 'Shop', settings: {} },
+    '/collections/c1/folders': [],
+    '/environments/env1/variables': [
+      { id: 'v1', key: 'API_TOKEN', value: SECRET, is_sensitive: true, local_value: null },
+    ],
+  };
+  const streams: Array<{ req: GrpcExecutionRequest; vars: Record<string, string>; id: string; emit: (m: unknown) => void; end: (r: GrpcExecutionResponse) => void }> = [];
+  const sentOnStream: unknown[] = [];
+  const cancelled: string[] = [];
+  const fixSessions: Record<string, FixSessionRuntimeState> = {};
+  const fixActive = new Set<string>();
+  const fixSent: Array<{ id: string; raw: string; vars: Record<string, string> }> = [];
+  const fixStarts: any[] = [];
+  let fixId = 0;
+  const fixMessage = (endpointId: string, m: Partial<FixMessageEvent>) => {
+    const st = fixSessions[endpointId];
+    st.messages = [{ id: `m${++fixId}`, direction: 'in', raw: '', fields: [], message_type: '8', is_admin: false, timestamp: 't', ...m } as any, ...st.messages];
+  };
+
+  const deps: SessionToolDeps = {
+    get: async (path) => {
+      if (!(path in routes)) throw new Error(`unexpected GET ${path}`);
+      return routes[path] as any;
+    },
+    envApi: { get: async () => [] as any, post: async () => ({}) as any, put: async () => ({}) as any },
+    isSignedIn: () => true,
+    getActiveEnvironmentId: () => 'env1',
+    startGrpcStream: (req, vars, id, onMessage) =>
+      new Promise((resolve) => streams.push({ req, vars, id, emit: onMessage, end: resolve })),
+    sendGrpcStreamMessage: async (_id, payload) => (sentOnStream.push(payload), true),
+    cancelGrpcStream: async (id) => {
+      cancelled.push(id);
+      streams.find((s) => s.id === id)?.end({ status_code: 1, status_message: 'Cancelled', response_time_ms: 5, response_size_bytes: 0, metadata: {}, body: [] });
+      return true;
+    },
+    uiStream: () => ({ streamId: 'ui-1', endpointId: 'g9' }),
+    fix: {
+      start: (id, request, vars) => {
+        fixStarts.push({ id, request, vars });
+        fixActive.add(id);
+        fixSessions[id] = { status: 'logged_on', messages: [], transportLogs: [], connectedAt: 'now' };
+      },
+      send: async (id, raw, vars) => {
+        fixSent.push({ id, raw, vars });
+      },
+      disconnect: async (id) => {
+        fixActive.delete(id);
+        fixSessions[id].status = 'disconnected';
+        return true;
+      },
+      isActive: (id) => fixActive.has(id),
+      state: (id) => fixSessions[id],
+      endpointIds: () => Object.keys(fixSessions),
+    },
+    onEnvironmentChanged: () => {},
+    sleep: (ms) => new Promise((r) => setTimeout(r, Math.min(ms, 5))),
+    newStreamId: () => `s${streams.length + 1}`,
+  };
+  const tools = createSessionTools(deps);
+  const call = async (tool: string, args: Record<string, unknown> = {}) => {
+    const out = await dispatchMcpCall(tools, { tool, arguments: args });
+    if (out.status === 'error') throw new Error(out.message);
+    return out.value as any;
+  };
+  return { streams, sentOnStream, cancelled, fixSessions, fixSent, fixStarts, fixMessage, call };
+}
+
+const tick = () => new Promise((r) => setTimeout(r, 0));
+
+test('gRPC stream: start with the endpoint pipeline, read, send, cancel', async () => {
+  const h = harness();
+  const started = await h.call('grpc_stream_start', { endpoint_id: 'g1' });
+  assert.equal(started.stream_id, 's1');
+  assert.equal(started.open, true);
+  const s = h.streams[0];
+  assert.equal(s.req.service, 'shop.Prices');
+  assert.equal(s.req.server_address, 'localhost:50051');
+  assert.equal(s.req.metadata.authorization, 'Bearer {{API_TOKEN}}');
+  assert.equal(s.vars.API_TOKEN, SECRET, 'the native call resolves the token');
+
+  s.emit({ price: 1, echo: SECRET });
+  s.emit({ price: 2 });
+  const first = await h.call('grpc_stream_read', { stream_id: 's1', cursor: 0 });
+  assert.deepEqual(first.events.map((e: any) => e.type), ['sent', 'received', 'received']);
+  assert.deepEqual(first.events[0].message, { symbol: 'AAPL' });
+  assert.equal(first.events[1].message.echo, MASKED);
+  assert.equal(first.cursor, 3);
+  assert.equal(first.closed, false);
+
+  // A read waits for the next message.
+  setTimeout(() => s.emit({ price: 3 }), 20);
+  const waited = await h.call('grpc_stream_read', { stream_id: 's1', cursor: 3, wait_ms: 2000 });
+  assert.deepEqual(waited.events.map((e: any) => e.message.price), [3]);
+
+  const sent = await h.call('grpc_stream_send', { stream_id: 's1', payload: '{"symbol":"{{API_TOKEN}}"}' });
+  assert.equal(sent.sent, true);
+  assert.deepEqual(h.sentOnStream, [{ symbol: SECRET }], 'variables are substituted on the wire');
+  const afterSend = await h.call('grpc_stream_read', { stream_id: 's1', cursor: 4 });
+  assert.equal(afterSend.events[0].message.symbol, MASKED);
+
+  const listed = await h.call('list_active_sessions');
+  assert.deepEqual(listed.grpc_streams.map((x: any) => [x.stream_id, x.owner]), [['s1', 'mcp'], ['ui-1', 'app']]);
+
+  const done = await h.call('grpc_stream_cancel', { stream_id: 's1' });
+  assert.deepEqual(h.cancelled, ['s1']);
+  assert.equal(done.open, false);
+  assert.equal(done.result.status_message, 'Cancelled');
+  const last = await h.call('grpc_stream_read', { stream_id: 's1', cursor: 5 });
+  assert.equal(last.closed, true);
+  assert.equal(last.events.at(-1).type, 'closed');
+  await assert.rejects(h.call('grpc_stream_send', { stream_id: 's1', payload: {} }), /closed/);
+  await assert.rejects(h.call('grpc_stream_read', { stream_id: 'nope' }), /Unknown stream/);
+});
+
+test('gRPC stream: payload override, and a failing pre-request script sends nothing', async () => {
+  const h = harness();
+  await h.call('grpc_stream_start', { endpoint_id: 'g1', payload: { symbol: 'MSFT' }, metadata: { 'x-trace': '1' } });
+  assert.deepEqual(h.streams[0].req.payload, { symbol: 'MSFT' });
+  assert.equal(h.streams[0].req.metadata['x-trace'], '1');
+
+  const blocked = harness({ preScript: "throw new Error('no signing key')" });
+  await assert.rejects(blocked.call('grpc_stream_start', { endpoint_id: 'g1' }), /pre-request script stopped the stream.*no signing key/);
+  assert.equal(blocked.streams.length, 0);
+  await assert.rejects(blocked.call('grpc_stream_start', { endpoint_id: 'f1' }), /fix endpoint, not grpc/);
+});
+
+test('FIX: connect, send, read new messages without admin noise, disconnect', async () => {
+  const h = harness();
+  const connected = await h.call('fix_connect', { endpoint_id: 'f1' });
+  assert.equal(connected.status, 'logged_on');
+  assert.equal(h.fixStarts[0].request.host, 'fix.test');
+  assert.equal(h.fixStarts[0].request.message_draft, undefined);
+  assert.equal(h.fixStarts[0].vars.API_TOKEN, SECRET);
+  assert.match((await h.call('fix_connect', { endpoint_id: 'f1' })).note, /Already connected/);
+
+  await assert.rejects(h.call('fix_send', { endpoint_id: 'f1', message: '35=0' }), /Administrative/);
+  await assert.rejects(h.call('fix_send', { endpoint_id: 'f1' }), /either message or msg_type/);
+  await h.call('fix_send', { endpoint_id: 'f1', msg_type: 'D', fields: { 55: 'AAPL', 54: '1' } });
+  assert.equal(h.fixSent[0].raw, '35=D|54=1|55=AAPL');
+
+  h.fixMessage('f1', { message_type: '0', is_admin: true, raw: '35=0' });
+  h.fixMessage('f1', { message_type: '8', raw: `35=8${SOH}554=pw${SOH}`, fields: [['35', '8'], ['554', 'pw']] });
+  const read = await h.call('fix_read_events', { endpoint_id: 'f1' });
+  assert.deepEqual(read.messages.map((m: any) => m.message_type), ['8']);
+  assert.equal(read.messages[0].raw, `35=8|554=${REDACTED}`);
+  assert.equal(read.cursor, 'm2');
+  const withAdmin = await h.call('fix_read_events', { endpoint_id: 'f1', include_admin: true });
+  assert.equal(withAdmin.messages.length, 2);
+
+  setTimeout(() => h.fixMessage('f1', { message_type: '8', raw: '35=8' }), 20);
+  const next = await h.call('fix_read_events', { endpoint_id: 'f1', cursor: 'm2', wait_ms: 2000 });
+  assert.deepEqual([next.messages.length, next.cursor], [1, 'm3']);
+
+  assert.equal((await h.call('list_active_sessions')).fix_sessions[0].endpoint_id, 'f1');
+  const closed = await h.call('fix_disconnect', { endpoint_id: 'f1' });
+  assert.equal(closed.status, 'disconnected');
+  await assert.rejects(h.call('fix_send', { endpoint_id: 'f1', message: '35=D|55=X' }), /disconnected/);
+  await tick();
+});

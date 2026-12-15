@@ -470,6 +470,57 @@ echoed token is masked and that the run is saved with the workflow version and e
 Not verified live: workflow runs against a real server (same blocker as Phase 3: the local
 server needs a real `ENV_ENCRYPTION_KEY`). No Rust changes in this phase.
 
+### Phase 5 outcome (2026-12-15)
+
+Built (webview):
+- `utils/mcpSessionTools.ts`, 9 tools (§3.5):
+  - `grpc_stream_start` runs the endpoint through `runRequestPipeline` like the gRPC editor:
+    pre-request scripts, inherited settings and auth, then, when the stream ends, post-response
+    scripts and the environment sync. Streams skip Before Response, as in the editor (new
+    `skipBeforeResponse` pipeline option). A blocking pre-request script is an error and nothing
+    is sent. Optional `payload`, extra `metadata`, `timeout_ms` (default 60 s, max 1 h).
+  - Messages (sent, received, closed) go into a ring buffer per stream (`EventBuffer`, 1000
+    events). `grpc_stream_read` takes a `cursor` and waits up to `wait_ms` (max 50 s); dropped
+    events are counted. `grpc_stream_send` substitutes `{{variables}}`. `grpc_stream_cancel`
+    returns the final status, trailers, tests and logs. Closed streams are kept (last 20).
+  - FIX tools use `fixSessionManager` keyed by endpoint, so a session started by an agent is
+    the one the endpoint's FIX tab shows, and the other way round. `fix_connect` waits for
+    logon; `fix_send` takes raw `35=D|…` or `msg_type` + `fields`, is checked with
+    `validateFixDraft` (no admin messages) and needs `logged_on`; `fix_read_events` reads the
+    transcript after a message-id cursor, oldest first, without heartbeats unless
+    `include_admin`, with the last transport lines; `fix_disconnect` logs out.
+  - `list_active_sessions` covers agent streams, the stream running in a gRPC tab, and FIX
+    sessions.
+  - Masking: sensitive environment values everywhere; FIX tags 554/925 and the native
+    `sensitive_fields` in both `raw` and `fields`.
+- `utils/mcpUiTools.ts`: `open_endpoint`, `open_workflow` (tier `ui`). They open the tab, bring
+  the window forward, and refuse items of another workspace.
+- `utils/mcpResources.ts`: the four resource templates of §3.8, read through the read tools (so
+  the same redaction applies); `resources/list` lists the active workspace's tree, endpoints and
+  workflows. Prompts `debug-failing-request` and `write-tests-for-endpoint`, with the endpoint
+  attached as a resource when it can be read.
+- `mcpTools.ts`: `dispatchMcpRequest` routes host calls by `kind` (tool, resources list/read,
+  prompt). Workspace sync events for collections, folders, endpoints and workflows call
+  `notifyMcpResourcesChanged` (debounced 1 s).
+- Settings → MCP shows how many clients are connected.
+
+Built (Rust host):
+- The bridge carries a call `kind`; prompts and resource templates are registered with the tool
+  catalog (`mcp_register_tools`). `resources/list`, `resources/read` and `prompts/get` go to the
+  webview; templates and the prompt list are answered from the registry.
+- `mcp/clients.rs` keeps the peers of initialized sessions. Changing permissions or
+  re-registering tools sends `notifications/tools/list_changed`; `mcp_notify_resources_changed`
+  sends `notifications/resources/list_changed`. Capabilities advertise both.
+
+Tests: `mcpSessionTools.test.ts` (5: ring buffer, FIX masking and cursors, a full stream
+start/read/wait/send/cancel cycle, a blocked pre-request script, FIX logon/order/read/logout),
+`mcpResources.test.ts` (5: URIs, list/read, prompts, kind routing, UI tools). Rust: bridge call
+kinds and extras, resources and prompts through the HTTP host, list-change notifications on a
+connected SSE stream, and a check that the webview's shapes parse as rmcp types.
+
+Not verified live: a real gRPC bidi server or FIX venue, and the signed-in server (same
+`ENV_ENCRYPTION_KEY` blocker). The acceptance flow is covered by the fakes above.
+
 Each phase ships on its own branch and PR with a version bump (`pnpm run version:sync`, plus
 `Cargo.toml` workspace version), per AGENTS.md.
 

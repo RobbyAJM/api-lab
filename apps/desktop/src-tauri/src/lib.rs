@@ -486,6 +486,7 @@ pub fn run() {
             mcp_commands::mcp_get_token,
             mcp_commands::mcp_rotate_token,
             mcp_commands::mcp_register_tools,
+            mcp_commands::mcp_notify_resources_changed,
             mcp_commands::mcp_tool_result,
             mcp_commands::mcp_get_activity,
             mcp_commands::mcp_clear_activity

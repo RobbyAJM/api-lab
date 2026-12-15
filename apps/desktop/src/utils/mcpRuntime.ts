@@ -10,8 +10,10 @@ import { getServerUrl } from './serverConfig.ts';
 import { logger } from './logger.ts';
 import {
   MCP_CALL_EVENT,
+  callToolValue,
   createCoreTools,
-  dispatchMcpCall,
+  dispatchMcpRequest,
+  type McpExtrasHandlers,
   toCatalog,
   type McpAppStatus,
   type McpBridgeCall,
@@ -21,6 +23,9 @@ import type { McpActivityEntry, McpServerStatus } from './mcpClientConfig.ts';
 import { createReadTools, type ReadToolDeps } from './mcpReadTools.ts';
 import { apiRequest } from '../api/client';
 import {
+  cancelNativeGrpcStream,
+  executeNativeGrpcStream,
+  sendNativeGrpcStreamMessage,
   discoverNativeGrpcServices,
   executeNativeGrpc,
   executeNativeHttp,
@@ -33,7 +38,17 @@ import { createWorkflowTools, type WorkflowToolDeps } from './mcpWorkflowTools.t
 import { useWorkflowRunStore } from '../store/useWorkflowRunStore';
 import { createNativeWorkflowAdapter } from './workflowNativeAdapter';
 import { environmentSyncLogLine } from './workflowRunFinish.ts';
-import type { CollectionFolder, Environment } from '@api-lab/api-types';
+import type { Collection, CollectionFolder, Environment } from '@api-lab/api-types';
+import { createSessionTools, type SessionToolDeps } from './mcpSessionTools.ts';
+import { createUiTools, type UiToolDeps } from './mcpUiTools.ts';
+import { MCP_PROMPTS, MCP_RESOURCE_TEMPLATES, listResources, readResource, renderPrompt, type ResourceDeps } from './mcpResources.ts';
+import { useFixSessionStore } from '../store/useFixSessionStore';
+import {
+  disconnectFixSession,
+  hasFixSessionRuntime,
+  sendFixSessionMessage,
+  startFixSession,
+} from './fixSessionManager';
 import { fetchSwaggerSpec } from './swaggerGenerator.ts';
 import {
   MCP_APPROVAL_CLOSED_EVENT,
@@ -222,6 +237,72 @@ function workflowToolDeps(): WorkflowToolDeps {
   };
 }
 
+function sessionToolDeps(): SessionToolDeps {
+  const store = () => useAppStore.getState();
+  const exec = execToolDeps();
+  return {
+    get: exec.get,
+    envApi: exec.envApi,
+    isSignedIn: exec.isSignedIn,
+    getActiveEnvironmentId: exec.getActiveEnvironmentId,
+    startGrpcStream: executeNativeGrpcStream,
+    sendGrpcStreamMessage: sendNativeGrpcStreamMessage,
+    cancelGrpcStream: cancelNativeGrpcStream,
+    uiStream: () => {
+      const s = store();
+      return s.isStreaming && s.activeStreamId && s.streamingEndpointId
+        ? { streamId: s.activeStreamId, endpointId: s.streamingEndpointId }
+        : null;
+    },
+    fix: {
+      start: startFixSession,
+      send: sendFixSessionMessage,
+      disconnect: disconnectFixSession,
+      isActive: hasFixSessionRuntime,
+      state: (id) => useFixSessionStore.getState().sessions[id],
+      endpointIds: () => Object.keys(useFixSessionStore.getState().sessions),
+    },
+    onEnvironmentChanged: exec.onEnvironmentChanged,
+  };
+}
+
+function uiToolDeps(): UiToolDeps {
+  const store = () => useAppStore.getState();
+  return {
+    get: <T,>(path: string) => apiRequest<T>(path),
+    isSignedIn: () => !!store().token && !!store().user,
+    getActiveWorkspaceId: () => store().activeWorkspaceId,
+    collectionWorkspaceId: async (collectionId) => {
+      const c = await apiRequest<Collection>(`/collections/${encodeURIComponent(collectionId)}`).catch(() => null);
+      return c?.workspace_id ?? null;
+    },
+    openEndpoint: (endpoint) => store().openEndpoint(endpoint),
+    openWorkflow: (workflow) => store().openWorkflow(workflow),
+    focusWindow: () => {
+      void import('@tauri-apps/api/window')
+        .then(({ getCurrentWindow }) => {
+          const w = getCurrentWindow();
+          return w.unminimize().then(() => w.setFocus());
+        })
+        .catch(() => {});
+    },
+  };
+}
+
+function extrasHandlers(tools: McpToolDefinition[]): McpExtrasHandlers {
+  const store = () => useAppStore.getState();
+  const deps: ResourceDeps = {
+    callTool: (name, args) => callToolValue(tools, name, args),
+    isSignedIn: () => !!store().token && !!store().user,
+    getActiveWorkspaceId: () => store().activeWorkspaceId,
+  };
+  return {
+    listResources: () => listResources(deps),
+    readResource: (uri) => readResource(deps, uri),
+    getPrompt: (name, args) => renderPrompt(deps, name, args),
+  };
+}
+
 export function buildMcpTools(): McpToolDefinition[] {
   return [
     ...createCoreTools({ getAppStatus: appStatusSnapshot }),
@@ -229,6 +310,8 @@ export function buildMcpTools(): McpToolDefinition[] {
     ...createExecTools(execToolDeps()),
     ...createWriteTools(writeToolDeps()),
     ...createWorkflowTools(workflowToolDeps()),
+    ...createSessionTools(sessionToolDeps()),
+    ...createUiTools(uiToolDeps()),
   ];
 }
 
@@ -241,13 +324,18 @@ export async function startMcpBridge(): Promise<void> {
   if (started || !isTauriRuntime()) return;
   started = true;
   const tools = buildMcpTools();
+  const extras = extrasHandlers(tools);
   activeTools = tools;
   try {
     const { listen } = await import('@tauri-apps/api/event');
     await listen<McpBridgeCall>(MCP_CALL_EVENT, (event) => {
-      void handleCall(tools, event.payload);
+      void handleCall(tools, extras, event.payload);
     });
-    const count = await invokeNative<number>('mcp_register_tools', { tools: toCatalog(tools) });
+    const count = await invokeNative<number>('mcp_register_tools', {
+      tools: toCatalog(tools),
+      prompts: MCP_PROMPTS,
+      resourceTemplates: MCP_RESOURCE_TEMPLATES,
+    });
     logger.debug('mcp', `registered ${count} MCP tools`);
   } catch (error) {
     started = false;
@@ -255,10 +343,10 @@ export async function startMcpBridge(): Promise<void> {
   }
 }
 
-async function handleCall(tools: McpToolDefinition[], call: McpBridgeCall): Promise<void> {
+async function handleCall(tools: McpToolDefinition[], extras: McpExtrasHandlers, call: McpBridgeCall): Promise<void> {
   const startedAt = performance.now();
-  const outcome = await dispatchMcpCall(tools, call);
-  logger.info('mcp', `tool ${call.tool} ${outcome.status}`, {
+  const outcome = await dispatchMcpRequest(tools, extras, call);
+  logger.info('mcp', `${call.kind ?? 'tool'} ${call.tool} ${outcome.status}`, {
     elapsed_ms: Math.round(performance.now() - startedAt),
   });
   try {
@@ -266,6 +354,20 @@ async function handleCall(tools: McpToolDefinition[], call: McpBridgeCall): Prom
   } catch (error) {
     logger.error('mcp', 'could not return an MCP tool result', { error, tool: call.tool });
   }
+}
+
+let resourcesTimer: ReturnType<typeof setTimeout> | null = null;
+/**
+ * Workspace data changed (a sync event): tells connected MCP clients that resources may have
+ * come or gone. Debounced; does nothing until the bridge runs.
+ */
+export function notifyMcpResourcesChanged(): void {
+  if (!started) return;
+  if (resourcesTimer) clearTimeout(resourcesTimer);
+  resourcesTimer = setTimeout(() => {
+    resourcesTimer = null;
+    void invokeNative<void>('mcp_notify_resources_changed').catch(() => {});
+  }, 1_000);
 }
 
 export function getMcpStatus(): Promise<McpServerStatus> {

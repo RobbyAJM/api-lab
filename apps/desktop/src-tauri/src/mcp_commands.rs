@@ -3,21 +3,23 @@
 
 use std::sync::{Arc, Mutex, RwLock};
 
-use rmcp::model::Tool;
+use rmcp::model::{Prompt, ResourceTemplate, Tool};
 use serde::Serialize;
 use tauri::{Emitter, Manager};
 
 use crate::mcp::activity::{ActivityEntry, ActivityLog, MAX_ENTRIES};
-use crate::mcp::bridge::{Bridge, BridgeCall, BridgeOutcome, CALL_EVENT};
+use crate::mcp::bridge::{Bridge, BridgeCall, BridgeOutcome, Extras, CALL_EVENT};
+use crate::mcp::clients::{Clients, ListChange};
 use crate::mcp::config::{self, McpPaths, McpSettings};
 use crate::mcp::gate::{ApprovalRequest, ApprovalUi, ConfirmRequest, Gate, Permissions};
-use crate::mcp::server::{self, ServerHandle, SharedToken};
+use crate::mcp::server::{self, ServerHandle, Services, SharedToken};
 
 pub struct McpState {
     paths: McpPaths,
     bridge: Arc<Bridge>,
     activity: Arc<ActivityLog>,
     gate: Arc<Gate>,
+    clients: Arc<Clients>,
     token: SharedToken,
     /// tokio mutex: held across `start`/`shutdown` awaits so toggles never interleave.
     server: tokio::sync::Mutex<Option<ServerHandle>>,
@@ -38,6 +40,8 @@ pub struct McpStatus {
     pub config_dir: String,
     pub allow_write: bool,
     pub allow_destructive: bool,
+    /// MCP clients connected right now.
+    pub client_count: usize,
 }
 
 /// Shows approval prompts in the webview and brings the window forward so the user sees them.
@@ -81,6 +85,7 @@ pub fn setup_mcp(app: &tauri::App) -> Arc<McpState> {
         paths,
         bridge: Arc::new(Bridge::new(dispatcher)),
         activity: Arc::new(ActivityLog::default()),
+        clients: Arc::new(Clients::default()),
         token: Arc::new(RwLock::new(String::new())),
         server: tokio::sync::Mutex::new(None),
         last_error: Mutex::new(None),
@@ -116,15 +121,13 @@ async fn apply(state: &McpState, settings: &McpSettings) {
         }
     };
     *state.token.write().unwrap_or_else(|e| e.into_inner()) = token;
-    match server::start(
-        settings.port,
-        Arc::clone(&state.token),
-        Arc::clone(&state.bridge),
-        Arc::clone(&state.activity),
-        Arc::clone(&state.gate),
-        state.version.clone(),
-    )
-    .await {
+    let services = Services {
+        bridge: Arc::clone(&state.bridge),
+        activity: Arc::clone(&state.activity),
+        gate: Arc::clone(&state.gate),
+        clients: Arc::clone(&state.clients),
+    };
+    match server::start(settings.port, Arc::clone(&state.token), &services, state.version.clone()).await {
         Ok(handle) => {
             let discovery = config::Discovery {
                 url: config::mcp_url(handle.local_addr.port()),
@@ -173,7 +176,17 @@ async fn status(state: &McpState) -> McpStatus {
             .unwrap_or_default(),
         allow_write: settings.allow_write,
         allow_destructive: settings.allow_destructive,
+        client_count: state.clients.count(),
     }
+}
+
+/// Tells connected clients a list changed, without blocking the caller.
+fn announce(state: &Arc<McpState>, change: ListChange) {
+    let clients = Arc::clone(&state.clients);
+    tauri::async_runtime::spawn(async move {
+        let sent = clients.notify(change).await;
+        tracing::debug!(target: "mcp", ?change, sent, "MCP list change announced");
+    });
 }
 
 #[tauri::command]
@@ -211,6 +224,8 @@ pub async fn mcp_set_permissions(
     config::write_settings(&state.paths.settings, &settings).map_err(|e| e.to_string())?;
     state.gate.set_permissions(Permissions { allow_write, allow_destructive });
     tracing::info!(target: "mcp", allow_write, allow_destructive, "MCP permissions changed");
+    // Write/delete tools appear or disappear from tools/list.
+    announce(&state, ListChange::Tools);
     Ok(status(&state).await)
 }
 
@@ -250,10 +265,26 @@ pub fn mcp_rotate_token(state: tauri::State<'_, Arc<McpState>>) -> Result<String
 }
 
 #[tauri::command]
-pub fn mcp_register_tools(state: tauri::State<'_, Arc<McpState>>, tools: Vec<Tool>) -> usize {
+pub fn mcp_register_tools(
+    state: tauri::State<'_, Arc<McpState>>,
+    tools: Vec<Tool>,
+    prompts: Option<Vec<Prompt>>,
+    resource_templates: Option<Vec<ResourceTemplate>>,
+) -> usize {
     let count = state.bridge.register_catalog(tools);
+    state.bridge.register_extras(Extras {
+        prompts: prompts.unwrap_or_default(),
+        resource_templates: resource_templates.unwrap_or_default(),
+    });
     tracing::debug!(target: "mcp", count, "MCP tool catalog registered");
+    announce(&state, ListChange::Tools);
     count
+}
+
+/// Workspace data changed (sync event in the app): resources may have come or gone.
+#[tauri::command]
+pub fn mcp_notify_resources_changed(state: tauri::State<'_, Arc<McpState>>) {
+    announce(&state, ListChange::Resources);
 }
 
 #[tauri::command]

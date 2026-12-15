@@ -14,6 +14,8 @@ import type {
   ServerTwoFactorConfig,
 } from '@api-lab/api-types';
 import { logger } from '../utils/logger.ts';
+import { notifyMcpResourcesChanged } from '../utils/mcpRuntime';
+import { syncEventChangesResources } from '../utils/mcpResources';
 
 export function useWorkspaceSync() {
   const queryClient = useQueryClient();
@@ -227,6 +229,7 @@ export function useWorkspaceSync() {
 
           const syncEvent: WsSyncEvent = data;
           if (syncEvent.workspace_id === workspaceId) {
+            if (syncEventChangesResources(syncEvent.entity)) notifyMcpResourcesChanged();
             // Invalidate relevant TanStack queries (debounced to prevent render storms during batch imports)
             if (syncEvent.entity === 'workspace') {
               debouncedInvalidate(['workspaces'], 150);

@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 use std::time::Duration;
 
-use rmcp::model::Tool;
+use rmcp::model::{Prompt, ResourceTemplate, Tool};
 use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
 
@@ -30,10 +30,25 @@ pub fn tool_timeout(tool: &Tool) -> Option<Duration> {
     Some(Duration::from_millis(ms).min(MAX_CALL_TIMEOUT))
 }
 
-/// One tool call sent to the webview.
+/// What the webview is asked to do. Only `Tool` calls come from `tools/call`; the others
+/// answer `resources/*` and `prompts/get`, so a tool can never be reached by those names.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CallKind {
+    #[default]
+    Tool,
+    ResourcesList,
+    ResourceRead,
+    PromptGet,
+}
+
+/// One call sent to the webview.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BridgeCall {
     pub call_id: String,
+    #[serde(default)]
+    pub kind: CallKind,
+    /// The tool name (for prompts: the prompt name; empty for resource calls).
     pub tool: String,
     pub arguments: serde_json::Value,
     /// The MCP client's name from its handshake, for approval prompts.
@@ -64,9 +79,17 @@ pub enum BridgeError {
 /// Delivers a call to whoever executes tools (the webview in the app, a fake in tests).
 pub type Dispatcher = Arc<dyn Fn(&BridgeCall) -> Result<(), String> + Send + Sync>;
 
+/// Prompts and resource templates the webview registers next to its tools.
+#[derive(Debug, Clone, Default)]
+pub struct Extras {
+    pub prompts: Vec<Prompt>,
+    pub resource_templates: Vec<ResourceTemplate>,
+}
+
 pub struct Bridge {
     pending: Mutex<HashMap<String, oneshot::Sender<BridgeOutcome>>>,
     catalog: RwLock<Option<Vec<Tool>>>,
+    extras: RwLock<Extras>,
     dispatcher: Dispatcher,
     timeout: Duration,
 }
@@ -82,6 +105,7 @@ impl Bridge {
         Self {
             pending: Mutex::new(HashMap::new()),
             catalog: RwLock::new(None),
+            extras: RwLock::new(Extras::default()),
             dispatcher,
             timeout,
         }
@@ -92,6 +116,16 @@ impl Bridge {
         let count = tools.len();
         *self.catalog.write().unwrap_or_else(|e| e.into_inner()) = Some(tools);
         count
+    }
+
+    /// Replaces the registered prompts and resource templates.
+    pub fn register_extras(&self, extras: Extras) {
+        *self.extras.write().unwrap_or_else(|e| e.into_inner()) = extras;
+    }
+
+    #[must_use]
+    pub fn extras(&self) -> Extras {
+        self.extras.read().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     /// Forgets the catalog, e.g. when the webview goes away.
@@ -146,6 +180,18 @@ impl Bridge {
         client: Option<String>,
         timeout: Option<Duration>,
     ) -> Result<BridgeOutcome, BridgeError> {
+        self.request(CallKind::Tool, tool, arguments, client, timeout).await
+    }
+
+    /// Sends any kind of call to the webview and waits for its answer.
+    pub async fn request(
+        &self,
+        kind: CallKind,
+        tool: &str,
+        arguments: serde_json::Value,
+        client: Option<String>,
+        timeout: Option<Duration>,
+    ) -> Result<BridgeOutcome, BridgeError> {
         let timeout = timeout.unwrap_or(self.timeout);
         if !self.is_ready() {
             return Err(BridgeError::NotReady);
@@ -158,6 +204,7 @@ impl Bridge {
 
         let call = BridgeCall {
             call_id: call_id.clone(),
+            kind,
             tool: tool.to_owned(),
             arguments,
             client,
@@ -355,6 +402,30 @@ mod tests {
         let err: BridgeOutcome =
             serde_json::from_value(serde_json::json!({ "status": "error", "message": "boom" })).unwrap();
         assert_eq!(err, BridgeOutcome::Error { message: "boom".into() });
+    }
+
+    #[test]
+    fn calls_say_what_kind_they_are() {
+        let call: BridgeCall =
+            serde_json::from_value(serde_json::json!({ "call_id": "1", "tool": "t", "arguments": {} })).unwrap();
+        assert_eq!(call.kind, CallKind::Tool, "older webviews send no kind");
+        let read = BridgeCall {
+            call_id: "2".into(),
+            kind: CallKind::ResourceRead,
+            tool: String::new(),
+            arguments: serde_json::json!({ "uri": "apilab://x" }),
+            client: None,
+        };
+        assert_eq!(serde_json::to_value(&read).unwrap()["kind"], "resource_read");
+    }
+
+    #[test]
+    fn extras_are_replaced_on_registration() {
+        let bridge = Bridge::new(Arc::new(|_: &BridgeCall| Ok(())));
+        assert!(bridge.extras().prompts.is_empty());
+        let prompt: Prompt = serde_json::from_value(serde_json::json!({ "name": "p" })).unwrap();
+        bridge.register_extras(Extras { prompts: vec![prompt], resource_templates: Vec::new() });
+        assert_eq!(bridge.extras().prompts[0].name, "p");
     }
 
     #[test]

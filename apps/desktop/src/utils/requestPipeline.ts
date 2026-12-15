@@ -438,6 +438,8 @@ export interface PipelineInput<TReq> {
   variables: Record<string, string>;
   /** The request's own scripts; `null` runs no scripts at all (inherited ones included). */
   requestScripts: RequestScripts | null;
+  /** Streams run no Before Response phase (as in the gRPC editor). */
+  skipBeforeResponse?: boolean;
   loadScope: {
     collection: () => Promise<Collection>;
     folders: () => Promise<CollectionFolder[]>;
@@ -491,9 +493,10 @@ export async function runRequestPipeline<TReq extends object, TRes extends objec
   // encryption) must never be skipped because a query had not finished.
   const scope = await loadScriptScope<Collection, CollectionFolder>(input.collectionId, input.loadScope);
   // Collection / folder scripts run only here: mergeFolderSettings strips `scripts`.
-  const chains = input.requestScripts
+  const resolved = input.requestScripts
     ? resolveScriptChains(scope.collection, scope.folders, input.folderId, input.requestScripts)
     : { pre_request: [], before_response: [], post_response: [] };
+  const chains = input.skipBeforeResponse ? { ...resolved, before_response: [] } : resolved;
 
   // 1. Pre-request: an error stops the chain AND the send, so a failed signing or
   // encryption script never lets the plain request go out.

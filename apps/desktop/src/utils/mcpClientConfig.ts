@@ -14,6 +14,8 @@ export interface McpServerStatus {
   config_dir: string;
   allow_write: boolean;
   allow_destructive: boolean;
+  /** MCP clients connected right now (older hosts do not send it). */
+  client_count?: number;
 }
 
 export const MCP_DEFAULT_PORT = 47321;
@@ -107,9 +109,12 @@ export function describeStatus(status: McpServerStatus | null): { tone: McpStatu
   if (!status.enabled) return { tone: 'off', text: 'Off' };
   if (!status.running) return { tone: 'waiting', text: 'Starting…' };
   if (!status.ready) return { tone: 'waiting', text: `Listening on ${status.url}, waiting for tools` };
+  const clients = status.client_count ?? 0;
   return {
     tone: 'ok',
-    text: `Listening on ${status.url} · ${status.tool_count} tool${status.tool_count === 1 ? '' : 's'}`,
+    text:
+      `Listening on ${status.url} · ${status.tool_count} tool${status.tool_count === 1 ? '' : 's'}` +
+      (clients > 0 ? ` · ${clients} client${clients === 1 ? '' : 's'} connected` : ''),
   };
 }
 

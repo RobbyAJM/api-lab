@@ -68,6 +68,7 @@ test('describeStatus', () => {
   assert.equal(describeStatus({ ...base, ready: false }).tone, 'waiting');
   assert.deepEqual(describeStatus(base), { tone: 'ok', text: `Listening on ${url} · 2 tools` });
   assert.equal(describeStatus({ ...base, tool_count: 1 }).text, `Listening on ${url} · 1 tool`);
+  assert.equal(describeStatus({ ...base, client_count: 2 }).text, `Listening on ${url} · 2 tools · 2 clients connected`);
 });
 
 test('activity formatting', () => {
