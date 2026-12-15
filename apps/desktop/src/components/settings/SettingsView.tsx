@@ -10,6 +10,7 @@ import {
   Bug,
   Check,
   RefreshCw,
+  Plug,
   type LucideIcon,
 } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
@@ -19,6 +20,7 @@ import { AvatarPlayground } from './avatar/AvatarPlayground';
 import { SecuritySettingsTab } from './SecuritySettingsTab';
 import { UpdateSettingsTab } from './UpdateSettingsTab';
 import { DiagnosticsSettingsTab } from './DiagnosticsSettingsTab';
+import { McpSettingsTab } from './McpSettingsTab';
 import { THEMES } from '../../utils/theme';
 import { getServerUrl, setServerUrl, testServerConnection } from '../../utils/serverConfig';
 import { ShortcutsList } from '../common/ShortcutsList';
@@ -75,6 +77,13 @@ const SECTIONS: Array<{
     title: 'Software Update',
     description: 'Check for and install new desktop releases.',
     icon: Download,
+  },
+  {
+    id: 'mcp',
+    label: 'MCP',
+    title: 'MCP Server',
+    description: 'Let AI agents such as Claude Code operate API Lab through the Model Context Protocol.',
+    icon: Plug,
   },
   {
     id: 'diagnostics',
@@ -207,6 +216,7 @@ export const SettingsView: React.FC = () => {
       : appSettingsTab === 'security' ||
         appSettingsTab === 'shortcuts' ||
         appSettingsTab === 'update' ||
+        appSettingsTab === 'mcp' ||
         appSettingsTab === 'diagnostics'
       ? 'max-w-3xl'
       : 'max-w-6xl';
@@ -273,6 +283,7 @@ export const SettingsView: React.FC = () => {
         <div className="flex-1 overflow-y-auto min-h-0 select-text">
           <div className={`${contentWidth} px-6 py-5`}>
             {appSettingsTab === 'security' && <SecuritySettingsTab />}
+            {appSettingsTab === 'mcp' && <McpSettingsTab />}
 
             {/* Appearance & Themes Tab with verified swatch palette */}
             {appSettingsTab === 'appearance' && (

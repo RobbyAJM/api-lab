@@ -3,7 +3,15 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useAppStore } from '../../store/useAppStore';
 import { apiRequest } from '../../api/client';
 import { executeNativeHttp } from '../../api/native';
-import type { Endpoint, HttpAuth, HttpExecutionRequest, VariableResponse, Collection, CollectionFolder, ScriptPriorities } from '@api-lab/api-types';
+import {
+  buildHttpExecutionRequest,
+  describeHttpDraftRequest,
+  httpConfigFromDraft,
+  httpProtocol,
+  runRequestPipeline,
+  type MultipartField,
+} from '../../utils/requestPipeline';
+import type { Endpoint, HttpAuth, VariableResponse, Collection, CollectionFolder, ScriptPriorities } from '@api-lab/api-types';
 import { Save, Shield, Globe, Settings, Plus, Trash2, FileUp, Wand2, Lock } from 'lucide-react';
 import { EndpointConflictAlert } from './EndpointConflictAlert';
 import { useBreadcrumbContextMenu } from './useBreadcrumbContextMenu';
@@ -15,42 +23,27 @@ import { Select } from '../common/Select';
 import { HttpMethodDropdown } from './HttpMethodDropdown';
 import { KeyValueTable } from '../common/KeyValueTable';
 import { ScriptEditorPane, type ScriptSubTab } from './ScriptEditorPane';
-import {
-  withOriginalResponse,
-  createScriptSendContext,
-  type HookTestResult,
-} from '../../utils/hookRunner';
-import {
-  loadScriptScope,
-  preRequestBlockedMessage,
-  runBeforeResponseChain,
-  runPostResponseChain,
-  runPreRequestChain,
-} from '../../utils/scriptChainRunner';
+import { type HookTestResult } from '../../utils/hookRunner';
+import { preRequestBlockedMessage } from '../../utils/scriptChainRunner';
 import {
   getScriptPriorities,
   resolveScriptChains,
   withScriptPriorities,
 } from '../../utils/scriptChain';
-import { applyCollectionSettingsToHttp } from '../../utils/collectionSettings';
 import { syncEnvironmentVariables } from '../../utils/envSync';
 import { getEffectiveEndpointConfig, isConfigDirty } from '../../utils/tabManager';
-import { stripJsonComments } from '../../utils/jsonComments';
 import {
   serializeQueryParamsToUrl,
   parseUrlQueryParams,
   type HttpBodyType,
   type QueryParamRow,
 } from '../../utils/httpRequest';
-import { bodyBeforeScriptsMeta, substituteVariables } from '../../utils/responseViewerUtils';
 import {
   extractPathVariables,
-  interpolatePathVariables,
   convertSwaggerPathToApiPath,
   syncPathVariablesWithKeys,
 } from '../../utils/pathVariables';
 import {
-  mergeFolderSettings,
   resolveInheritedAuth,
   getAuthHeaderRow,
 } from '../../utils/folderSettings';
@@ -66,7 +59,6 @@ import {
   resolveSwaggerSampleResult,
   resolveSwaggerSampleParams,
   extractUrlPathname,
-  normalizeSubstitutedHttpUrl,
 } from '../../utils/swaggerParser';
 import { getHttpMethodBadgeClass } from '../../utils/httpMethodUtils';
 import { EndpointSpecificationView } from '../common/EndpointSpecificationView';
@@ -81,14 +73,7 @@ import { SaveRequestModal } from './SaveRequestModal';
 import { CurlImportConfirmModal } from './CurlImportConfirmModal';
 import { effectiveValue } from '../../utils/variableResolution';
 
-export interface MultipartField {
-  name: string;
-  value: string;
-  enabled?: boolean;
-  filename?: string;
-  data?: string;
-  content_type?: string;
-}
+export type { MultipartField } from '../../utils/requestPipeline';
 
 export const HttpRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }) => {
   const queryClient = useQueryClient();
@@ -682,29 +667,18 @@ export const HttpRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
   }, [endpoint.id]);
 
   function buildConfig() {
-    const headerMap: Record<string, string> = {};
-    const headerDescMap: Record<string, string> = {};
-    const headerDisabledMap: Record<string, boolean> = {};
-    for (const [k, v, d, enabled] of headers) {
-      if (k.trim()) {
-        headerMap[k.trim()] = v;
-        if (d && d.trim()) headerDescMap[k.trim()] = d.trim();
-        if (enabled === false) headerDisabledMap[k.trim()] = true;
-      }
-    }
     return withScriptPriorities({
-      ...(endpoint.config || {}),
-      method,
-      url: effectiveUrl,
-      query_params: queryParams.filter(([k]) => k && k.trim()),
-      path_variables: pathVariables.filter(([k]) => k.trim()),
-      headers: headerMap,
-      headers_list: headers.filter(([k]) => k.trim()),
-      header_descriptions: headerDescMap,
-      header_disabled: headerDisabledMap,
-      body_type: bodyType,
-      body: bodyType === 'multipart' ? JSON.stringify(multipartFields) : body,
-      auth,
+      ...httpConfigFromDraft(endpoint.config || {}, {
+        method,
+        url: effectiveUrl,
+        queryParams,
+        pathVariables,
+        headers,
+        bodyType,
+        body,
+        multipartFields,
+        auth,
+      }),
       pre_request_script: preRequestScript,
       before_response_script: beforeResponseScript,
       post_request_script: postResponseScript,
@@ -940,77 +914,51 @@ export const HttpRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
     setEndpointExecuting(endpoint.id, true);
     setStatusMessage(null);
 
-    const headerMap: Record<string, string> = {};
-    for (const [k, v, _d, enabled] of headers) {
-      if (k.trim() && enabled !== false) headerMap[k.trim()] = v;
-    }
-
-    const cleanBody = bodyType === 'multipart'
-      ? JSON.stringify(multipartFields.filter((f) => f.enabled !== false && f.name.trim()))
-      : bodyType === 'json' && body ? stripJsonComments(body) : body;
-
-    const resolvedUrl = interpolatePathVariables(effectiveUrl, pathVariables);
-
-    const execReq: HttpExecutionRequest = {
-      url: resolvedUrl,
-      method,
-      headers: headerMap,
-      query_params: queryParams
-        .filter(([k, _v, _d, enabled]) => k && k.trim() && enabled !== false)
-        .map(([k, v]) => [k, v] as [string, string]),
-      body: bodyType === 'none' ? undefined : cleanBody,
-      body_type: bodyType,
-      auth,
-      timeout_ms: 30000,
-    };
-
-    setExecutedRequest(endpoint.id, {
-      timestamp: new Date().toISOString(),
-      protocol: 'http',
-      http: {
-        url: execReq.url,
-        method: execReq.method,
-        headers: execReq.headers,
-        queryParams: execReq.query_params,
-        body: execReq.body,
-        bodyType: execReq.body_type,
-      },
-    });
+    const execReq = buildHttpExecutionRequest(
+      { method, url, queryParams, pathVariables, headers, bodyType, body, multipartFields, auth },
+      effectiveUrl
+    );
+    setExecutedRequest(endpoint.id, describeHttpDraftRequest(execReq));
 
     try {
       const currentVars = await resolveVariables();
-      // pm.context: in-memory values shared by every script of this send (all phases, whole chain)
-      const scriptContext = createScriptSendContext();
+      const result = await runRequestPipeline(
+        {
+          collectionId: endpoint.collection_id,
+          folderId: endpoint.folder_id,
+          request: execReq,
+          variables: currentVars,
+          requestScripts: {
+            pre_request: { code: preRequestScript, priority: scriptPriorities.pre_request },
+            before_response: { code: beforeResponseScript, priority: scriptPriorities.before_response },
+            post_response: { code: postResponseScript, priority: scriptPriorities.post_response },
+          },
+          loadScope: {
+            collection: () =>
+              queryClient.ensureQueryData({
+                queryKey: ['collection', endpoint.collection_id],
+                queryFn: () => apiRequest<Collection>(`/collections/${endpoint.collection_id}`),
+              }),
+            folders: () =>
+              queryClient.ensureQueryData({
+                queryKey: ['folders', endpoint.collection_id],
+                queryFn: () => apiRequest<CollectionFolder[]>(`/collections/${endpoint.collection_id}/folders`),
+              }),
+          },
+        },
+        httpProtocol(executeNativeHttp),
+        {
+          onPreRequest: (pre) => {
+            setHookLogs(pre.logs);
+            setHookTests(pre.tests);
+          },
+          onExecuted: (meta) => setExecutedRequest(endpoint.id, meta),
+          onResponse: (response) => setLastHttpResponse(response, endpoint.id),
+        }
+      );
 
-      // Collection + folders must be loaded before the chains are resolved: an inherited
-      // script (e.g. encryption) must never be skipped because a query had not finished.
-      const scope = await loadScriptScope<Collection, CollectionFolder>(endpoint.collection_id, {
-        collection: () =>
-          queryClient.ensureQueryData({
-            queryKey: ['collection', endpoint.collection_id],
-            queryFn: () => apiRequest<Collection>(`/collections/${endpoint.collection_id}`),
-          }),
-        folders: () =>
-          queryClient.ensureQueryData({
-            queryKey: ['folders', endpoint.collection_id],
-            queryFn: () => apiRequest<CollectionFolder[]>(`/collections/${endpoint.collection_id}/folders`),
-          }),
-      });
-      const currentColl = scope.collection;
-      const sendFolders = scope.folders;
-      // Collection, folder and request scripts chained by priority. Collection / folder scripts
-      // run only here: mergeFolderSettings strips `scripts`, so nothing runs twice.
-      const chains = buildScriptChains(currentColl, sendFolders);
-
-      // 1. Pre Request chain. An error stops the chain AND the send (like the workflow runner):
-      // a failed encryption / signing script must never let the plain request go out.
-      const beforeResult = await runPreRequestChain(chains.pre_request, execReq, currentVars, {
-        context: scriptContext,
-      });
-      setHookLogs(beforeResult.logs);
-      setHookTests(beforeResult.tests);
-      if (beforeResult.error) {
-        setStatusMessage(beforeResult.error);
+      if (result.outcome === 'blocked') {
+        setStatusMessage(result.error);
         setLastHttpResponse({
           status_code: 0,
           status_text: 'Pre-request Script Error',
@@ -1018,73 +966,19 @@ export const HttpRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
           response_size_bytes: 0,
           headers: {},
           body: '',
-          error: preRequestBlockedMessage(beforeResult.error),
+          error: preRequestBlockedMessage(result.error),
         }, endpoint.id);
         return;
       }
 
-      // 2. Apply inherited collection / folder settings (auth, headers, ...)
-      const finalReq = applyCollectionSettingsToHttp(
-        beforeResult.request,
-        mergeFolderSettings(currentColl?.settings, sendFolders, endpoint.folder_id),
-        beforeResult.variables
-      );
+      setHookTests(result.tests);
+      setHookLogs(result.logs);
+      setHookVariableOverrides(result.variables);
 
-      const resolvedUrl = normalizeSubstitutedHttpUrl(
-        substituteVariables(finalReq.url, beforeResult.variables)
-      );
-      const resolvedHeaders: Record<string, string> = {};
-      for (const [k, v] of Object.entries(finalReq.headers)) {
-        resolvedHeaders[substituteVariables(k, beforeResult.variables)] = substituteVariables(v, beforeResult.variables);
-      }
-      const resolvedQueryParams = finalReq.query_params.map(
-        ([k, v]) => [substituteVariables(k, beforeResult.variables), substituteVariables(v, beforeResult.variables)] as [string, string]
-      );
-
-      setExecutedRequest(endpoint.id, {
-        timestamp: new Date().toISOString(),
-        protocol: 'http',
-        http: {
-          url: resolvedUrl,
-          method: finalReq.method,
-          headers: resolvedHeaders,
-          queryParams: resolvedQueryParams,
-          body: finalReq.body,
-          bodyType: finalReq.body_type,
-          ...bodyBeforeScriptsMeta(execReq, finalReq),
-        },
-      });
-
-      // 3. Execute HTTP Request
-      const wireResp = await executeNativeHttp(finalReq, beforeResult.variables);
-
-      // 4. Run Before-response Hook: may rewrite the response before anyone sees it
-      const beforeResResult = await runBeforeResponseChain(
-        chains.before_response,
-        finalReq,
-        wireResp,
-        beforeResult.variables,
-        { context: scriptContext }
-      );
-      const resp = beforeResResult.response;
-      setLastHttpResponse(withOriginalResponse(wireResp, beforeResResult), endpoint.id);
-
-      // 5. Run Post-response Hook (After) on the modified response
-      const afterResult = await runPostResponseChain(
-        chains.post_response,
-        finalReq,
-        resp,
-        beforeResResult.variables,
-        { context: scriptContext }
-      );
-      setHookTests([...beforeResult.tests, ...beforeResResult.tests, ...afterResult.tests]);
-      setHookLogs((prev) => [...prev, ...beforeResResult.logs, ...afterResult.logs]);
-      setHookVariableOverrides(afterResult.variables);
-
-      // Sync variables modified by pm.environment.set to the active environment (Bug 2 Fix)
+      // Sync variables modified by pm.environment.set to the active environment
       const syncRes = await syncEnvironmentVariables(
         currentVars,
-        afterResult.variables,
+        result.variables,
         activeEnvironmentId,
         {
           get: (path) => apiRequest(path),
@@ -1096,22 +990,21 @@ export const HttpRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
         queryClient.invalidateQueries({ queryKey: ['variables', activeEnvironmentId] });
       }
       // A script error wins over the "saved to environment" notice.
-      const scriptError = beforeResResult.error || afterResult.error;
-      if (scriptError) {
-        setStatusMessage(scriptError);
+      if (result.scriptError) {
+        setStatusMessage(result.scriptError);
       } else if (syncRes.syncedCount > 0) {
         setStatusMessage(`Saved ${syncRes.syncedKeys.join(', ')} to environment`);
       }
     } catch (err: any) {
-       setLastHttpResponse({
+      setLastHttpResponse({
         status_code: 0,
         status_text: 'Execution Failed',
         response_time_ms: 0,
         response_size_bytes: 0,
         headers: {},
         body: '',
-         error: err.message,
-       }, endpoint.id);
+        error: err.message,
+      }, endpoint.id);
     } finally {
       setSending(false);
       setEndpointExecuting(endpoint.id, false);

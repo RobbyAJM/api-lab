@@ -196,6 +196,10 @@ jobs:
             exit 1
           fi
 
+      - name: Build MCP sidecar
+        shell: bash
+        run: node scripts/build-mcp-sidecar.mjs --target "${{ matrix.target }}"
+
       - name: Build desktop bundles
         working-directory: apps/desktop
         shell: bash
@@ -213,6 +217,7 @@ jobs:
             --target "${{ matrix.target }}" \
             --bundles "${{ matrix.bundles }}" \
             --features desktop \
+            --config src-tauri/tauri.sidecar.conf.json \
             --config "{\"version\":\"${VERSION}\",\"bundle\":{\"createUpdaterArtifacts\":true}}"
 
       - name: Create macOS DMG

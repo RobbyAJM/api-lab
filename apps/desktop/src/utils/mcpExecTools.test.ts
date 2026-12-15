@@ -1,0 +1,374 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import type { GrpcExecutionRequest, HttpExecutionRequest, HttpExecutionResponse } from '@api-lab/api-types';
+import {
+  applyHttpOverrides,
+  createExecTools,
+  maskSecrets,
+  redactUnlessTemplate,
+  secretValues,
+  shapeBody,
+  unresolvedVariables,
+  type ExecToolDeps,
+} from './mcpExecTools.ts';
+import { dispatchMcpCall, validateArguments } from './mcpTools.ts';
+import { httpDraftFromConfig } from './requestPipeline.ts';
+import { MASKED } from './mcpRedact.ts';
+
+const now = '2026-12-10T00:00:00Z';
+const collection = {
+  id: 'c1',
+  workspace_id: 'w1',
+  name: 'Shop',
+  sort_order: 0,
+  created_at: now,
+  updated_at: now,
+  settings: { auth: { auth_type: 'bearer', token: '{{API_TOKEN}}' }, headers: [{ key: 'X-Team', value: 'core', enabled: true }] },
+};
+const endpoints: Record<string, any> = {
+  e1: {
+    id: 'e1',
+    name: 'Create order',
+    collection_id: 'c1',
+    folder_id: null,
+    protocol: 'http',
+    version: 1,
+    created_at: now,
+    updated_at: now,
+    sort_order: 0,
+    config: {
+      method: 'POST',
+      url: '{{BASE}}/orders/:id',
+      path_variables: [['id', '7', '', true]],
+      headers_list: [['Accept', 'application/json', '', true]],
+      body_type: 'json',
+      body: '{"qty": 1}',
+      auth: { auth_type: 'inherit' },
+      pre_request_script: "pm.request.headers.set('X-Pre', '1');",
+      post_response_script:
+        "pm.test('created', () => pm.response.to.have.status(201)); pm.environment.set('ORDER_ID', String(pm.response.json().id)); pm.environment.set('SESSION_TOKEN', 'sess-abcdef'); console.log('token ' + pm.environment.get('API_TOKEN'));",
+    },
+  },
+  g1: {
+    id: 'g1',
+    name: 'Get quote',
+    collection_id: 'c1',
+    folder_id: null,
+    protocol: 'grpc',
+    version: 1,
+    created_at: now,
+    updated_at: now,
+    sort_order: 0,
+    config: { server_address: 'localhost:50051', service: 'shop.Quotes', method: 'Get', payload: { sku: 'a' }, auth: { auth_type: 'inherit' } },
+  },
+  s1: {
+    id: 's1',
+    name: 'Watch',
+    collection_id: 'c1',
+    folder_id: null,
+    protocol: 'grpc',
+    config: { service: 'shop.Quotes', method: 'Watch', stream_type: 'omni_stream' },
+  },
+  f1: { id: 'f1', name: 'Logon', collection_id: 'c1', folder_id: null, protocol: 'fix', config: {} },
+};
+
+function makeDeps(overrides: Partial<ExecToolDeps> = {}) {
+  const log: string[] = [];
+  const httpCalls: Array<{ req: HttpExecutionRequest; vars: Record<string, string> }> = [];
+  const grpcCalls: GrpcExecutionRequest[] = [];
+  const envWrites: Array<{ method: string; path: string; body: any }> = [];
+  const responses: Record<string, any> = {};
+  const executed: Record<string, any> = {};
+  const deps: ExecToolDeps = {
+    get: async <T,>(path: string) => {
+      const routes: Record<string, unknown> = {
+        '/collections/c1': collection,
+        '/collections/c1/folders': [],
+        '/environments/env1/variables': [
+          { id: 'v1', environment_id: 'env1', key: 'BASE', value: 'https://shop.test', is_sensitive: false, local_value: null },
+          { id: 'v2', environment_id: 'env1', key: 'API_TOKEN', value: 'tok-secret-123', is_sensitive: true, local_value: null },
+        ],
+        ...Object.fromEntries(Object.entries(endpoints).map(([id, ep]) => [`/endpoints/${id}`, ep])),
+      };
+      if (!(path in routes)) throw new Error(`HTTP 404 ${path}`);
+      return routes[path] as T;
+    },
+    envApi: {
+      get: async (path: string) => {
+        envWrites.push({ method: 'GET', path, body: null });
+        return [] as any;
+      },
+      post: async (path: string, body: any) => {
+        envWrites.push({ method: 'POST', path, body });
+        return {} as any;
+      },
+      put: async (path: string, body: any) => {
+        envWrites.push({ method: 'PUT', path, body });
+        return {} as any;
+      },
+    },
+    isSignedIn: () => true,
+    getActiveEnvironmentId: () => 'env1',
+    executeHttp: async (req, vars) => {
+      httpCalls.push({ req, vars });
+      return {
+        status_code: 201,
+        status_text: 'Created',
+        response_time_ms: 12,
+        response_size_bytes: 40,
+        headers: { 'content-type': 'application/json', 'set-cookie': 'sid=abc' },
+        body: '{"id": 99, "echo": "tok-secret-123"}',
+      } satisfies HttpExecutionResponse;
+    },
+    executeGrpc: async (req) => {
+      grpcCalls.push(req);
+      return { status_code: 0, status_message: 'OK', response_time_ms: 3, response_size_bytes: 9, metadata: {}, body: { price: 5 } };
+    },
+    discoverGrpc: async (req) => ({
+      services: [
+        {
+          name: 'shop.Quotes',
+          methods: [
+            { name: 'Get', input_type: 'GetReq', output_type: 'Quote', request_fields: [{ name: 'sku', field_type: 'string' }] },
+            { name: 'Watch', input_type: 'W', output_type: 'Quote', is_server_streaming: true },
+          ],
+        },
+      ],
+      error: req.server_address === 'down:1' ? 'unavailable' : undefined,
+    }),
+    sampleGrpc: async (req) => ({ payload: { sku: '' }, enums: {}, error: req.method === 'Nope' ? 'no such method' : undefined }),
+    sink: {
+      executing: (id, on) => log.push(`executing:${id}:${on}`),
+      executed: (id, meta) => {
+        executed[id] = meta;
+        log.push(`executed:${id}`);
+      },
+      httpResponse: (id, r) => {
+        responses[id] = r;
+        log.push(`response:${id}:${r.status_code}`);
+      },
+      grpcResponse: (id, r) => {
+        responses[id] = r;
+        log.push(`response:${id}:${r.status_code}`);
+      },
+    },
+    getLastResponse: (id) => ({ executed: executed[id] ?? null, http: responses[id]?.headers ? responses[id] : null, grpc: responses[id]?.metadata ? responses[id] : null }),
+    onEnvironmentChanged: (id) => log.push(`env-changed:${id}`),
+    ...overrides,
+  };
+  return { deps, log, httpCalls, grpcCalls, envWrites };
+}
+
+async function ok(deps: ExecToolDeps, tool: string, args: Record<string, unknown>): Promise<any> {
+  const outcome = await dispatchMcpCall(createExecTools(deps), { tool, arguments: args });
+  assert.equal(outcome.status, 'ok', outcome.status === 'error' ? outcome.message : '');
+  return (outcome as { value: unknown }).value;
+}
+
+async function fails(deps: ExecToolDeps, tool: string, args: Record<string, unknown>): Promise<string> {
+  const outcome = await dispatchMcpCall(createExecTools(deps), { tool, arguments: args });
+  assert.equal(outcome.status, 'error');
+  return (outcome as { message: string }).message;
+}
+
+test('send_endpoint runs the full pipeline and masks secrets', async () => {
+  const { deps, log, httpCalls, envWrites } = makeDeps();
+  const out = await ok(deps, 'send_endpoint', { endpoint_id: 'e1' });
+  assert.equal(out.outcome, 'sent');
+  // Sent as the editor would: path var filled, inherited auth + header, pre-request header.
+  const sent = httpCalls[0].req;
+  assert.equal(sent.url, '{{BASE}}/orders/7');
+  assert.equal(sent.headers['X-Team'], 'core');
+  assert.equal(sent.headers['X-Pre'], '1');
+  assert.equal(sent.headers.Authorization, 'Bearer tok-secret-123');
+  assert.equal(httpCalls[0].vars.API_TOKEN, 'tok-secret-123');
+
+  assert.equal(out.request.url, 'https://shop.test/orders/7');
+  assert.equal(out.request.headers.Authorization, '[redacted]');
+  assert.equal(out.response.status_code, 201);
+  assert.equal(out.response.headers['set-cookie'], '[redacted]');
+  assert.deepEqual(out.response.body.json, { id: 99, echo: MASKED });
+  assert.deepEqual(out.tests, [{ name: 'created', status: 'pass' }]);
+  assert.equal(out.tests_failed, 0);
+  assert.deepEqual(out.logs, [`token ${MASKED}`]);
+  assert.deepEqual(out.environment.variables_set, { ORDER_ID: '99', SESSION_TOKEN: MASKED });
+  assert.ok(!JSON.stringify(out).includes('tok-secret'));
+  assert.ok(!JSON.stringify(out).includes('sess-abcdef'));
+  // Synced to the environment like a UI send, and shown in the endpoint tab.
+  assert.ok(envWrites.some((w) => w.method === 'POST' && w.body?.key === 'ORDER_ID'));
+  assert.ok(log.includes('env-changed:env1'));
+  assert.deepEqual(log.filter((l) => !l.startsWith('env')), [
+    'executing:e1:true',
+    'executed:e1',
+    'executed:e1',
+    'response:e1:201',
+    'executing:e1:false',
+  ]);
+});
+
+test('send_endpoint options: overrides, no scripts, no sync', async () => {
+  const { deps, httpCalls, envWrites } = makeDeps();
+  const out = await ok(deps, 'send_endpoint', {
+    endpoint_id: 'e1',
+    run_scripts: false,
+    sync_environment: false,
+    overrides: { method: 'put', headers: { accept: null, 'X-New': 'y' }, query: { dry: '1' }, path_variables: { id: '8' }, body: { qty: 3 } },
+  });
+  const sent = httpCalls[0].req;
+  assert.equal(sent.method, 'PUT');
+  assert.equal(sent.url, '{{BASE}}/orders/8');
+  assert.equal(sent.headers.Accept, undefined);
+  assert.equal(sent.headers['X-New'], 'y');
+  assert.equal(sent.headers['X-Pre'], undefined);
+  assert.deepEqual(sent.query_params, [['dry', '1']]);
+  assert.deepEqual(JSON.parse(sent.body!), { qty: 3 });
+  assert.deepEqual(out.tests, []);
+  assert.equal(envWrites.length, 0);
+});
+
+test('send_endpoint reports blocked and failed sends', async () => {
+  const blocked = makeDeps();
+  endpoints.e1.config.pre_request_script = "throw new Error('missing key')";
+  try {
+    const out = await ok(blocked.deps, 'send_endpoint', { endpoint_id: 'e1' });
+    assert.equal(out.outcome, 'blocked');
+    assert.match(out.error, /missing key/);
+    assert.equal(blocked.httpCalls.length, 0);
+  } finally {
+    endpoints.e1.config.pre_request_script = "pm.request.headers.set('X-Pre', '1');";
+  }
+  const failed = makeDeps({
+    executeHttp: async () => {
+      throw new Error('connection refused tok-secret-123');
+    },
+  });
+  const out = await ok(failed.deps, 'send_endpoint', { endpoint_id: 'e1' });
+  assert.equal(out.outcome, 'failed');
+  assert.equal(out.error, `connection refused ${MASKED}`);
+  assert.ok(failed.log.includes('executing:e1:false'));
+});
+
+test('send_endpoint gRPC unary, and refusals for streams and FIX', async () => {
+  const { deps, grpcCalls } = makeDeps();
+  const out = await ok(deps, 'send_endpoint', { endpoint_id: 'g1', overrides: { payload: { sku: 'b' } } });
+  assert.equal(out.outcome, 'sent');
+  assert.deepEqual(grpcCalls[0].payload, { sku: 'b' });
+  assert.equal(grpcCalls[0].metadata.authorization, 'Bearer tok-secret-123');
+  assert.deepEqual(out.response.body.json, { price: 5 });
+  assert.equal(out.request.metadata.authorization, '[redacted]');
+  assert.match(await fails(deps, 'send_endpoint', { endpoint_id: 's1' }), /streaming/);
+  assert.match(await fails(deps, 'send_endpoint', { endpoint_id: 'f1' }), /FIX/);
+  assert.match(await fails(deps, 'send_endpoint', { endpoint_id: 'e1', overrides: { header: {} } }), /overrides: unknown argument: header/);
+});
+
+test('send_http_request: ad-hoc, with and without inheritance', async () => {
+  const { deps, httpCalls } = makeDeps();
+  await ok(deps, 'send_http_request', { url: '{{BASE}}/ping', query: { a: '1' } });
+  assert.equal(httpCalls[0].req.method, 'GET');
+  assert.equal(httpCalls[0].req.body, undefined);
+  assert.equal(httpCalls[0].req.headers.Authorization, undefined);
+  assert.deepEqual(httpCalls[0].req.query_params, [['a', '1']]);
+  await ok(deps, 'send_http_request', { method: 'post', url: '{{BASE}}/x', body: { a: 1 }, inherit_from: { collection_id: 'c1' } });
+  assert.equal(httpCalls[1].req.headers.Authorization, 'Bearer tok-secret-123');
+  assert.equal(httpCalls[1].req.body_type, 'json');
+  assert.match(
+    await fails(deps, 'send_http_request', { url: 'x', inherit_from: { collection_id: 'c1', folder_id: 'nope' } }),
+    /not in collection/
+  );
+});
+
+test('ad-hoc tools work signed out unless they need server data', async () => {
+  const { deps, httpCalls } = makeDeps({ isSignedIn: () => false });
+  const out = await ok(deps, 'send_http_request', { url: 'http://127.0.0.1:9/x' });
+  assert.equal(out.outcome, 'sent');
+  assert.equal(out.environment_id, null);
+  assert.deepEqual(httpCalls[0].vars, {});
+  assert.match(await fails(deps, 'send_http_request', { url: 'x', environment_id: 'env1' }), /Not signed in/);
+  assert.match(await fails(deps, 'send_http_request', { url: 'x', inherit_from: { collection_id: 'c1' } }), /Not signed in/);
+  assert.match(await fails(deps, 'send_endpoint', { endpoint_id: 'e1' }), /Not signed in/);
+  assert.equal((await ok(deps, 'resolve_template', { text: '{{A}}' })).resolved, '{{A}}');
+  assert.equal((await ok(deps, 'grpc_discover_services', { server_address: 'x:1' })).services.length, 1);
+});
+
+test('send_grpc_request', async () => {
+  const { deps, grpcCalls } = makeDeps();
+  await ok(deps, 'send_grpc_request', { server_address: 'api.test:443', service: 's.S', method: 'M', payload: '{"a":1}' });
+  assert.equal(grpcCalls[0].use_tls, true);
+  assert.deepEqual(grpcCalls[0].payload, { a: 1 });
+  assert.match(await fails(deps, 'send_grpc_request', { server_address: 'x:1', service: 's', method: 'm', payload: '{bad' }), /not valid JSON/);
+});
+
+test('get_last_response returns what the tab shows', async () => {
+  const { deps } = makeDeps();
+  assert.equal((await ok(deps, 'get_last_response', { endpoint_id: 'e1' })).response, null);
+  await ok(deps, 'send_endpoint', { endpoint_id: 'e1', sync_environment: false });
+  const last = await ok(deps, 'get_last_response', { endpoint_id: 'e1' });
+  assert.equal(last.response.status_code, 201);
+  assert.equal(last.request.method, 'POST');
+  assert.ok(!JSON.stringify(last).includes('tok-secret'));
+});
+
+test('resolve_template keeps secrets as references', async () => {
+  const { deps } = makeDeps();
+  const out = await ok(deps, 'resolve_template', { text: '{{BASE}}/a?k={{API_TOKEN}}&x={{MISSING}}' });
+  assert.equal(out.resolved, 'https://shop.test/a?k={{API_TOKEN}}&x={{MISSING}}');
+  assert.deepEqual(out.masked, ['API_TOKEN']);
+  assert.deepEqual(out.unresolved, ['MISSING']);
+});
+
+test('export_curl with inherited auth, templated or resolved', async () => {
+  const { deps } = makeDeps();
+  const raw = await ok(deps, 'export_curl', { endpoint_id: 'e1' });
+  assert.match(raw.command, /^curl -X POST '\{\{BASE\}\}\/orders\/7'/);
+  assert.match(raw.command, /-H 'Authorization: Bearer \{\{API_TOKEN\}\}'/);
+  assert.match(raw.command, /-H 'X-Team: core'/);
+  assert.deepEqual(raw.unresolved.sort(), ['API_TOKEN', 'BASE']);
+  const resolved = await ok(deps, 'export_curl', { endpoint_id: 'e1', resolve: true });
+  assert.match(resolved.command, /'https:\/\/shop\.test\/orders\/7'/);
+  assert.match(resolved.command, /Bearer \{\{API_TOKEN\}\}/);
+  assert.match(await fails(deps, 'export_curl', { endpoint_id: 'g1' }), /HTTP endpoints only/);
+  assert.equal(redactUnlessTemplate('Authorization', 'Bearer {{T}}'), 'Bearer {{T}}');
+  assert.equal(redactUnlessTemplate('Authorization', 'Bearer sk_live_1'), 'Bearer [redacted]');
+  assert.equal(redactUnlessTemplate('X-Api-Key', 'abc'), '[redacted]');
+  assert.equal(redactUnlessTemplate('Accept', 'abc'), 'abc');
+});
+
+test('gRPC reflection and sample payloads', async () => {
+  const { deps } = makeDeps();
+  const services = await ok(deps, 'grpc_discover_services', { endpoint_id: 'g1' });
+  assert.equal(services.server_address, 'localhost:50051');
+  assert.deepEqual(services.services[0].methods.map((m: any) => [m.name, m.stream_type]), [
+    ['Get', 'unary'],
+    ['Watch', 'omni_stream'],
+  ]);
+  assert.match(await fails(deps, 'grpc_discover_services', { server_address: 'down:1' }), /Reflection failed: unavailable/);
+  assert.match(await fails(deps, 'grpc_discover_services', {}), /endpoint_id or server_address/);
+  const sample = await ok(deps, 'grpc_sample_payload', { endpoint_id: 'g1' });
+  assert.deepEqual(sample, { service: 'shop.Quotes', method: 'Get', payload: { sku: '' }, enums: {} });
+  assert.match(await fails(deps, 'grpc_sample_payload', { server_address: 'x:1', service: 's', method: 'Nope' }), /no such method/);
+});
+
+test('helpers', () => {
+  const draft = applyHttpOverrides(httpDraftFromConfig({ url: 'https://x.test/a?old=1', headers_list: [['A', '1', '', true], ['a', '2', '', true]] }), {
+    url: 'https://x.test/b?new=2',
+    headers: { a: '3' },
+  });
+  assert.deepEqual(draft.queryParams.map((r) => [r[0], r[1]]), [['new', '2']]);
+  assert.deepEqual(draft.headers, [['A', '3', '', true]]);
+
+  assert.deepEqual(secretValues(new Set(['K']), { K: 'abcd', SHORT_TOKEN: 'abc', API_TOKEN: 'longer-value', PLAIN: 'visible' }), [
+    'longer-value',
+    'abcd',
+  ]);
+  assert.deepEqual(maskSecrets({ a: ['x abcd y'] }, ['abcd']), { a: [`x ${MASKED} y`] });
+  assert.deepEqual(unresolvedVariables('{{A}} {{ B }} {{A}}'), ['A', 'B']);
+
+  const big = shapeBody('x'.repeat(300), 'text/plain', 256);
+  assert.equal(big.truncated, true);
+  assert.equal(big.text?.length, 256);
+  assert.equal(shapeBody('PNG...', 'image/png', 256).binary, true);
+  assert.deepEqual(shapeBody('[1]', null, 256).json, [1]);
+  assert.equal(shapeBody('{not json', 'application/json', 256).text, '{not json');
+
+  assert.equal(validateArguments({ type: 'object', properties: { o: { type: 'object', properties: { a: { type: 'string' } } } } }, { o: { a: 1 } }), 'o: argument a must be string');
+});

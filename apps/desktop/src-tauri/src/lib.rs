@@ -2,6 +2,9 @@ pub mod fix_runner;
 pub mod grpc_runner;
 pub mod http_runner;
 pub mod logging;
+pub mod mcp;
+#[cfg(feature = "desktop")]
+mod mcp_commands;
 pub mod redact;
 
 use std::collections::HashMap;
@@ -440,6 +443,7 @@ pub fn run() {
             use tauri::Manager;
             let logging_state = commands::setup_logging(app);
             app.manage(logging_state);
+            app.manage(mcp_commands::setup_mcp(app));
             if let Err(error) = app
                 .handle()
                 .plugin(tauri_plugin_updater::Builder::new().build())
@@ -473,10 +477,26 @@ pub fn run() {
             set_verbose_logging,
             read_log_tail,
             get_system_info,
-            open_devtools
+            open_devtools,
+            mcp_commands::mcp_get_status,
+            mcp_commands::mcp_set_enabled,
+            mcp_commands::mcp_set_permissions,
+            mcp_commands::mcp_resolve_approval,
+            mcp_commands::mcp_confirm,
+            mcp_commands::mcp_get_token,
+            mcp_commands::mcp_rotate_token,
+            mcp_commands::mcp_register_tools,
+            mcp_commands::mcp_tool_result,
+            mcp_commands::mcp_get_activity,
+            mcp_commands::mcp_clear_activity
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|app, event| {
+            if let tauri::RunEvent::Exit = event {
+                mcp_commands::on_exit(app);
+            }
+        });
 }
 
 #[cfg(not(feature = "desktop"))]

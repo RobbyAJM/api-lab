@@ -95,6 +95,7 @@ export type AppSettingsTab =
   | 'general'
   | 'shortcuts'
   | 'update'
+  | 'mcp'
   | 'diagnostics';
 
 interface AppState {
@@ -395,7 +396,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     })),
   appSettingsTab:
     typeof window !== 'undefined' &&
-    ['profile', 'security', 'appearance', 'general', 'shortcuts', 'update', 'diagnostics'].includes(
+    ['profile', 'security', 'appearance', 'general', 'shortcuts', 'update', 'mcp', 'diagnostics'].includes(
       localStorage.getItem('api_lab_settings_section') || ''
     )
       ? (localStorage.getItem('api_lab_settings_section') as AppSettingsTab)
