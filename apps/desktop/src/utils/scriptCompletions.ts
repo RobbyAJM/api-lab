@@ -110,7 +110,7 @@ function variableStore(root: 'pm.variables' | 'pm.environment', scope: string): 
     { path: `${root}.set`, kind: 'method', signature: 'set(key: string, value: any): void', doc: `Writes a variable as a string; persisted to the ${scope}.` },
     { path: `${root}.has`, kind: 'method', signature: 'has(key: string): boolean', doc: 'True when the variable is defined.' },
     { path: `${root}.toObject`, kind: 'method', signature: 'toObject(): Record<string, string>', doc: 'Copy of every variable as a plain object.' },
-    { path: `${root}.replaceIn`, kind: 'method', signature: 'replaceIn(text: string): string', doc: 'Resolves {{NAME}} like the sender does; unknown names stay as-is. Use before encrypting a body.', contexts: HOOK },
+    { path: `${root}.replaceIn`, kind: 'method', signature: 'replaceIn(text: string): string', doc: 'Resolves {{NAME}} like the sender does (workflow runs also resolve references nested in values); unknown names stay as-is. Use before encrypting a body.', contexts: HOOK },
   ];
 }
 
@@ -207,7 +207,7 @@ export const BUILTIN_SCRIPT_COMPLETIONS: readonly ScriptCompletionEntry[] = [
   ...variableStore('pm.environment', 'active environment'),
   { path: 'pm.workflow', kind: 'namespace', signature: 'pm.workflow', doc: 'Workflow runtime API (workflow scripts only).', contexts: WORKFLOW },
   { path: 'pm.workflow.variables', kind: 'namespace', signature: 'pm.workflow.variables', doc: 'Workflow variables. Persistent ones set here are saved into the workflow after the run.', contexts: WORKFLOW },
-  { path: 'pm.workflow.variables.get', kind: 'method', signature: 'get(key: string): string | undefined', doc: 'Current in-run value of a workflow variable.', contexts: WORKFLOW },
+  { path: 'pm.workflow.variables.get', kind: 'method', signature: 'get(key: string): string | undefined', doc: 'Current in-run value of a workflow variable, with {{NAME}} references inside it resolved.', contexts: WORKFLOW },
   { path: 'pm.workflow.variables.set', kind: 'method', signature: 'set(key: string, value: any): void', doc: 'Sets a workflow variable for the rest of the run. Persistent variables keep the value for the next run; a script write wins over the per-run rule.', contexts: WORKFLOW },
   { path: 'pm.workflow.variables.has', kind: 'method', signature: 'has(key: string): boolean', doc: 'True when the variable is defined in this run.', contexts: WORKFLOW },
   { path: 'pm.workflow.variables.toObject', kind: 'method', signature: 'toObject(): Record<string, string>', doc: 'Copy of every in-run variable as a plain object.', contexts: WORKFLOW },

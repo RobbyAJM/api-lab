@@ -332,40 +332,90 @@ export function buildMergedVariableMap(ctx: WorkflowExpressionContext): Record<s
  * A resolved string that itself contains placeholders (a variable built from other variables,
  * e.g. Start variable `PHONE = +62812{{ITERATION}}`) is expanded too, up to
  * WORKFLOW_TEMPLATE_MAX_DEPTH levels. A reference cycle is left as the literal placeholder.
+ * Nested expansion larger than WORKFLOW_TEMPLATE_MAX_NESTED_CHARS throws.
  */
-export function interpolateWorkflowTemplate(
+export function interpolateWorkflowTemplate(input: string, ctx: WorkflowExpressionContext): string {
+  return interpolateTemplateAt(
+    input,
+    (expr) => resolveWorkflowValue(expr, ctx),
+    0,
+    new Set(),
+    { remaining: WORKFLOW_TEMPLATE_MAX_NESTED_CHARS }
+  );
+}
+
+/** How many levels of `{{var}}` references inside variable values are expanded. */
+export const WORKFLOW_TEMPLATE_MAX_DEPTH = 8;
+
+/**
+ * Upper bound on the characters one template takes in from values resolved inside other values.
+ * Distinct variables that each repeat the previous one several times grow exponentially within
+ * the depth limit, and the cycle guard does not catch them. Values resolved directly from the
+ * template (e.g. a large extracted response body) do not count.
+ */
+export const WORKFLOW_TEMPLATE_MAX_NESTED_CHARS = 16 * 1024 * 1024;
+
+function interpolateTemplateAt(
   input: string,
-  ctx: WorkflowExpressionContext,
-  depth = 0,
-  resolving: ReadonlySet<string> = new Set()
+  resolve: (expr: string) => any,
+  depth: number,
+  resolving: ReadonlySet<string>,
+  budget: { remaining: number }
 ): string {
   if (!input || !input.includes('{{')) return input;
   return input.replace(/\{\{\s*([^}]+?)\s*\}\}/g, (fullMatch, rawExpr: string) => {
     const exprKey = rawExpr.trim();
     if (resolving.has(exprKey)) return fullMatch;
-    const val = resolveWorkflowValue(rawExpr, ctx);
+    const val = resolve(rawExpr);
     if (val === undefined || val === null) {
       return fullMatch;
     }
+    let text: string;
     if (typeof val === 'object') {
       try {
-        return JSON.stringify(val);
+        text = JSON.stringify(val);
       } catch {
-        return String(val);
+        text = String(val);
+      }
+    } else {
+      text = String(val);
+    }
+    if (depth > 0) {
+      budget.remaining -= text.length;
+      if (budget.remaining < 0) {
+        throw new Error(
+          `Variable expansion is larger than ${WORKFLOW_TEMPLATE_MAX_NESTED_CHARS} characters; check for variables that repeat other variables`
+        );
       }
     }
-    const text = String(val);
     if (typeof val !== 'string' || !text.includes('{{') || depth >= WORKFLOW_TEMPLATE_MAX_DEPTH) {
       return text;
     }
     const nested = new Set(resolving);
     nested.add(exprKey);
-    return interpolateWorkflowTemplate(text, ctx, depth + 1, nested);
+    return interpolateTemplateAt(text, resolve, depth + 1, nested, budget);
   });
 }
 
-/** How many levels of `{{var}}` references inside variable values are expanded. */
-export const WORKFLOW_TEMPLATE_MAX_DEPTH = 8;
+/**
+ * Expands `{{...}}` in `text` against a flat variable map only (no node outputs), including
+ * references nested inside variable values. `selfKey` is the variable `text` was read from, so
+ * a value that references itself stays literal at the first level, like `{{selfKey}}` would.
+ */
+export function expandWorkflowVariables(
+  text: string,
+  variables: Record<string, string>,
+  selfKey?: string
+): string {
+  const ctx: WorkflowExpressionContext = { env: variables, variables, nodes: {} };
+  // Plain names come from the map first, so `{{trigger}}` / `{{prev}}` read a variable of that
+  // name (as the sender does) instead of a node-output selector that has no output here.
+  const resolve = (expr: string) => lookupVariable(expr.trim(), ctx) ?? resolveWorkflowValue(expr, ctx);
+  const resolving = selfKey === undefined ? new Set<string>() : new Set([selfKey]);
+  return interpolateTemplateAt(text, resolve, 0, resolving, {
+    remaining: WORKFLOW_TEMPLATE_MAX_NESTED_CHARS,
+  });
+}
 
 export function interpolateWorkflowJson(
   val: any,

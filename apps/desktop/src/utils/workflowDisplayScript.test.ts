@@ -101,6 +101,36 @@ describe('workflowDisplayScript', () => {
     assert.deepEqual(result.workflowUpdates, { seen: 'yes' });
   });
 
+  it('shows variables built from other variables with the references resolved', async () => {
+    const nestedCtx: WorkflowExpressionContext = {
+      env: { DOMAIN: 'harakirimail.com' },
+      variables: {
+        ITERATION: '7',
+        EMAIL: 'testqa_bejo{{ITERATION}}@{{DOMAIN}}',
+        LOGIN: '676849',
+      },
+      nodes: {},
+    };
+    const script = `
+      pm.workflow.display.show('Email', pm.workflow.variables.get('EMAIL'));
+      pm.workflow.display.show('Env Email', pm.environment.get('EMAIL'));
+      pm.workflow.display.show('Login', pm.workflow.variables.get('LOGIN'));
+      pm.workflow.display.show('Raw', pm.workflow.variables.toObject().EMAIL);
+    `;
+    const result = await executeDisplayScript({ script, prevOutput: loginOutput, ctx: nestedCtx });
+    assert.equal(result.error, undefined);
+    assert.deepEqual(
+      result.rows.map((r) => [r.label, r.value]),
+      [
+        ['Email', 'testqa_bejo7@harakirimail.com'],
+        ['Env Email', 'testqa_bejo7@harakirimail.com'],
+        ['Login', '676849'],
+        ['Raw', 'testqa_bejo{{ITERATION}}@{{DOMAIN}}'],
+      ]
+    );
+    assert.deepEqual(result.localUpdates, {}, 'reading never writes the expanded value back');
+  });
+
   it('returns no rows for an empty script', async () => {
     const result = await executeDisplayScript({ script: '   ', prevOutput: loginOutput, ctx });
     assert.deepEqual(result, { rows: [], logs: [], tests: [] });

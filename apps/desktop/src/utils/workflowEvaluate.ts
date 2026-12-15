@@ -5,7 +5,7 @@ import {
   type WorkflowExpressionContext,
   type WorkflowNodeOutput,
 } from './workflowExpressions.ts';
-import { createPmWorkflowApi } from './workflowScriptApi.ts';
+import { createPmWorkflowApi, readExpandedVariable } from './workflowScriptApi.ts';
 import type { WorkflowAssertionResult } from './workflowAssertions.ts';
 
 export interface EvaluateNodeExecutionResult {
@@ -145,7 +145,7 @@ export async function executeEvaluateScript(params: {
   let currentAssertionCount = 0;
 
   const pmVariables = {
-    get: (key: string) => varMap[key],
+    get: (key: string) => readExpandedVariable(varMap, key),
     set: (key: string, val: any) => {
       const strVal = String(val);
       varMap[key] = strVal;
@@ -156,7 +156,7 @@ export async function executeEvaluateScript(params: {
   };
 
   const pmEnvironment = {
-    get: (key: string) => varMap[key],
+    get: (key: string) => readExpandedVariable(varMap, key),
     set: (key: string, val: any) => {
       const strVal = String(val);
       varMap[key] = strVal;
