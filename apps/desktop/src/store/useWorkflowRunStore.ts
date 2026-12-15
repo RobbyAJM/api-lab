@@ -115,6 +115,8 @@ interface WorkflowRunStore {
     mode: WorkflowRunMode;
     envVariables: Record<string, string>;
     adapter: WorkflowExecutorAdapter;
+    /** Run id to use (MCP tracks its runs by it); generated when omitted. */
+    runId?: string;
     onFinished?: (result: WorkflowRunResult) => void;
   }) => Promise<WorkflowRunResult>;
   stopRun: (workflowId: string) => void;
@@ -259,6 +261,7 @@ export const useWorkflowRunStore = create<WorkflowRunStore>((set, get) => ({
     mode,
     envVariables,
     adapter,
+    runId,
     onFinished,
   }) => {
     // Stop any previous active run for this workflow
@@ -429,6 +432,7 @@ export const useWorkflowRunStore = create<WorkflowRunStore>((set, get) => ({
 
     try {
       const result = await executeWorkflow(definition, {
+        runId,
         mode,
         envVariables,
         adapter,

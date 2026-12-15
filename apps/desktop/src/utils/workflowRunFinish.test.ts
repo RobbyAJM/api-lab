@@ -1,0 +1,107 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import type { WorkflowDefinition } from '@api-lab/api-types';
+import { environmentSyncLogLine, finishWorkflowRun, syncRunEnvironment } from './workflowRunFinish.ts';
+import type { WorkflowRunResult } from './workflowRunner.ts';
+
+const definition: WorkflowDefinition = { schema_version: 1, nodes: [], edges: [] };
+
+function result(environmentUpdates: Record<string, string> = {}): WorkflowRunResult {
+  return {
+    runId: 'run_1',
+    mode: 'test',
+    status: 'passed',
+    durationMs: 12,
+    totalSteps: 0,
+    passedAssertions: 0,
+    failedAssertions: 0,
+    steps: [],
+    variables: {},
+    variableEntries: {},
+    environmentUpdates,
+    persistentUpdates: [],
+    startedAt: '2026-12-15T00:00:00Z',
+    finishedAt: '2026-12-15T00:00:01Z',
+  };
+}
+
+function envApi(existing: Array<{ id: string; key: string; value: string }> = []) {
+  const calls: string[] = [];
+  return {
+    calls,
+    api: {
+      get: async <T,>(path: string) => {
+        calls.push(`GET ${path}`);
+        return existing as T;
+      },
+      post: async <T,>(path: string) => {
+        calls.push(`POST ${path}`);
+        return {} as T;
+      },
+      put: async <T,>(path: string) => {
+        calls.push(`PUT ${path}`);
+        return {} as T;
+      },
+    },
+  };
+}
+
+const snapshot = { workflowVersion: 3, workflowIsDraft: false, environmentId: 'env1', definition };
+
+test('finish: syncs pm.environment.set values and saves the run', async () => {
+  const env = envApi([{ id: 'v1', key: 'TOKEN', value: 'old' }]);
+  const saved: any[] = [];
+  const outcome = await finishWorkflowRun(
+    { workflowId: 'wf1', snapshot, environmentId: 'env1' },
+    result({ TOKEN: 'new', NEW_KEY: 'x' }),
+    { envApi: env.api, saveRun: async (id, payload) => (saved.push({ id, payload }), { id: 'hist-1' }) }
+  );
+  assert.deepEqual(outcome.environment.syncedKeys.sort(), ['NEW_KEY', 'TOKEN']);
+  assert.ok(env.calls.includes('PUT /variables/v1/local-value'));
+  assert.ok(env.calls.includes('POST /environments/env1/variables'));
+  assert.equal(outcome.saved, true);
+  assert.equal(outcome.savedRunId, 'hist-1');
+  assert.equal(saved[0].id, 'wf1');
+  assert.equal(saved[0].payload.status, 'passed');
+  assert.equal(saved[0].payload.workflow_version, 3);
+});
+
+test('finish: no environment, sync off, and failures are reported, never thrown', async () => {
+  const env = envApi();
+  assert.deepEqual(await syncRunEnvironment(result({ A: '1' }), { environmentId: null }, env.api), {
+    keys: ['A'],
+    syncedKeys: [],
+    skipped: 'no_environment',
+  });
+  assert.equal((await syncRunEnvironment(result({ A: '1' }), { environmentId: 'env1', syncEnvironment: false }, env.api)).skipped, 'disabled');
+  assert.deepEqual(await syncRunEnvironment(result(), { environmentId: 'env1' }, env.api), { keys: [], syncedKeys: [] });
+  assert.equal(env.calls.length, 0);
+
+  const failing = {
+    get: async () => {
+      throw new Error('offline');
+    },
+    post: async () => ({}) as any,
+    put: async () => ({}) as any,
+  };
+  const outcome = await finishWorkflowRun({ workflowId: 'wf1', snapshot, environmentId: 'env1' }, result({ A: '1' }), {
+    envApi: failing as any,
+    saveRun: async () => {
+      throw new Error('server down');
+    },
+  });
+  assert.equal(outcome.environment.error, 'offline');
+  assert.equal(outcome.saved, false);
+  assert.equal(outcome.saveError, 'server down');
+});
+
+test('finish: console lines match the editor', () => {
+  assert.equal(environmentSyncLogLine({ keys: [], syncedKeys: [] }), null);
+  assert.equal(environmentSyncLogLine({ keys: ['A'], syncedKeys: ['A'] }), null);
+  assert.deepEqual(environmentSyncLogLine({ keys: ['A', 'B'], syncedKeys: [], error: 'boom' }), {
+    level: 'error',
+    message: '[Env] Failed to sync environment variable(s) (A, B): boom',
+  });
+  assert.equal(environmentSyncLogLine({ keys: ['A'], syncedKeys: [], skipped: 'no_environment' })?.level, 'warn');
+  assert.equal(environmentSyncLogLine({ keys: ['A'], syncedKeys: [], skipped: 'disabled' }), null);
+});

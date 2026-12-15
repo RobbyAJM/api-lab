@@ -29,6 +29,11 @@ import {
 import type { QueryClient } from '@tanstack/react-query';
 import { createExecTools, type ExecToolDeps } from './mcpExecTools.ts';
 import { createWriteTools, type WriteToolDeps } from './mcpWriteTools.ts';
+import { createWorkflowTools, type WorkflowToolDeps } from './mcpWorkflowTools.ts';
+import { useWorkflowRunStore } from '../store/useWorkflowRunStore';
+import { createNativeWorkflowAdapter } from './workflowNativeAdapter';
+import { environmentSyncLogLine } from './workflowRunFinish.ts';
+import type { CollectionFolder, Environment } from '@api-lab/api-types';
 import { fetchSwaggerSpec } from './swaggerGenerator.ts';
 import {
   MCP_APPROVAL_CLOSED_EVENT,
@@ -155,12 +160,75 @@ function writeToolDeps(): WriteToolDeps {
   };
 }
 
+function workflowToolDeps(): WorkflowToolDeps {
+  const store = () => useAppStore.getState();
+  const runs = () => useWorkflowRunStore.getState();
+  const write = writeToolDeps();
+  return {
+    api: write.api,
+    isSignedIn: write.isSignedIn,
+    getActiveWorkspaceId: write.getActiveWorkspaceId,
+    getActiveEnvironmentId: write.getActiveEnvironmentId,
+    environmentName: (id) => {
+      const list = queryClient?.getQueryData<Environment[]>(['environments', store().activeWorkspaceId]);
+      return list?.find((e) => e.id === id)?.name ?? null;
+    },
+    clientVersion: getBuildTimeAppVersion,
+    isWorkflowDirty: (id) => store().isWorkflowDirty(id),
+    workflowChanged: (workflow) => {
+      queryClient?.setQueryData(['workflow', workflow.id], workflow);
+      if (store().openWorkflows.some((w) => w.id === workflow.id)) store().updateOpenWorkflow(workflow);
+    },
+    workflowRemoved: (id) => {
+      runs().stopRun(id);
+      if (store().openWorkflows.some((w) => w.id === id)) store().closeWorkflow(id, { skipRunningConfirmation: true });
+      queryClient?.removeQueries({ queryKey: ['workflow', id] });
+    },
+    invalidate: write.invalidate,
+    createAdapter: (workflowId) =>
+      createNativeWorkflowAdapter({
+        workflowId,
+        workspaceEndpoints: [],
+        workflowFiles: [],
+        collections: [],
+        getFoldersForCollection: async (collectionId) =>
+          queryClient?.getQueryData<CollectionFolder[]>(['folders', collectionId]) ??
+          apiRequest<CollectionFolder[]>(`/collections/${collectionId}/folders`),
+      }),
+    envApi: {
+      get: (path) => apiRequest(path),
+      post: (path, body) => apiRequest(path, { method: 'POST', body: JSON.stringify(body) }),
+      put: (path, body) => apiRequest(path, { method: 'PUT', body: JSON.stringify(body) }),
+    },
+    runs: {
+      start: (params) => runs().startRun(params),
+      stop: (id) => runs().stopRun(id),
+      isRunning: (id) => runs().isWorkflowRunning(id),
+      snapshot: (id) => runs().runs[id],
+      finished: (workflowId, environmentId, outcome) => {
+        const env = outcome.environment;
+        if (env.keys.length > 0 && !env.error && !env.skipped && environmentId) {
+          void queryClient?.invalidateQueries({ queryKey: ['variables', environmentId] });
+          const name =
+            queryClient
+              ?.getQueryData<Environment[]>(['environments', store().activeWorkspaceId])
+              ?.find((e) => e.id === environmentId)?.name ?? null;
+          runs().markEnvironmentVarsSynced(workflowId, env.keys, env.syncedKeys, name);
+        }
+        const line = environmentSyncLogLine(env);
+        if (line) runs().appendLog(workflowId, line.level, line.message);
+      },
+    },
+  };
+}
+
 export function buildMcpTools(): McpToolDefinition[] {
   return [
     ...createCoreTools({ getAppStatus: appStatusSnapshot }),
     ...createReadTools(readToolDeps()),
     ...createExecTools(execToolDeps()),
     ...createWriteTools(writeToolDeps()),
+    ...createWorkflowTools(workflowToolDeps()),
   ];
 }
 

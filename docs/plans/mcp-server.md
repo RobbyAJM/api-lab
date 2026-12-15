@@ -426,6 +426,50 @@ covered by unit tests against an in-memory API.
 Known limit: clients that cached `tools/list` see permission changes only after reconnecting
 (no `tools/list_changed` notification yet; Phase 5).
 
+### Phase 4 outcome (2026-12-15)
+
+Built:
+- `utils/workflowRunFinish.ts`: what happens after a run (environment sync of
+  `pm.environment.set` values, saving the run to history), moved out of the editor's Run
+  handler. The editor and `run_workflow` both call `finishWorkflowRun`, so a run from either
+  side is synced and recorded the same way. Persistent workflow variables stay with the caller.
+- `useWorkflowRunStore.startRun` takes an optional `runId`, so MCP can follow the run it started.
+- `utils/mcpWorkflowTools.ts`, 12 tools (§3.6):
+  - read: `list_workflows`, `get_workflow`, `validate_workflow`, `get_workflow_run`,
+    `list_workflow_runs`
+  - write: `create_workflow`, `update_workflow`, `duplicate_workflow`
+  - execute: `run_workflow`, `stop_workflow_run`
+  - destructive: `delete_workflow`, `clear_workflow_runs` (with `describe` for the prompt)
+- `run_workflow`:
+  - Starts the run through the run store with the native adapter, exactly like the Run button,
+    so the run shows live on the canvas and the user can stop it there.
+  - Runs the **saved** definition; a tab with unsaved edits is reported in `notes`.
+  - `wait` (default true) up to `wait_ms` (default 5 min, max 9.5 min; the tool's timeout is
+    10 min). A run not finished by then returns its live state; `wait: false` returns the
+    `run_id` at once. `live` mode requires `wait: false`.
+  - Result: status, assertion totals, every step in one line, failing steps with redacted
+    request, response excerpt (`max_body_bytes`), failed assertions and logs. Values of
+    sensitive environment variables are masked everywhere in it.
+  - Persistent variable changes are reported (`persistent_updates`), not written: an execute
+    tool does not change the workflow. Save them with `update_workflow`.
+  - Refuses to start a second run of a running workflow (the store would abort the first).
+- `validate_workflow` (`validateWorkflowDefinition`): node types, unique ids, labels, Loop
+  parents, every edge through the canvas's `validateWorkflowConnection` (ports, duplicates,
+  cycles), endpoint references against the workspace. Missing positions and edge ids are filled
+  in with a warning. `create_workflow` and `update_workflow` validate first and save nothing
+  when it fails.
+- `update_workflow` sends the version (conflicts reported) and is refused while the tab has
+  unsaved edits. Open editors pick up the saved change through the collab room
+  (`notify_saved`), like a save by another user.
+
+Tests: `workflowRunFinish.test.ts` (3) and `mcpWorkflowTools.test.ts` (10). The parity test
+runs the same definition through `run_workflow` and through `executeWorkflow` the way the store
+does for the editor, and compares status, assertions and every step. It also checks that an
+echoed token is masked and that the run is saved with the workflow version and environment.
+
+Not verified live: workflow runs against a real server (same blocker as Phase 3: the local
+server needs a real `ENV_ENCRYPTION_KEY`). No Rust changes in this phase.
+
 Each phase ships on its own branch and PR with a version bump (`pnpm run version:sync`, plus
 `Cargo.toml` workspace version), per AGENTS.md.
 
