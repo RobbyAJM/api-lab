@@ -272,6 +272,13 @@ fn leave_and_persist(
     collab_session_id: Uuid,
 ) {
     if let Some(job) = state.collab.leave(room, collab_session_id) {
+        spawn_persist(state, job);
+    }
+}
+
+/// Saves a closed room's multi-user edits in the background, logging the outcome.
+pub fn spawn_persist(state: &SharedState, job: crate::collab::PersistJob) {
+    {
         let state = state.clone();
         tokio::spawn(async move {
             let workflow_id = job.workflow_id;

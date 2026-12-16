@@ -519,6 +519,41 @@ test('run: tracked runs belong to the account that started them', async () => {
   assert.match(await h.callError('get_workflow_run', { run_id: 'run_1' }), /Unknown run/);
 });
 
+test('run: an account change before the finish writes nothing for the old account', async () => {
+  const h = harness();
+  const before = h.state.runs.wf1.length;
+  const release = h.hold();
+  await h.call('run_workflow', { workflow_id: 'wf1', wait: false });
+  h.switchUser('u2');
+  // The app's live run started before the switch is not shown to the new account.
+  const seen = await h.call('get_workflow_run', { workflow_id: 'wf1' });
+  assert.equal(seen.source, 'history');
+  release();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(h.state.runs.wf1.length, before, 'no history record saved for the previous account');
+  assert.deepEqual(h.finished, []);
+});
+
+test('validate: workflow variables must be well-formed', () => {
+  const bad = validateWorkflowDefinition({
+    schema_version: 1,
+    nodes: [{ id: 's', type: 'start', position: { x: 0, y: 0 }, data: { label: 'Start', variables: [null, { id: 'v', key: 'K', value: 1 }] } }],
+    edges: [],
+    variables: [{ id: 'a', key: 'A', value: 'x', type: 'forever' }],
+  });
+  assert.equal(bad.valid, false);
+  assert.ok(bad.errors.some((e) => /data\.variables\[0\]: must be an object/.test(e)));
+  assert.ok(bad.errors.some((e) => /data\.variables\[1\]: value must be a string/.test(e)));
+  assert.ok(bad.errors.some((e) => /definition\.variables\[0\]: type must be/.test(e)));
+  const good = validateWorkflowDefinition({
+    schema_version: 1,
+    nodes: [{ id: 's', type: 'start', position: { x: 0, y: 0 }, data: { label: 'Start', variables: [{ id: 'v', key: 'K', value: '1' }] } }],
+    edges: [],
+    variables: [{ id: 'a', key: 'A', value: 'x', type: 'persistent', rule: { type: 'increment', step: 1 } }],
+  });
+  assert.deepEqual(good.errors, []);
+});
+
 test('history: saved diagnostics are masked when read', async () => {
   const h = harness();
   h.state.runs.wf1.unshift(

@@ -111,6 +111,25 @@ test('finish: history lists only environment writes that happened', async () => 
     saveRun: saveTo(done),
   });
   assert.deepEqual(done[0].summary.meta.envSyncedKeys, ['K']);
+
+  // A later write fails: the key already at its value stays confirmed, the failed one does not.
+  const partial: any[] = [];
+  const api = {
+    get: async () => [
+      { id: 'va', key: 'A', value: '1', local_value: null },
+      { id: 'vb', key: 'B', value: 'old', local_value: null },
+    ],
+    post: async () => ({}),
+    put: async () => {
+      throw new Error('offline');
+    },
+  };
+  const out = await finishWorkflowRun({ workflowId: 'wf1', snapshot, environmentId: 'env1' }, result({ A: '1', B: 'new' }), {
+    envApi: api as any,
+    saveRun: saveTo(partial),
+  });
+  assert.deepEqual(out.environment.syncedKeys, []);
+  assert.deepEqual(partial[0].summary.meta.envSyncedKeys, ['A']);
 });
 
 test('finish: console lines match the editor', () => {

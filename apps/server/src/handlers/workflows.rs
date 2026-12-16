@@ -639,7 +639,7 @@ pub async fn update_workflow(
         Some(
             state
                 .collab
-                .begin_guarded_save(id, current.version)
+                .begin_guarded_save(id, current.version, Some(deferred_persist(&state)))
                 .map_err(|refusal| ApiError::Conflict(refusal.to_string()))?,
         )
     } else {
@@ -674,6 +674,16 @@ pub async fn update_workflow(
         ))
     })?;
 
+    // Live collab rooms only need to rebase when the persisted content (and version) moved.
+    // Settled right after the commit, before any further fallible query, so a failed file
+    // lookup never leaves the room on the old version.
+    if content_changed {
+        match guard {
+            Some(guard) => guard.finish(updated.version, &updated.definition),
+            None => state.collab.notify_saved(id, updated.version, &updated.definition),
+        }
+    }
+
     let file_rows: Vec<WorkflowFileMetaRow> = sqlx::query_as(
         r#"
         SELECT id, workflow_id, workspace_id, name, content_type, size_bytes, sha256, created_by, created_at, updated_at
@@ -696,18 +706,17 @@ pub async fn update_workflow(
             entity_id: id,
         });
     }
-    // Live collab rooms only need to rebase when the persisted content (and version) moved
-    if content_changed {
-        match guard {
-            Some(guard) => guard.finish(updated.version, &updated.definition),
-            None => state.collab.notify_saved(id, updated.version, &updated.definition),
-        }
-    }
-
     Ok(Json(WorkflowDetailResponse {
         workflow: updated.into(),
         files: file_rows.into_iter().map(Into::into).collect(),
     }))
+}
+
+/// Persists, in the background, the edits of a room whose last participant left while a
+/// guarded save was in flight (see [`crate::collab::GuardedSave`]).
+fn deferred_persist(state: &SharedState) -> crate::collab::DeferredPersist<'static> {
+    let state = state.clone();
+    Box::new(move |job| crate::handlers::workflow_collab::spawn_persist(&state, job))
 }
 
 /// Saves the definition of a collaborative room that closed with unsaved multi-user edits.
@@ -744,6 +753,8 @@ pub async fn persist_collab_definition(
     let Some((version,)) = row else {
         return Ok(None);
     };
+    // A room loading this workflow right now must not install the version just replaced.
+    state.collab.note_persisted(job.workflow_id);
 
     let _ = state.tx_ws.send(WsSyncEvent {
         workspace_id: job.workspace_id,

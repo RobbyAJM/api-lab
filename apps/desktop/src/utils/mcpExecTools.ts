@@ -30,6 +30,7 @@ import { buildCurlCommand } from './curlExport.ts';
 import { partiallySyncedKeys, syncEnvironmentVariables, type EnvSyncApi } from './envSync.ts';
 import { shouldAutoDetectTls } from './grpcReflectionGenerator.ts';
 import { buildAuthHeader, mergeFolderSettings } from './folderSettings.ts';
+import { getDescendantFolderIds } from './folderTree.ts';
 import type { HookTestResult } from './hookRunner.ts';
 import { parseUrlQueryParams, type HttpBodyType, type QueryParamRow } from './httpRequest.ts';
 import { MASKED, isTemplateOnly, redactForMcp, shouldMaskVariable } from './mcpRedact.ts';
@@ -76,6 +77,8 @@ export interface ExecToolDeps {
   envApi: EnvSyncApi;
   isSignedIn: () => boolean;
   getActiveEnvironmentId: () => string | null;
+  /** The signed-in account: a send that outlives it shows and returns nothing. */
+  currentUserId?: () => string | null;
   executeHttp: (req: HttpExecutionRequest, variables: Record<string, string>) => Promise<HttpExecutionResponse>;
   executeGrpc: (req: GrpcExecutionRequest, variables: Record<string, string>) => Promise<GrpcExecutionResponse>;
   discoverGrpc: (req: GrpcReflectionRequest, variables: Record<string, string>) => Promise<GrpcReflectionResponse>;
@@ -84,8 +87,9 @@ export interface ExecToolDeps {
   sink: {
     executing: (endpointId: string, executing: boolean) => void;
     executed: (endpointId: string, meta: ExecutedRequestMeta) => void;
-    httpResponse: (endpointId: string, response: HttpExecutionResponse) => void;
-    grpcResponse: (endpointId: string, response: GrpcExecutionResponse) => void;
+    /** `sent`: the request this response answers (another send of the tab may have started since). */
+    httpResponse: (endpointId: string, response: HttpExecutionResponse, sent?: ExecutedRequestMeta | null) => void;
+    grpcResponse: (endpointId: string, response: GrpcExecutionResponse, sent?: ExecutedRequestMeta | null) => void;
   };
   getLastResponse: (endpointId: string) => LastResponse;
   /**
@@ -157,7 +161,12 @@ export function maskSecrets<T>(value: T, secrets: readonly string[]): T {
   if (Array.isArray(value)) return value.map((item) => maskSecrets(item, secrets)) as T;
   if (value && typeof value === 'object') {
     const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(value as Record<string, unknown>)) out[k] = maskSecrets(v, secrets);
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      // Keys can hold values too (a gRPC map keyed by a token); two masked keys stay apart.
+      let key = maskSecrets(k, secrets);
+      for (let n = 2; key !== k && Object.prototype.hasOwnProperty.call(out, key); n++) key = `${maskSecrets(k, secrets)} #${n}`;
+      out[key] = maskSecrets(v, secrets);
+    }
     return out as T;
   }
   return value;
@@ -258,7 +267,8 @@ export function applyHttpOverrides(draft: HttpDraft, o: HttpOverrides = {}): Htt
   );
   if (o.body_type) next.bodyType = o.body_type;
   if (o.body !== undefined) {
-    if (next.bodyType === 'multipart' && o.body_type === 'multipart') {
+    // A string body for a multipart request (saved or overridden) is its parts as JSON.
+    if (next.bodyType === 'multipart') {
       next.multipartFields = multipartFieldsFrom(o.body);
       next.body = JSON.stringify(next.multipartFields);
     } else if (typeof o.body === 'string') {
@@ -353,6 +363,30 @@ export function assertSameDestination(requested: string | null, allowed: Array<s
         'Change only the path, or call that host without the saved endpoint or inherit_from.'
     );
   }
+}
+
+export interface SavedDestination {
+  dest: string | null;
+  tls: boolean;
+}
+
+/** Whether an endpoint in `endpointFolderId` gets the credentials of `scopeFolderId` (null: the collection). */
+export function inCredentialScope(folders: CollectionFolder[], scopeFolderId: string | null, endpointFolderId: string | null): boolean {
+  if (!scopeFolderId) return true;
+  return endpointFolderId !== null && getDescendantFolderIds(folders, scopeFolderId).has(endpointFolderId);
+}
+
+/**
+ * The transport for an ad-hoc gRPC call that inherits credentials saved for `host`: TLS when any
+ * saved request to it uses TLS. Throws when the caller asks for plaintext there; null when no
+ * saved request to that host uses TLS (the caller's choice or auto-detection stands).
+ */
+export function grpcInheritedTls(host: string, saved: SavedDestination[], requested: boolean | undefined): boolean | null {
+  if (!saved.some((s) => s.dest === host && s.tls)) return null;
+  if (requested === false) {
+    throw new Error(`${host} is saved with TLS; use_tls: false would send its inherited credentials in plaintext.`);
+  }
+  return true;
 }
 
 /** Path variable rows matching the keys in `url`, keeping values (overrides applied again after). */
@@ -511,7 +545,7 @@ interface RunContext<TReq> {
 interface ProtocolBinding<TReq, TRes> {
   protocol: PipelineProtocol<TReq, TRes>;
   describeDraft: (req: TReq) => ExecutedRequestMeta;
-  record: (endpointId: string, response: TRes) => void;
+  record: (endpointId: string, response: TRes, sent?: ExecutedRequestMeta | null) => void;
   failed: (error: string) => TRes;
   blocked: (error: string) => TRes;
   shape: (response: TRes, maxBytes: number) => unknown;
@@ -531,11 +565,21 @@ async function runAndShape<TReq extends object, TRes extends object>(
       };
   let executed: ExecutedRequestMeta | null = binding.describeDraft(ctx.request);
   let finalVariables = ctx.env.variables;
+  // The values in effect when the request went out (a post-response script may replace them).
+  let sentVariables = ctx.env.variables;
   const base = { endpoint: ctx.endpoint, environment_id: ctx.env.id };
-  const secrets = () => secretValues(ctx.env.maskedKeys, ctx.env.variables, finalVariables);
+  const secrets = () => secretValues(ctx.env.maskedKeys, ctx.env.variables, sentVariables, finalVariables);
   // Mask before shaping: truncation could cut a secret so the final pass no longer matches it.
   const hide = <T,>(value: T) => maskSecrets(value, secrets());
   const finish = hide;
+  // The account that asked. Once another signs in, this send no longer feeds the app's tabs,
+  // writes its environment or returns its result.
+  const owner = deps.currentUserId?.() ?? null;
+  const sameAccount = () => (deps.currentUserId?.() ?? null) === owner;
+  const accountChanged = 'The signed-in account changed while the request ran; its result is not returned.';
+  const record = (endpointId: string, response: TRes) => {
+    if (sameAccount()) binding.record(endpointId, response, executed);
+  };
 
   if (id) {
     deps.sink.executing(id, true);
@@ -555,17 +599,19 @@ async function runAndShape<TReq extends object, TRes extends object>(
       {
         onExecuted: (meta) => {
           executed = meta;
-          if (id) deps.sink.executed(id, meta);
+          if (id && sameAccount()) deps.sink.executed(id, meta);
         },
         onResponse: (response) => {
-          if (id) binding.record(id, response);
+          if (id) record(id, response);
         },
       }
     );
+    if (!sameAccount()) throw new Error(accountChanged);
     finalVariables = result.variables;
+    if (result.outcome === 'sent') sentVariables = result.sentVariables;
 
     if (result.outcome === 'blocked') {
-      if (id) binding.record(id, binding.blocked(result.error));
+      if (id) record(id, binding.blocked(result.error));
       return finish({
         ...base,
         outcome: 'blocked',
@@ -583,8 +629,14 @@ async function runAndShape<TReq extends object, TRes extends object>(
       synced_keys: [] as string[],
     };
     if (ctx.syncEnvironment && ctx.env.id && changed.length > 0) {
+      // Each environment write checks the account first, so none lands for the next one.
+      const envApi: EnvSyncApi = {
+        get: (path) => (sameAccount() ? deps.envApi.get(path) : Promise.reject(new Error(accountChanged))),
+        post: (path, body) => (sameAccount() ? deps.envApi.post(path, body) : Promise.reject(new Error(accountChanged))),
+        put: (path, body) => (sameAccount() ? deps.envApi.put(path, body) : Promise.reject(new Error(accountChanged))),
+      };
       try {
-        const sync = await syncEnvironmentVariables(ctx.env.variables, result.variables, ctx.env.id, deps.envApi);
+        const sync = await syncEnvironmentVariables(ctx.env.variables, result.variables, ctx.env.id, envApi);
         environment.synced_keys = sync.syncedKeys;
         if (sync.syncedCount > 0) deps.onEnvironmentChanged(ctx.env.id);
       } catch (err) {
@@ -594,6 +646,7 @@ async function runAndShape<TReq extends object, TRes extends object>(
         if (partiallySyncedKeys(err).length > 0) deps.onEnvironmentChanged(ctx.env.id);
       }
     }
+    if (!sameAccount()) throw new Error(accountChanged);
     const tests = shapeTests(result.tests);
     return finish({
       ...base,
@@ -608,7 +661,8 @@ async function runAndShape<TReq extends object, TRes extends object>(
     });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    if (id) binding.record(id, binding.failed(message));
+    if (!sameAccount()) return { ...base, outcome: 'failed', error: accountChanged };
+    if (id) record(id, binding.failed(message));
     return finish({ ...base, outcome: 'failed', error: message, request: shapeExecuted(hide(executed), ctx.maxBytes) });
   } finally {
     if (id) deps.sink.executing(id, false);
@@ -747,22 +801,30 @@ export function createExecTools(deps: ExecToolDeps): McpToolDefinition[] {
     return { collection, folders };
   };
 
-  /** Where a collection's saved requests go: their origins (HTTP) or hosts (gRPC). */
+  /**
+   * Where the saved requests that share `folderId`'s credentials go: their origins (HTTP) or
+   * hosts (gRPC), with whether they use TLS. Only endpoints in that folder or below count (the
+   * whole collection without a folder), so one folder's auth never reaches a sibling's host.
+   */
   const savedDestinations = async (
     scope: { collection: Collection; folders: CollectionFolder[] },
     protocol: 'http' | 'grpc',
-    variables: Record<string, string>
-  ): Promise<Array<string | null>> => {
+    variables: Record<string, string>,
+    folderId: string | null
+  ): Promise<SavedDestination[]> => {
     const endpoints = await deps.get<Endpoint[]>(`/collections/${enc(scope.collection.id)}/endpoints`);
     return endpoints
-      .filter((ep) => ep.protocol === protocol)
+      .filter((ep) => ep.protocol === protocol && inCredentialScope(scope.folders, folderId, ep.folder_id ?? null))
       .map((ep) => {
         const config = (ep.config ?? {}) as Record<string, any>;
         if (protocol === 'http') {
-          return httpOrigin(effectiveHttpUrl(httpDraftFromConfig(config).url, ep, scope.folders, scope.collection.settings), variables);
+          return {
+            dest: httpOrigin(effectiveHttpUrl(httpDraftFromConfig(config).url, ep, scope.folders, scope.collection.settings), variables),
+            tls: false,
+          };
         }
         const target = effectiveGrpcTarget(grpcDraftFromConfig(config), ep, scope.folders, scope.collection.settings, variables);
-        return grpcHost(target.serverAddress, variables);
+        return { dest: grpcHost(target.serverAddress, variables), tls: target.useTls };
       });
   };
 
@@ -827,6 +889,8 @@ export function createExecTools(deps: ExecToolDeps): McpToolDefinition[] {
 
         if (ep.protocol === 'grpc') {
           let draft: GrpcDraft = grpcDraftFromConfig(config);
+          // The saved target, before any override replaces the address.
+          const saved = effectiveGrpcTarget(draft, ep, scope.folders, scope.collection.settings, env.variables);
           if (o.server_address) draft = { ...draft, serverAddress: o.server_address };
           if (o.payload !== undefined) {
             draft = { ...draft, payload: typeof o.payload === 'string' ? o.payload : JSON.stringify(o.payload) };
@@ -837,7 +901,6 @@ export function createExecTools(deps: ExecToolDeps): McpToolDefinition[] {
               metadata: upsertRows<KeyValueRow>(draft.metadata, o.metadata, (k, v) => [k, v, '', true], (r, v) => [r[0], v, r[2], true], true),
             };
           }
-          const saved = effectiveGrpcTarget(draft, ep, scope.folders, scope.collection.settings, env.variables);
           if (o.server_address) {
             assertSameDestination(grpcHost(o.server_address, env.variables), [grpcHost(saved.serverAddress, env.variables)], 'overrides.server_address');
           }
@@ -917,7 +980,8 @@ export function createExecTools(deps: ExecToolDeps): McpToolDefinition[] {
         draft = syncPathRows(draft, draft.url, undefined);
         if (scope) {
           // The collection's auth, headers and scripts go only to hosts its requests use.
-          assertSameDestination(httpOrigin(draft.url, env.variables), await savedDestinations(scope, 'http', env.variables), 'inherit_from');
+          const saved = await savedDestinations(scope, 'http', env.variables, folderId);
+          assertSameDestination(httpOrigin(draft.url, env.variables), saved.map((s) => s.dest), 'inherit_from');
         }
         const request = buildHttpExecutionRequest(draft, draft.url, requestTimeout(args.timeout_ms));
         return runAndShape(
@@ -986,11 +1050,19 @@ export function createExecTools(deps: ExecToolDeps): McpToolDefinition[] {
           payload: args.payload ?? {},
           auth: args.auth ?? { auth_type: scope ? 'inherit' : 'none' },
         });
-        if (scope) {
-          assertSameDestination(grpcHost(draft.serverAddress, env.variables), await savedDestinations(scope, 'grpc', env.variables), 'inherit_from');
+        const folderId = args.inherit_from?.folder_id ?? null;
+        if (scope && folderId && !scope.folders.some((f) => f.id === folderId)) {
+          throw new Error(`Folder ${folderId} is not in collection ${scope.collection.name}.`);
         }
         // TLS from the resolved address when not given ({{TARGET}} may be https://…).
-        const useTls = args.use_tls ?? shouldAutoDetectTls(draft.serverAddress, env.variables);
+        let useTls = args.use_tls ?? shouldAutoDetectTls(draft.serverAddress, env.variables);
+        if (scope) {
+          const host = grpcHost(draft.serverAddress, env.variables);
+          const saved = await savedDestinations(scope, 'grpc', env.variables, folderId);
+          assertSameDestination(host, saved.map((s) => s.dest), 'inherit_from');
+          // Inherited credentials keep the transport they are saved with.
+          useTls = grpcInheritedTls(host, saved, args.use_tls) ?? useTls;
+        }
         const built = buildGrpcExecutionRequest(draft, { serverAddress: draft.serverAddress, useTls }, requestTimeout(args.timeout_ms));
         if (!built.ok) throw new Error(built.error);
         return runAndShape(
@@ -998,7 +1070,7 @@ export function createExecTools(deps: ExecToolDeps): McpToolDefinition[] {
           {
             endpoint: null,
             collectionId: scope ? scope.collection.id : null,
-            folderId: args.inherit_from?.folder_id ?? null,
+            folderId,
             request: built.request,
             requestScripts: args.run_scripts === false || !scope ? null : requestScriptsFromConfig({}),
             scope,

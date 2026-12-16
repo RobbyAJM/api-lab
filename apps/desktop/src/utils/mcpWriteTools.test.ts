@@ -112,7 +112,14 @@ function harness(init: { folders?: CollectionFolder[]; endpoints?: Endpoint[]; s
       return null;
     }
     if (method === 'DELETE' && (r = m(/^\/folders\/(\w+)$/))) {
-      state.folders = state.folders.filter((f) => f.id !== r![1]);
+      // Like the server: subfolders and their endpoints go with it.
+      const gone = new Set([r![1]]);
+      for (let grew = true; grew; ) {
+        grew = false;
+        for (const f of state.folders) if (f.parent_folder_id && gone.has(f.parent_folder_id) && !gone.has(f.id)) (gone.add(f.id), (grew = true));
+      }
+      state.folders = state.folders.filter((f) => !gone.has(f.id));
+      state.endpoints = state.endpoints.filter((e) => !e.folder_id || !gone.has(e.folder_id));
       return null;
     }
     if (method === 'POST' && path === '/workspaces/w1/environments') {
@@ -305,6 +312,15 @@ test('collections and folders', async () => {
   assert.equal(created.folder.name, 'Pets API');
   assert.match(err(await h.call('create_folder', { collection_id: 'c1', name: 'x', swagger_base_url: 'b' })), /both swagger_base_url and swagger_path/);
   assert.match(err(await h.call('create_folder', { collection_id: 'c1', name: 'x', grpc_url: 'h:1', parent_folder_id: 'f1' })), /root folders/);
+  assert.match(
+    err(await h.call('create_folder', { collection_id: 'c1', name: 'x', parent_folder_id: 'f1', settings: { swagger_base_url: 'b', swagger_path: 'p.json' } })),
+    /root folders/
+  );
+  // A source carried in settings counts too when moving under another folder.
+  assert.match(
+    err(await h.call('update_folder', { collection_id: 'c1', folder_id: 'f2', parent_folder_id: 'f1', settings: { swagger_base_url: 'b', swagger_path: 'p.json' } })),
+    /stay at the root/
+  );
 
   assert.match(err(await h.call('update_folder', { collection_id: 'c1', folder_id: 'f1', parent_folder_id: 'f2' })), /into itself/);
   ok(await h.call('update_folder', { collection_id: 'c1', folder_id: 'f2', parent_folder_id: null, name: 'Moved' }));
@@ -415,6 +431,7 @@ test('variables: shared and local writes, masked results', async () => {
   assert.equal(h.state.variables.some((v) => v.key === 'BASE'), false);
   assert.equal(h.state.variables.some((v) => v.key === 'MINE'), true, 'only the named variable is deleted');
   assert.match(err(await h.call('delete_variable', { key: 'BASE' })), /missing required argument: environment_id/);
+  assert.match(err(await h.call('delete_variable', { key: 'BASE', environment_id: '  ' })), /environment_id is required/);
   assert.match(err(await h.call('delete_variable', { key: 'NOPE', environment_id: 'env1' })), /No variable "NOPE"/);
   assert.match(err(await h.call('set_variable', { key: 'X', value: '1', scope: 'team' })), /must be one of: shared, local/);
 });

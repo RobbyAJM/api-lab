@@ -19,7 +19,9 @@ export { REDACTED };
 /** Placeholder for environment values flagged sensitive or with a secret-looking name. */
 export const MASKED = '[masked]';
 
-const TEMPLATE_ONLY_RE = /^\s*(\{\{\s*[^{}]+?\s*\}\}\s*)+$/;
+// Brace-free content between the delimiters, whitespace only between templates: no two parts can
+// match the same characters, so long inputs cannot backtrack.
+const TEMPLATE_ONLY_RE = /^\s*(?:\{\{[^{}]+\}\}\s*)+$/;
 const MAX_DEPTH = 12;
 
 /** True when the string is nothing but `{{var}}` references (safe to show). */
@@ -43,13 +45,16 @@ function isCodeKey(key: string): boolean {
   return lower === 'code' || lower.endsWith('_script');
 }
 
-/** FIX credential tags: Password (554) and NewPassword (925). */
-const FIX_CREDENTIAL_FIELD_RE = /(^|[|\x01\r\n])(554|925)=([^|\x01\r\n]*)/g;
+/**
+ * FIX credential tags: Password (554) and NewPassword (925), after any delimiter the FIX parser
+ * accepts (SOH, an escaped `\x01`, caret `^A`, `|` or a line break), spaces around the tag allowed.
+ */
+const FIX_CREDENTIAL_FIELD_RE = /(^|\||\x01|\\x01|\^A|\r|\n)([ \t]*(?:554|925)[ \t]*=)((?:(?!\\x01|\^A)[^|\x01\r\n])*)/g;
 
 /** A FIX message draft with password fields masked; other fields and `{{var}}` values kept. */
 export function redactFixDraft(draft: string): string {
   return draft.replace(FIX_CREDENTIAL_FIELD_RE, (all, sep: string, tag: string, value: string) =>
-    !value || isTemplateOnly(value) ? all : `${sep}${tag}=${REDACTED}`
+    !value || isTemplateOnly(value) ? all : `${sep}${tag}${REDACTED}`
   );
 }
 

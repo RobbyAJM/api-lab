@@ -26,6 +26,9 @@ pub struct McpState {
     last_error: Mutex<Option<String>>,
     /// Serializes read-modify-write of the settings file (and the gate that mirrors it).
     settings_lock: Mutex<()>,
+    /// Serializes reading, creating and rotating the token file together with the live token,
+    /// so startup and the settings commands never leave them disagreeing.
+    token_lock: Mutex<()>,
     version: String,
 }
 
@@ -102,6 +105,7 @@ pub fn setup_mcp(app: &tauri::App) -> Arc<McpState> {
         server: tokio::sync::Mutex::new(None),
         last_error: Mutex::new(None),
         settings_lock: Mutex::new(()),
+        token_lock: Mutex::new(()),
         version: app.package_info().version.to_string(),
     });
     // A discovery file left by a crash would point the sidecar at a dead port.
@@ -109,14 +113,17 @@ pub fn setup_mcp(app: &tauri::App) -> Arc<McpState> {
 
     if settings.enabled {
         let state = Arc::clone(&state);
-        tauri::async_runtime::spawn(async move { apply(&state, &settings).await });
+        tauri::async_runtime::spawn(async move { apply(&state).await });
     }
     state
 }
 
-/// Stops any running server, then starts one if `settings.enabled`.
-async fn apply(state: &McpState, settings: &McpSettings) {
+/// Stops any running server, then starts one if the saved settings enable it. The settings are
+/// read once the server lock is held, so a toggle that waited never applies older values over
+/// a newer saved change.
+async fn apply(state: &McpState) {
     let mut server = state.server.lock().await;
+    let settings = config::read_settings(&state.paths.settings);
     if let Some(running) = server.take() {
         running.shutdown().await;
         config::remove_discovery(&state.paths.discovery);
@@ -126,14 +133,10 @@ async fn apply(state: &McpState, settings: &McpSettings) {
     if !settings.enabled {
         return;
     }
-    let token = match config::load_or_create_token(&state.paths.token) {
-        Ok(token) => token,
-        Err(error) => {
-            set_error(state, Some(format!("Could not create the MCP token: {error}")));
-            return;
-        }
-    };
-    *state.token.write().unwrap_or_else(|e| e.into_inner()) = token;
+    if let Err(error) = load_live_token(state) {
+        set_error(state, Some(format!("Could not create the MCP token: {error}")));
+        return;
+    }
     let services = Services {
         bridge: Arc::clone(&state.bridge),
         activity: Arc::clone(&state.activity),
@@ -163,6 +166,14 @@ async fn apply(state: &McpState, settings: &McpSettings) {
             set_error(state, Some(message));
         }
     }
+}
+
+/// Loads (or creates) the token file and publishes it as the live token, under the token lock.
+fn load_live_token(state: &McpState) -> std::io::Result<String> {
+    let _guard = state.token_lock.lock().unwrap_or_else(|e| e.into_inner());
+    let token = config::load_or_create_token(&state.paths.token)?;
+    *state.token.write().unwrap_or_else(|e| e.into_inner()) = token.clone();
+    Ok(token)
 }
 
 fn set_error(state: &McpState, error: Option<String>) {
@@ -219,7 +230,7 @@ pub async fn mcp_set_enabled(
         ..current
     })?;
     tracing::info!(target: "mcp", enabled, port = settings.port, "MCP setting changed");
-    apply(&state, &settings).await;
+    apply(&state).await;
     Ok(status(&state).await)
 }
 
@@ -259,21 +270,26 @@ pub async fn mcp_confirm(
     };
     // If the client cancels or the call times out while the prompt is open, the prompt closes
     // (dropping the gate's wait) and the tool is told no.
+    // Biased, ending first: an approval that arrives together with the end is not reported as
+    // approved for a call that no longer runs.
     tokio::select! {
-        answer = state.gate.confirm(request) => answer,
+        biased;
         () = ended => Err(format!(
             "{tool}: the call ended (cancelled or timed out) before it was approved; nothing was changed."
         )),
+        answer = state.gate.confirm(request) => answer,
     }
 }
 
 #[tauri::command]
 pub fn mcp_get_token(state: tauri::State<'_, Arc<McpState>>) -> Result<String, String> {
+    let _guard = state.token_lock.lock().unwrap_or_else(|e| e.into_inner());
     config::load_or_create_token(&state.paths.token).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 pub fn mcp_rotate_token(state: tauri::State<'_, Arc<McpState>>) -> Result<String, String> {
+    let _guard = state.token_lock.lock().unwrap_or_else(|e| e.into_inner());
     let token = config::rotate_token(&state.paths.token).map_err(|e| e.to_string())?;
     *state.token.write().unwrap_or_else(|e| e.into_inner()) = token.clone();
     tracing::info!(target: "mcp", "MCP token rotated");

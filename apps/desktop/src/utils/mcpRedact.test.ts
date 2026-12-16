@@ -98,6 +98,20 @@ test('FIX drafts and custom auth header values are masked', () => {
   assert.equal(out.other_auth.header_value, '{{TEAM_KEY}}');
 });
 
+test('redactFixDraft masks passwords after every FIX delimiter, keeping templates', () => {
+  assert.equal(redactFixDraft('35=A^A554=pw^A98=0'), `35=A^A554=${REDACTED}^A98=0`);
+  assert.equal(redactFixDraft('35=A\\x01925=new\\x0198=0'), `35=A\\x01925=${REDACTED}\\x0198=0`);
+  assert.equal(redactFixDraft('35=A| 554 =pw|'), `35=A| 554 =${REDACTED}|`);
+  assert.equal(redactFixDraft('35=A\n554={{FIX_PW}}\n'), '35=A\n554={{FIX_PW}}\n');
+  assert.equal(redactFixDraft('35=A|1554=x|'), '35=A|1554=x|');
+});
+
+test('isTemplateOnly stays fast on long whitespace runs', () => {
+  const started = Date.now();
+  assert.equal(isTemplateOnly(`{{${' '.repeat(50_000)}x`), false);
+  assert.ok(Date.now() - started < 1000);
+});
+
 test('maskedVariableValues takes shared and local values of masked variables only', () => {
   assert.deepEqual(
     maskedVariableValues([

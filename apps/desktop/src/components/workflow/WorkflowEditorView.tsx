@@ -1495,8 +1495,11 @@ const WorkflowEditorInner: React.FC<{ workflow: Workflow }> = ({ workflow }) => 
             }
           ).then((outcome) => {
             const env = outcome.environment;
-            if (env.keys.length > 0 && !env.error && !env.skipped) {
+            // Keys written before a failure are stored too: refresh the variables either way.
+            if (env.syncedKeys.length > 0) {
               queryClient.invalidateQueries({ queryKey: ['variables', activeEnvironmentId] });
+            }
+            if (env.keys.length > 0 && !env.error && !env.skipped) {
               markEnvironmentVarsSynced(workflow.id, env.keys, env.syncedKeys, activeEnvironmentName, result.runId);
             }
             const line = environmentSyncLogLine(env);

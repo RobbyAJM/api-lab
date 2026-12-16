@@ -65,7 +65,7 @@ test('FIX helpers: masking, cursors, raw building', () => {
   assert.throws(() => buildFixRaw('D', { 35: 'D' }), /msg_type/);
 });
 
-function harness(opts: { preScript?: string; startError?: string } = {}) {
+function harness(opts: { preScript?: string; startError?: string; onGet?: (path: string) => void } = {}) {
   const grpcEndpoint = {
     id: 'g1',
     collection_id: 'c1',
@@ -118,6 +118,7 @@ function harness(opts: { preScript?: string; startError?: string } = {}) {
   const deps: SessionToolDeps = {
     get: async (path) => {
       if (!(path in routes)) throw new Error(`unexpected GET ${path}`);
+      opts.onGet?.(path);
       return routes[path] as any;
     },
     envApi: { get: async () => [] as any, post: async () => ({}) as any, put: async () => ({}) as any },
@@ -231,6 +232,19 @@ test('gRPC stream: payload override, and a failing pre-request script sends noth
   await assert.rejects(blocked.call('grpc_stream_start', { endpoint_id: 'g1' }), /pre-request script stopped the stream.*no signing key/);
   assert.equal(blocked.streams.length, 0);
   await assert.rejects(blocked.call('grpc_stream_start', { endpoint_id: 'f1' }), /fix endpoint, not grpc/);
+
+  // A script that sets a secret-looking variable and then throws it: masked everywhere.
+  const leaky = 'pm.environment.set("SIGNING_SECRET", "sig-value-123456"); throw new Error("bad sig-value-123456");';
+  const l = harness({ preScript: leaky });
+  await assert.rejects(l.call('grpc_stream_start', { endpoint_id: 'g1' }), (err: Error) => !err.message.includes('sig-value-123456'));
+});
+
+test('gRPC stream: an account change while loading sends nothing', async () => {
+  let switchTo: ((u: string | null) => void) | null = null;
+  const h = harness({ onGet: (path) => path.endsWith('/folders') && switchTo?.('u2') });
+  switchTo = h.switchUser;
+  await assert.rejects(h.call('grpc_stream_start', { endpoint_id: 'g1' }), /account changed/);
+  assert.equal(h.streams.length, 0);
 });
 
 test('FIX: connect, send, read new messages without admin noise, disconnect', async () => {

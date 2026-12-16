@@ -208,6 +208,13 @@ export function validateWorkflowDefinition(input: unknown, endpoints: Pick<Endpo
     edges.push(edge);
   });
 
+  const inputVariables = (input as { variables?: unknown }).variables;
+  if (inputVariables !== undefined) errors.push(...workflowVariableErrors(inputVariables, 'definition.variables'));
+  for (const node of nodes) {
+    const vars = (node.data as { variables?: unknown }).variables;
+    if (vars !== undefined) errors.push(...workflowVariableErrors(vars, `node ${node.id}: data.variables`));
+  }
+
   if (nodes.length > 0 && !nodes.some((n) => n.type === 'start')) {
     warnings.push('no start node: nothing runs until one is connected');
   }
@@ -239,6 +246,28 @@ export function validateWorkflowDefinition(input: unknown, endpoints: Pick<Endpo
     createDefaultWorkflowDefinition
   );
   return { valid: errors.length === 0, errors, warnings, definition };
+}
+
+/** Problems with a list of workflow variables (`{ id, key, value, enabled?, type?, rule? }`); empty when valid. */
+export function workflowVariableErrors(value: unknown, where: string): string[] {
+  if (!Array.isArray(value)) return [`${where} must be an array`];
+  const errors: string[] = [];
+  value.forEach((item: unknown, i: number) => {
+    const at = `${where}[${i}]`;
+    if (!isObject(item)) return errors.push(`${at}: must be an object`);
+    for (const field of ['id', 'key', 'value'] as const) {
+      if (typeof item[field] !== 'string') errors.push(`${at}: ${field} must be a string`);
+    }
+    if (item.enabled !== undefined && typeof item.enabled !== 'boolean') errors.push(`${at}: enabled must be a boolean`);
+    if (item.type !== undefined && item.type !== 'temporary' && item.type !== 'persistent') {
+      errors.push(`${at}: type must be "temporary" or "persistent"`);
+    }
+    const rule = item.rule;
+    if (rule !== undefined && rule !== null && !(isObject(rule) && rule.type === 'increment' && isFiniteNumber(rule.step))) {
+      errors.push(`${at}: rule must be null or { type: "increment", step: number }`);
+    }
+  });
+  return errors;
 }
 
 /** Why an edge's handles do not exist on its nodes (null when they do or are omitted). */
@@ -495,7 +524,31 @@ export function createWorkflowTools(deps: WorkflowToolDeps): McpToolDefinition[]
     const run = id ? tracked.get(id) : undefined;
     return run && run.userId === userId() ? run : undefined;
   };
-  deps.onIdentityChange?.(() => tracked.clear());
+  // Runs the app started before the last sign-in/sign-out belong to the previous account.
+  let identitySince = 0;
+  deps.onIdentityChange?.(() => {
+    tracked.clear();
+    identitySince = Date.now();
+  });
+  /** The app's live run for a workflow, if this account could have started it. */
+  const liveSnapshot = (workflowId: string) => {
+    const live = deps.runs.snapshot(workflowId);
+    if (!live || identitySince === 0) return live;
+    const started = live.startedAt ? Date.parse(live.startedAt) : NaN;
+    return started >= identitySince ? live : undefined;
+  };
+  /** Environment and history calls for `owner` only: each one fails once the account changed. */
+  const ownedBy = (owner: string | null) => {
+    const check = () => {
+      if (userId() !== owner) throw new Error('The signed-in account changed; nothing more was written for the previous one.');
+    };
+    const envApi: EnvSyncApi = {
+      get: (path) => (check(), deps.envApi.get(path)),
+      post: (path, body) => (check(), deps.envApi.post(path, body)),
+      put: (path, body) => (check(), deps.envApi.put(path, body)),
+    };
+    return { check, envApi };
+  };
   /** Saved diagnostics (errors, step targets) can quote resolved values: mask what is known. */
   const savedRunSecrets = async (environmentId: string | null | undefined) => {
     let fromEnv: string[] = [];
@@ -541,9 +594,11 @@ export function createWorkflowTools(deps: WorkflowToolDeps): McpToolDefinition[]
   const trackedResult = (run: TrackedRun) => {
     if (run.error) return { run_id: run.runId, workflow_id: run.workflowId, status: 'error', error: run.error, notes: run.notes };
     if (!run.result) {
-      const live = deps.runs.snapshot(run.workflowId);
+      // Another run of the same workflow may hold the app's slot (this one was stopped, then a new one started).
+      const live = liveSnapshot(run.workflowId);
+      const own = live && live.runId === run.runId ? summarizeLiveRun(run.workflowId, live) : null;
       return maskSecrets(
-        { ...(live ? summarizeLiveRun(run.workflowId, live) : { run_id: run.runId, status: 'running' }), notes: run.notes },
+        { ...(own ?? { run_id: run.runId, workflow_id: run.workflowId, status: live ? 'stopping' : 'running' }), notes: run.notes },
         run.secrets
       );
     }
@@ -857,14 +912,21 @@ export function createWorkflowTools(deps: WorkflowToolDeps): McpToolDefinition[]
           adapter: deps.createAdapter(wf.id),
           runId,
         });
-        run.done = started.then(
-          async (result) => {
+        const owner = ownedBy(run.userId);
+        run.done = started
+          .then(async (result) => {
             run.result = result;
+            // Environment writes and the history record go to the account that started the run, or nowhere.
+            owner.check();
             run.finish = await finishWorkflowRun(
               { workflowId: wf.id, snapshot, environmentId: envId, syncEnvironment: args.sync_environment !== false },
               result,
-              { envApi: deps.envApi, saveRun: (id, payload) => api.post<WorkflowRun>(`/workflows/${enc(id)}/runs`, payload) }
+              {
+                envApi: owner.envApi,
+                saveRun: (id, payload) => (owner.check(), api.post<WorkflowRun>(`/workflows/${enc(id)}/runs`, payload)),
+              }
             );
+            owner.check();
             deps.runs.finished(wf.id, runId, envId, run.finish);
             runsChanged(wf.id, wf.workspace_id);
             if (result.persistentUpdates?.length) {
@@ -873,12 +935,12 @@ export function createWorkflowTools(deps: WorkflowToolDeps): McpToolDefinition[]
               );
             }
             run.finished = true;
-          },
-          (err) => {
+          })
+          // A failed run, or an account change before its finish (the result stays with the old account).
+          .catch((err) => {
             run.error = (err as Error)?.message ?? String(err);
             run.finished = true;
-          }
-        );
+          });
         remember(run);
 
         if (!wait) return { run_id: runId, workflow_id: wf.id, status: 'running', mode, notes };
@@ -908,7 +970,7 @@ export function createWorkflowTools(deps: WorkflowToolDeps): McpToolDefinition[]
         const mine = trackedRun(run_id);
         if (mine) return trackedResult(mine);
         if (!workflow_id) throw new Error(`Unknown run ${run_id}. Pass workflow_id too to look in the saved run history.`);
-        const live = deps.runs.snapshot(workflow_id);
+        const live = liveSnapshot(workflow_id);
         if (live && live.runId && (!run_id || live.runId === run_id)) return { source: 'app', ...summarizeLiveRun(workflow_id, live) };
         if (!run_id) {
           const [last] = await api.get<WorkflowRun[]>(`/workflows/${enc(workflow_id)}/runs`);

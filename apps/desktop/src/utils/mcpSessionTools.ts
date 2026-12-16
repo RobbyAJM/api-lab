@@ -375,12 +375,18 @@ export function createSessionTools(deps: SessionToolDeps): McpToolDefinition[] {
         additionalProperties: false,
       },
       handler: async (args) => {
+        // The account that asked: nothing is sent for it once another one signs in.
+        const userId = deps.currentUserId();
+        const sameAccount = () => {
+          if (deps.currentUserId() !== userId) throw new Error('The signed-in account changed; the stream was not started.');
+        };
         const ep = await loadEndpoint(args.endpoint_id, 'grpc');
         const [env, collection, folders] = await Promise.all([
           loadEnvironment(args.environment_id),
           deps.get<Collection>(`/collections/${enc(ep.collection_id)}`),
           deps.get<CollectionFolder[]>(`/collections/${enc(ep.collection_id)}/folders`),
         ]);
+        sameAccount();
         const config = { ...(ep.config ?? {}) } as Record<string, any>;
         if (args.payload !== undefined) config.payload = args.payload;
         const draft = grpcDraftFromConfig(config);
@@ -394,7 +400,7 @@ export function createSessionTools(deps: SessionToolDeps): McpToolDefinition[] {
         const id = newStreamId();
         const session: StreamSession = {
           id,
-          userId: deps.currentUserId(),
+          userId,
           inputClosed: false,
           cancelRequested: false,
           timedOut: false,
@@ -434,14 +440,21 @@ export function createSessionTools(deps: SessionToolDeps): McpToolDefinition[] {
             (req, vars) => {
               // The variables after pre-request scripts: follow-up sends substitute these.
               session.variables = { ...vars };
+              // Pre-request scripts can take a while: check the account again right before sending.
+              sameAccount();
               deadline = setTimeout(() => {
                 if (!session.open) return;
                 session.timedOut = true;
                 void deps.cancelGrpcStream(id).catch(() => false);
               }, timeout);
-              return deps.startGrpcStream(req, vars, id, (msg) =>
-                session.buffer.push({ type: 'received', at: new Date().toISOString(), message: msg })
-              );
+              // The deadline covers the stream only, not the environment sync after it.
+              const clearDeadline = () => {
+                if (deadline !== undefined) clearTimeout(deadline);
+                deadline = undefined;
+              };
+              return deps
+                .startGrpcStream(req, vars, id, (msg) => session.buffer.push({ type: 'received', at: new Date().toISOString(), message: msg }))
+                .finally(clearDeadline);
             },
             draft.auth
           ),
@@ -454,6 +467,8 @@ export function createSessionTools(deps: SessionToolDeps): McpToolDefinition[] {
         ).then(
           async (result) => {
             if (result.outcome === 'blocked') {
+              // A script can set a secret and then throw it: mask with the variables it left.
+              session.variables = result.variables;
               const error = hide(result.error ?? '');
               opened(error);
               close(

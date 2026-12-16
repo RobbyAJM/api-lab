@@ -8,7 +8,7 @@
  */
 
 import type { WorkflowRun } from '@api-lab/api-types';
-import { partiallySyncedKeys, syncEnvironmentVariables, type EnvSyncApi } from './envSync.ts';
+import { partiallyConfirmedKeys, partiallySyncedKeys, syncEnvironmentVariables, type EnvSyncApi } from './envSync.ts';
 import { buildWorkflowRunPayload, type CreateWorkflowRunPayload, type WorkflowRunContextSnapshot } from './workflowRunHistory.ts';
 import type { WorkflowRunResult } from './workflowRunner.ts';
 
@@ -64,8 +64,7 @@ export async function syncRunEnvironment(
     return { keys, syncedKeys: res.syncedKeys, confirmedKeys: keys };
   } catch (err) {
     // Writes before the failure did land.
-    const written = partiallySyncedKeys(err);
-    return { keys, syncedKeys: written, confirmedKeys: written, error: errorMessage(err) };
+    return { keys, syncedKeys: partiallySyncedKeys(err), confirmedKeys: partiallyConfirmedKeys(err), error: errorMessage(err) };
   }
 }
 

@@ -474,6 +474,8 @@ export type PipelineResult<TReq, TRes> =
       tests: HookTestResult[];
       /** Variables after every script ran (environment sync compares them with the input). */
       variables: Record<string, string>;
+      /** Variables the request was sent with (after pre-request scripts). */
+      sentVariables: Record<string, string>;
       /** A before/post-response script error (the response is still valid). */
       scriptError: string | null;
     };
@@ -537,6 +539,7 @@ export async function runRequestPipeline<TReq extends object, TRes extends objec
     logs: [...pre.logs, ...beforeRes.logs, ...post.logs],
     tests: [...pre.tests, ...beforeRes.tests, ...post.tests],
     variables: post.variables,
+    sentVariables: pre.variables,
     scriptError: beforeRes.error || post.error || null,
   };
 }

@@ -405,9 +405,14 @@ pub struct CreateFolderDto {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UpdateFolderDto {
     pub name: Option<String>,
+    /// Omitted keeps the parent; `null` moves the folder to the collection root.
+    #[serde(default, deserialize_with = "deserialize_double_option")]
     pub parent_folder_id: Option<Option<Uuid>>,
     pub sort_order: Option<i32>,
+    /// Omitted keeps the address; `null` clears it.
+    #[serde(default, deserialize_with = "deserialize_double_option")]
     pub grpc_url: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
     pub swagger_url: Option<Option<String>>,
     pub settings: Option<serde_json::Value>,
 }
@@ -428,6 +433,8 @@ pub struct BatchCreateEndpointsDto {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UpdateEndpointDto {
     pub name: Option<String>,
+    /// Omitted keeps the folder; `null` moves the endpoint to the collection root.
+    #[serde(default, deserialize_with = "deserialize_double_option")]
     pub folder_id: Option<Option<Uuid>>,
     pub config: Option<serde_json::Value>,
     pub sort_order: Option<i32>,
@@ -1317,6 +1324,20 @@ pub struct WsSyncEvent {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn update_dtos_tell_an_explicit_null_from_an_omitted_field() {
+        let moved: UpdateFolderDto = serde_json::from_str(r#"{"parent_folder_id": null, "grpc_url": null}"#).expect("dto");
+        assert_eq!(moved.parent_folder_id, Some(None));
+        assert_eq!(moved.grpc_url, Some(None));
+        assert_eq!(moved.swagger_url, None);
+        let renamed: UpdateFolderDto = serde_json::from_str(r#"{"name": "x"}"#).expect("dto");
+        assert_eq!(renamed.parent_folder_id, None);
+        let endpoint: UpdateEndpointDto = serde_json::from_str(r#"{"folder_id": null}"#).expect("dto");
+        assert_eq!(endpoint.folder_id, Some(None));
+        let untouched: UpdateEndpointDto = serde_json::from_str("{}").expect("dto");
+        assert_eq!(untouched.folder_id, None);
+    }
 
     #[test]
     fn workflow_version_only_bumps_on_content_change() {

@@ -271,8 +271,8 @@ interface AppState {
   setActiveEnvironmentId: (id: string | null) => void;
   setActiveEndpoint: (endpoint: Endpoint | null) => void;
   syncOpenEndpoints: (updatedEndpoints: Endpoint[]) => void;
-  setLastHttpResponse: (res: HttpExecutionResponse | null, endpointId?: string) => void;
-  setLastGrpcResponse: (res: GrpcExecutionResponse | null, endpointId?: string) => void;
+  setLastHttpResponse: (res: HttpExecutionResponse | null, endpointId?: string, sentRequest?: ExecutedRequestMeta | null) => void;
+  setLastGrpcResponse: (res: GrpcExecutionResponse | null, endpointId?: string, sentRequest?: ExecutedRequestMeta | null) => void;
   getHttpResponse: (endpointId: string) => HttpExecutionResponse | null;
   getGrpcResponse: (endpointId: string) => GrpcExecutionResponse | null;
 
@@ -386,10 +386,13 @@ export function pairResponse(
   paired: Record<string, ExecutedRequestMeta>,
   executed: Record<string, ExecutedRequestMeta>,
   endpointId: string,
-  response: unknown
+  response: unknown,
+  /** The request this response answers, when the send captured it (overlapping sends). */
+  sentRequest?: ExecutedRequestMeta | null
 ): Record<string, ExecutedRequestMeta> {
-  if (!endpointId || !response || !executed[endpointId]) return paired;
-  return { ...paired, [endpointId]: executed[endpointId] };
+  const request = sentRequest ?? executed[endpointId];
+  if (!endpointId || !response || !request) return paired;
+  return { ...paired, [endpointId]: request };
 }
 
 export const useAppStore = create<AppState>((set, get) => ({
@@ -1356,15 +1359,15 @@ export const useAppStore = create<AppState>((set, get) => ({
     });
   },
 
-  setLastHttpResponse: (res, endpointId = get().activeEndpointId || '') => set((state) => ({
+  setLastHttpResponse: (res, endpointId = get().activeEndpointId || '', sentRequest) => set((state) => ({
     lastHttpResponse: res,
     httpResponses: endpointId ? { ...state.httpResponses, ...(res ? { [endpointId]: res } : {}) } : state.httpResponses,
-    respondedRequests: pairResponse(state.respondedRequests, state.executedRequests, endpointId, res),
+    respondedRequests: pairResponse(state.respondedRequests, state.executedRequests, endpointId, res, sentRequest),
   })),
-  setLastGrpcResponse: (res, endpointId = get().activeEndpointId || '') => set((state) => ({
+  setLastGrpcResponse: (res, endpointId = get().activeEndpointId || '', sentRequest) => set((state) => ({
     lastGrpcResponse: res,
     grpcResponses: endpointId ? { ...state.grpcResponses, ...(res ? { [endpointId]: res } : {}) } : state.grpcResponses,
-    respondedRequests: pairResponse(state.respondedRequests, state.executedRequests, endpointId, res),
+    respondedRequests: pairResponse(state.respondedRequests, state.executedRequests, endpointId, res, sentRequest),
   })),
   getHttpResponse: (endpointId) => get().httpResponses[endpointId] || null,
   getGrpcResponse: (endpointId) => get().grpcResponses[endpointId] || null,

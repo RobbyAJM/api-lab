@@ -78,6 +78,7 @@ export const McpSettingsTab: React.FC = () => {
       const [next, calls] = await Promise.all([getMcpStatus(), getMcpActivity(50)]);
       setActivity(calls);
       if (generation !== statusGeneration.current) return;
+      setStatus(next);
       setPortInput((current) => current || String(next.port));
     } catch (error) {
       setActionError(error instanceof Error ? error.message : String(error));

@@ -873,6 +873,19 @@ pub async fn execute_unary(req: GrpcExecutionRequest) -> GrpcExecutionResponse {
 }
 
 /// `status_message` of a stream the caller cancelled (status stays 0, like a normal end).
+/// The result of a stream cancelled while it was still being established.
+fn cancelled_before_response(elapsed_ms: u64) -> GrpcExecutionResponse {
+    GrpcExecutionResponse {
+        status_code: 0,
+        status_message: STREAM_CANCELLED_MESSAGE.into(),
+        response_time_ms: elapsed_ms,
+        response_size_bytes: 0,
+        metadata: HashMap::new(),
+        body: serde_json::Value::Array(Vec::new()),
+        error: None,
+    }
+}
+
 pub const STREAM_CANCELLED_MESSAGE: &str = "Stream cancelled";
 
 pub async fn execute_streaming<F>(
@@ -1035,17 +1048,32 @@ where
             });
         }
 
+        // Released before waiting for the response headers, so a half-close while the server
+        // waits for the end of input reaches it.
+        let keepalive = if has_outbound {
+            drop(tx);
+            None
+        } else {
+            Some(tx)
+        };
         let mut tonic_req = tonic::Request::new(outbound);
         apply_request_metadata(&mut tonic_req, &req);
-        let res = grpc_client.streaming(tonic_req, http_path, codec).await;
-        (if has_outbound { None } else { Some(tx) }, res)
+        // A cancel before the server answers ends the call like one during the stream.
+        let res = tokio::select! {
+            res = grpc_client.streaming(tonic_req, http_path, codec) => res,
+            _ = &mut cancel_rx => return cancelled_before_response(start.elapsed().as_millis() as u64),
+        };
+        (keepalive, res)
     } else {
         // A server-streaming call takes one request: close the caller's channel so further
         // sends fail instead of queueing where nothing reads them.
         drop(outbound_rx);
         let mut tonic_req = tonic::Request::new(buf);
         apply_request_metadata(&mut tonic_req, &req);
-        let res = grpc_client.server_streaming(tonic_req, http_path, codec).await;
+        let res = tokio::select! {
+            res = grpc_client.server_streaming(tonic_req, http_path, codec) => res,
+            _ = &mut cancel_rx => return cancelled_before_response(start.elapsed().as_millis() as u64),
+        };
         (None, res)
     };
 

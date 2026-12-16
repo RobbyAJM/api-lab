@@ -177,6 +177,7 @@ function execToolDeps(): ExecToolDeps {
     },
     isSignedIn: () => !!store().token && !!store().user,
     getActiveEnvironmentId: () => store().activeEnvironmentId,
+    currentUserId: () => mcpIdentity(store()),
     executeHttp: executeNativeHttp,
     executeGrpc: executeNativeGrpc,
     discoverGrpc: discoverNativeGrpcServices,
@@ -184,8 +185,8 @@ function execToolDeps(): ExecToolDeps {
     sink: {
       executing: (id, executing) => store().setEndpointExecuting(id, executing),
       executed: (id, meta) => store().setExecutedRequest(id, meta),
-      httpResponse: (id, response) => store().setLastHttpResponse(response, id),
-      grpcResponse: (id, response) => store().setLastGrpcResponse(response, id),
+      httpResponse: (id, response, sent) => store().setLastHttpResponse(response, id, sent),
+      grpcResponse: (id, response, sent) => store().setLastGrpcResponse(response, id, sent),
     },
     getLastResponse: (id) => ({
       // The request that produced the stored response, not a newer send still in flight.
@@ -296,8 +297,11 @@ function workflowToolDeps(): WorkflowToolDeps {
       snapshot: (id) => runs().runs[id],
       finished: (workflowId, runId, environmentId, outcome) => {
         const env = outcome.environment;
-        if (env.keys.length > 0 && !env.error && !env.skipped && environmentId) {
+        // Keys written before a failure are stored too: refresh the variables either way.
+        if (env.syncedKeys.length > 0 && environmentId) {
           void queryClient?.invalidateQueries({ queryKey: ['variables', environmentId] });
+        }
+        if (env.keys.length > 0 && !env.error && !env.skipped && environmentId) {
           const name =
             queryClient
               ?.getQueryData<Environment[]>(['environments', store().activeWorkspaceId])

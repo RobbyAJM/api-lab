@@ -374,6 +374,51 @@ export function createWriteTools(deps: WriteToolDeps): McpToolDefinition[] {
     return id;
   };
 
+  /**
+   * Runs a sync's writes, then tells the app what the server now holds, also when the sync fails
+   * or is cancelled part way: only endpoints confirmed gone close their tabs, and still-present
+   * `updatedIds` reload. The sync's own error is rethrown unchanged.
+   */
+  const reconcilingSync = async <T,>(
+    collectionId: string,
+    plannedRemovals: string[],
+    updatedIds: Set<string>,
+    run: () => Promise<T>,
+    onReloadError?: (err: unknown) => void
+  ): Promise<T> => {
+    const reconcile = async () => {
+      touchedCollection(collectionId);
+      if (plannedRemovals.length === 0 && updatedIds.size === 0) return;
+      const fresh = await api.get<Endpoint[]>(`/collections/${enc(collectionId)}/endpoints`);
+      const present = new Set(fresh.map((e) => e.id));
+      const gone = plannedRemovals.filter((id) => !present.has(id));
+      if (gone.length > 0) deps.endpointsRemoved(gone);
+      const updated = fresh.filter((e) => updatedIds.has(e.id));
+      if (updated.length > 0) deps.endpointsChanged(updated);
+    };
+    let result: T;
+    try {
+      result = await run();
+    } catch (err) {
+      await reconcile().catch(() => undefined);
+      throw err;
+    }
+    await reconcile().catch((err) => onReloadError?.(err));
+    return result;
+  };
+
+  /** Whether a folder is a Swagger or gRPC reflection source (its own fields, settings or the collection's legacy maps). */
+  const folderHasSource = (folder: CollectionFolder, collectionSettings?: Record<string, any>) =>
+    !!getFolderGrpcUrl(folder, collectionSettings) || !!getFolderSwaggerConfig(folder, collectionSettings)?.swaggerPath;
+
+  /** For destructive calls: the environment the caller named, never the active one. */
+  const explicitEnvironmentId = (explicit: string | undefined) => {
+    requireSignIn();
+    const id = typeof explicit === 'string' ? explicit.trim() : '';
+    if (!id) throw new Error('environment_id is required (see list_environments); the active environment is not assumed for deletes.');
+    return id;
+  };
+
   const loadCollection = async (collectionId: string) => {
     requireSignIn();
     const [collection, folders, endpoints] = await Promise.all([
@@ -555,7 +600,8 @@ export function createWriteTools(deps: WriteToolDeps): McpToolDefinition[] {
         const name = args.name.trim();
         if (!name) throw new Error('Folder name cannot be empty.');
         const swagger = args.swagger_base_url !== undefined || args.swagger_path !== undefined;
-        if ((swagger || args.grpc_url) && args.parent_folder_id) {
+        const settingsSource = folderHasSource({ id: '', grpc_url: null, swagger_url: null, settings: args.settings ?? {} } as unknown as CollectionFolder);
+        if ((swagger || args.grpc_url || settingsSource) && args.parent_folder_id) {
           throw new Error('Swagger and gRPC reflection sources go on root folders: omit parent_folder_id.');
         }
         if (swagger && args.grpc_url) throw new Error('A folder has either a Swagger source or a gRPC reflection source, not both.');
@@ -613,14 +659,7 @@ export function createWriteTools(deps: WriteToolDeps): McpToolDefinition[] {
         if (args.parent_folder_id && getDescendantFolderIds(folders, folder.id).has(args.parent_folder_id)) {
           throw new Error('A folder cannot move into itself or one of its subfolders.');
         }
-        // Sync finds Swagger/reflection sources on root folders only.
         const finalParent = args.parent_folder_id !== undefined ? args.parent_folder_id : folder.parent_folder_id ?? null;
-        const keepsGrpc = args.grpc_url !== undefined ? !!args.grpc_url?.trim() : !!getFolderGrpcUrl(folder);
-        const keepsSwagger =
-          args.swagger_base_url !== undefined || args.swagger_path !== undefined || !!getFolderSwaggerConfig(folder)?.swaggerPath;
-        if (finalParent && (keepsGrpc || keepsSwagger)) {
-          throw new Error('Swagger and gRPC reflection folders stay at the root; clear the source first or keep parent_folder_id null.');
-        }
         const body: Record<string, unknown> = {};
         if (args.name !== undefined) {
           if (!args.name.trim()) throw new Error('Folder name cannot be empty.');
@@ -640,6 +679,15 @@ export function createWriteTools(deps: WriteToolDeps): McpToolDefinition[] {
         }
         if (settings !== undefined) body.settings = settings;
         if (Object.keys(body).length === 0) throw new Error('Nothing to change.');
+        // Sync finds Swagger/reflection sources on root folders only: check the folder as it will be
+        // (settings may carry the source too), with sources the collection still keeps for it.
+        if (finalParent) {
+          const effective = { ...folder, ...body } as CollectionFolder;
+          const collection = await api.get<Collection>(`/collections/${enc(args.collection_id)}`);
+          if (folderHasSource(effective, collection.settings as Record<string, any> | undefined)) {
+            throw new Error('Swagger and gRPC reflection folders stay at the root; clear the source first or keep parent_folder_id null.');
+          }
+        }
         const updated = await api.patch<CollectionFolder>(`/folders/${enc(folder.id)}`, body);
         touchedCollection(args.collection_id);
         return { folder: folderResult(updated) };
@@ -1000,14 +1048,18 @@ export function createWriteTools(deps: WriteToolDeps): McpToolDefinition[] {
         type: 'object',
         properties: {
           key: { type: 'string' },
-          environment_id: { type: 'string', description: 'Required, so the approval and the delete name the same environment (see list_environments).' },
+          environment_id: {
+            type: 'string',
+            minLength: 1,
+            description: 'Required, so the approval and the delete name the same environment (see list_environments).',
+          },
           scope: { type: 'string', enum: ['shared', 'local'] },
         },
         required: ['key', 'environment_id'],
         additionalProperties: false,
       },
       describe: async ({ key, environment_id, scope }) => {
-        const envId = environmentId(environment_id);
+        const envId = explicitEnvironmentId(environment_id);
         const ws = deps.getActiveWorkspaceId();
         const env = ws ? (await api.get<Environment[]>(`/workspaces/${enc(ws)}/environments`)).find((e) => e.id === envId) : undefined;
         const where = env ? `environment "${env.name}"` : `environment ${envId}`;
@@ -1016,7 +1068,7 @@ export function createWriteTools(deps: WriteToolDeps): McpToolDefinition[] {
           : { summary: `Delete variable "${key}" from ${where}`, details: ['It is removed for everyone in the workspace.'] };
       },
       handler: async ({ key, environment_id, scope = 'shared' }) => {
-        const envId = environmentId(environment_id);
+        const envId = explicitEnvironmentId(environment_id);
         const existing = await findVariable(envId, key.trim());
         if (!existing) throw new Error(`No variable "${key}" in this environment.`);
         if (scope === 'local') await api.delete(`/variables/${enc(existing.id)}/local-value`);
@@ -1081,10 +1133,10 @@ export function createWriteTools(deps: WriteToolDeps): McpToolDefinition[] {
           });
         }
         afterApproval('sync_swagger_collection', context, endpoints, touched);
-        const result = await executeSwaggerSync(collection.id, root.id, plan, guardedWrites('sync_swagger_collection', context));
+        const result = await reconcilingSync(collection.id, removals, new Set(), () =>
+          executeSwaggerSync(collection.id, root.id, plan, guardedWrites('sync_swagger_collection', context))
+        );
         deps.endpointsChanged(result.updatedEndpoints);
-        deps.endpointsRemoved(removals);
-        touchedCollection(collection.id);
         return {
           ...base,
           applied: true,
@@ -1162,29 +1214,25 @@ export function createWriteTools(deps: WriteToolDeps): McpToolDefinition[] {
           });
         }
         afterApproval('sync_grpc_reflection_collection', context, endpoints, touched);
-        const result = await executeReflectionSync(
-          collection.id,
-          root.id,
-          address,
-          plan,
-          payloads,
-          guardedWrites('sync_grpc_reflection_collection', context),
-          folders
-        );
-        // The sync is committed: close removed tabs and refresh lists even if reloading fails.
-        deps.endpointsRemoved(removals);
-        touchedCollection(collection.id);
-        // Updated method endpoints were rewritten on the server: reload them in open tabs.
+        // Updated method endpoints are rewritten on the server: open tabs reload them.
         const updatedIds = new Set(plan.methodsToUpdate.map((u) => u.endpoint.id));
         let refreshError: string | undefined;
-        if (updatedIds.size > 0) {
-          try {
-            const fresh = await api.get<Endpoint[]>(`/collections/${enc(collection.id)}/endpoints`);
-            deps.endpointsChanged(fresh.filter((e) => updatedIds.has(e.id)));
-          } catch (err) {
-            refreshError = `Applied, but reloading open tabs failed: ${err instanceof Error ? err.message : String(err)}`;
-          }
-        }
+        const result = await reconcilingSync(
+          collection.id,
+          removals,
+          updatedIds,
+          () =>
+            executeReflectionSync(
+              collection.id,
+              root.id,
+              address,
+              plan,
+              payloads,
+              guardedWrites('sync_grpc_reflection_collection', context),
+              folders
+            ),
+          (err) => (refreshError = `Applied, but reloading open tabs failed: ${err instanceof Error ? err.message : String(err)}`)
+        );
         return {
           ...base,
           applied: true,

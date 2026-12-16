@@ -47,6 +47,9 @@ export async function syncEnvironmentVariables(
     existingMap.set(v.key, { id: v.id, current: effectiveValue(v) });
   }
 
+  // Keys that already hold the requested value need no write: they count as confirmed even
+  // when a later write fails.
+  const alreadySet = changed.filter(([key, val]) => existingMap.get(key)?.current === val).map(([key]) => key);
   const syncedKeys: string[] = [];
   try {
     for (const [key, val] of changed) {
@@ -67,7 +70,7 @@ export async function syncEnvironmentVariables(
       }
     }
   } catch (err) {
-    throw new EnvSyncError(err instanceof Error ? err.message : String(err), syncedKeys);
+    throw new EnvSyncError(err instanceof Error ? err.message : String(err), syncedKeys, [...syncedKeys, ...alreadySet]);
   }
 
   return { syncedCount: syncedKeys.length, syncedKeys };
@@ -76,11 +79,19 @@ export async function syncEnvironmentVariables(
 /** A sync that failed part way: `syncedKeys` were written before the failure. */
 export class EnvSyncError extends Error {
   readonly syncedKeys: string[];
-  constructor(message: string, syncedKeys: string[]) {
+  /** Keys the environment holds as requested: the written ones plus those already equal. */
+  readonly confirmedKeys: string[];
+  constructor(message: string, syncedKeys: string[], confirmedKeys: string[] = syncedKeys) {
     super(message);
     this.name = 'EnvSyncError';
     this.syncedKeys = [...syncedKeys];
+    this.confirmedKeys = [...confirmedKeys];
   }
+}
+
+/** Keys a failed sync left at their requested value (written or already equal; empty for other errors). */
+export function partiallyConfirmedKeys(err: unknown): string[] {
+  return err instanceof EnvSyncError ? err.confirmedKeys : [];
 }
 
 /** Keys a failed sync still wrote (empty for other errors). */

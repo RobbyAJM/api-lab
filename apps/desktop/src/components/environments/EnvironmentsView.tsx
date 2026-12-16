@@ -159,6 +159,8 @@ export const EnvironmentsView: React.FC = () => {
   const [renaming, setRenaming] = useState(false);
   const [renameValue, setRenameValue] = useState('');
   const [renameError, setRenameError] = useState<string | null>(null);
+  // Shown next to Duplicate: a partial copy or a failed duplicate.
+  const [duplicateError, setDuplicateError] = useState<string | null>(null);
 
   const [varSearchQuery, setVarSearchQuery] = useState('');
   const [mode, setMode] = useState<'table' | 'bulk'>('table');
@@ -282,20 +284,20 @@ export const EnvironmentsView: React.FC = () => {
       const currentVars =
         queryClient.getQueryData<VariableResponse[]>(['variables', env.id]) ||
         (await apiRequest<VariableResponse[]>(`/environments/${env.id}/variables`));
-      const result = await duplicateEnvironment(env, currentVars, activeWorkspaceId!, {
+      return duplicateEnvironment(env, currentVars, activeWorkspaceId!, {
         post: (path, body) => apiRequest(path, { method: 'POST', body: JSON.stringify(body) }),
       });
-      if (result.failedKeys.length > 0) {
-        // The copy exists; show it, then report what is missing as before.
-        invalidateEnvs();
-        throw new Error(`Copied the environment, but ${result.failedKeys.length} variable(s) failed: ${result.failedKeys.join(', ')}`);
-      }
-      return result;
     },
+    onMutate: () => setDuplicateError(null),
     onSuccess: (result) => {
+      // The copy exists even when some variables failed: show it, and say what is missing.
       invalidateEnvs();
       setSelectedEnvId(result.newEnvironment.id);
+      if (result.failedKeys.length > 0) {
+        setDuplicateError(`Copied, but ${result.failedKeys.length} variable(s) failed: ${result.failedKeys.join(', ')}`);
+      }
     },
+    onError: (err: any) => setDuplicateError(err?.message || 'Failed to duplicate environment'),
   });
 
   const deleteEnvMutation = useMutation({
@@ -757,6 +759,11 @@ export const EnvironmentsView: React.FC = () => {
                 <Copy size={12} />
                 Duplicate
               </button>
+              {duplicateError && (
+                <span className="text-[11px] text-red-400 truncate max-w-[320px]" title={duplicateError}>
+                  {duplicateError}
+                </span>
+              )}
               <button
                 type="button"
                 onClick={() => setEnvToDelete({ id: selectedEnvironment.id, name: selectedEnvironment.name })}

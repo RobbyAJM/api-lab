@@ -72,6 +72,9 @@ struct RoomState {
     guard_holds: usize,
     /// Batches sequenced while `guard_holds > 0`.
     guard_log: Vec<LoggedBatch>,
+    /// The last participant left while guarded saves were in flight: the room stays registered
+    /// (closed to joins) until they settle, then its edits are rebased and persisted.
+    close_pending: bool,
 }
 
 #[derive(Debug)]
@@ -97,6 +100,9 @@ pub enum GuardRefusal {
     /// The room already moved to another saved version.
     #[error("workflow version mismatch: expected {expected}, but the collaboration room has {room}")]
     VersionMoved { expected: i32, room: i32 },
+    /// The room is closing behind another save and is about to persist its edits.
+    #[error("the collaboration room is closing and saving its edits; retry in a moment")]
+    Closing,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -123,6 +129,7 @@ impl Room {
                 closed: false,
                 guard_holds,
                 guard_log: Vec::new(),
+                close_pending: false,
             }),
         }
     }
@@ -376,6 +383,72 @@ struct Rooms {
     map: HashMap<Uuid, Arc<Room>>,
     /// Guarded saves in flight per workflow; a room created meanwhile starts logging its ops.
     guards: HashMap<Uuid, usize>,
+    /// Joins loading a workflow's persisted state outside the lock, and how many saves
+    /// committed since: a room loaded before a save is reloaded instead of installed stale.
+    loading: HashMap<Uuid, Loading>,
+}
+
+#[derive(Debug, Default)]
+struct Loading {
+    loaders: usize,
+    saves: u64,
+}
+
+impl Rooms {
+    /// A save of `workflow_id` committed: loads in flight are stale.
+    fn note_save(&mut self, workflow_id: Uuid) {
+        if let Some(loading) = self.loading.get_mut(&workflow_id) {
+            loading.saves += 1;
+        }
+    }
+
+    fn begin_load(&mut self, workflow_id: Uuid) -> u64 {
+        let loading = self.loading.entry(workflow_id).or_default();
+        loading.loaders += 1;
+        loading.saves
+    }
+
+    /// Ends one load; returns the save count it can be compared with.
+    fn end_load(&mut self, workflow_id: Uuid) -> u64 {
+        let Some(loading) = self.loading.get_mut(&workflow_id) else {
+            return 0;
+        };
+        let saves = loading.saves;
+        loading.loaders = loading.loaders.saturating_sub(1);
+        if loading.loaders == 0 {
+            self.loading.remove(&workflow_id);
+        }
+        saves
+    }
+}
+
+/// What a closed room with multi-user unsaved edits needs persisted, if anything.
+fn persist_job(room: &Room, st: &RoomState) -> Option<PersistJob> {
+    (st.editors_since_save.len() >= 2).then(|| PersistJob {
+        workflow_id: room.workflow_id,
+        workspace_id: room.workspace_id,
+        expected_version: st.version,
+        definition: st.definition.clone(),
+    })
+}
+
+/// Receives the persist job of a room whose close waited for a guarded save.
+pub type DeferredPersist<'a> = Box<dyn FnOnce(PersistJob) + Send + 'a>;
+
+/// Result of one attempt to join a room.
+enum JoinAttempt {
+    Joined(JoinedSession),
+    /// No room: load the persisted state (again) and retry.
+    Load,
+    /// The room is closing behind a guarded save: retry shortly.
+    Wait,
+}
+
+/// A load of a workflow's persisted state, with the save count when it started.
+struct Loaded {
+    definition: Value,
+    version: i32,
+    saves: u64,
 }
 
 #[derive(Debug, Default)]
@@ -390,7 +463,6 @@ pub struct CollabHub {
 /// [`GuardedSave::finish`] moves the room onto the saved definition and replays those batches on
 /// top, so an edit that lands while the save is in flight is kept as an unsaved edit. Dropping
 /// the guard without finishing (the write failed) leaves the room untouched.
-#[derive(Debug)]
 #[must_use = "finish the guarded save after the write commits"]
 pub struct GuardedSave<'a> {
     hub: &'a CollabHub,
@@ -399,6 +471,18 @@ pub struct GuardedSave<'a> {
     room: Option<Arc<Room>>,
     start_seq: u64,
     released: bool,
+    on_close: Option<DeferredPersist<'a>>,
+}
+
+impl std::fmt::Debug for GuardedSave<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GuardedSave")
+            .field("workflow_id", &self.workflow_id)
+            .field("expected_version", &self.expected_version)
+            .field("start_seq", &self.start_seq)
+            .field("released", &self.released)
+            .finish_non_exhaustive()
+    }
 }
 
 impl GuardedSave<'_> {
@@ -419,6 +503,9 @@ impl GuardedSave<'_> {
                 rooms.guards.remove(&self.workflow_id);
             }
         }
+        if committed.is_some() {
+            rooms.note_save(self.workflow_id);
+        }
         // The room in the map is either the one held at begin, or one created since (which was
         // created with a hold for this guard and has logged every batch from seq 0).
         let Some(room) = rooms.map.get(&self.workflow_id).cloned() else {
@@ -437,15 +524,32 @@ impl GuardedSave<'_> {
         if st.guard_holds == 0 {
             st.guard_log.clear();
         }
-        let Some((version, definition)) = committed else {
-            return;
-        };
         // A room already on another version was loaded after this commit (or saved by someone
-        // else): it is not based on the state this save replaced.
-        if st.closed || st.version != self.expected_version {
-            return;
+        // else): it is not based on the state this save replaced. A closing room still is: its
+        // edits are rebased before it is persisted.
+        if let Some((version, definition)) = committed {
+            if (!st.closed || st.close_pending) && st.version == self.expected_version {
+                room.apply_save_locked(&mut st, version, definition, replay);
+            }
         }
-        room.apply_save_locked(&mut st, version, definition, replay);
+        // The last participant left while saves were in flight: close the room now.
+        if st.close_pending && st.guard_holds == 0 {
+            st.close_pending = false;
+            if rooms.map.get(&self.workflow_id).is_some_and(|r| Arc::ptr_eq(r, &room)) {
+                rooms.map.remove(&self.workflow_id);
+            }
+            let job = persist_job(&room, &st);
+            drop(st);
+            drop(rooms);
+            match (job, self.on_close.take()) {
+                (Some(job), Some(persist)) => persist(job),
+                (Some(job), None) => tracing::warn!(
+                    "collab edits of {} were not persisted: no persist hook for the closing room",
+                    job.workflow_id
+                ),
+                _ => {}
+            }
+        }
     }
 }
 
@@ -479,26 +583,29 @@ impl CollabHub {
         workflow_id: Uuid,
         workspace_id: Uuid,
         participant: CollabParticipant,
-        load: F,
+        mut load: F,
     ) -> Result<JoinedSession, E>
     where
-        F: FnOnce() -> Fut,
+        F: FnMut() -> Fut,
         Fut: std::future::Future<Output = Result<(Value, i32), E>>,
     {
-        let mut loaded: Option<(Value, i32)> = None;
-        let mut load = Some(load);
+        let mut loaded: Option<Loaded> = None;
         loop {
-            if let Some(joined) = self.try_join(workflow_id, workspace_id, &participant, &mut loaded) {
-                return Ok(joined);
-            }
-            // Room missing: load outside of any lock, then retry (another session may win the
-            // race to create it, in which case our load is simply discarded).
-            match load.take() {
-                Some(f) => loaded = Some(f().await?),
-                None => {
-                    // Already loaded but lost a create race against a closing room; loop again.
-                    tokio::task::yield_now().await;
+            match self.try_join(workflow_id, workspace_id, &participant, &mut loaded) {
+                JoinAttempt::Joined(joined) => return Ok(joined),
+                // Room missing: load outside of any lock, then retry (another session may win
+                // the race to create it, or a save may commit meanwhile: then it loads again).
+                JoinAttempt::Load => {
+                    let saves = lock(&self.rooms).begin_load(workflow_id);
+                    match load().await {
+                        Ok((definition, version)) => loaded = Some(Loaded { definition, version, saves }),
+                        Err(err) => {
+                            lock(&self.rooms).end_load(workflow_id);
+                            return Err(err);
+                        }
+                    }
                 }
+                JoinAttempt::Wait => tokio::time::sleep(Duration::from_millis(10)).await,
             }
         }
     }
@@ -508,13 +615,17 @@ impl CollabHub {
         workflow_id: Uuid,
         workspace_id: Uuid,
         participant: &CollabParticipant,
-        loaded: &mut Option<(Value, i32)>,
-    ) -> Option<JoinedSession> {
+        loaded: &mut Option<Loaded>,
+    ) -> JoinAttempt {
         let mut rooms = lock(&self.rooms);
+        // A load this join made is settled here, whether it is installed or not.
+        let fresh = loaded.take().and_then(|l| (rooms.end_load(workflow_id) == l.saves).then_some(l));
         let room = match rooms.map.get(&workflow_id) {
             Some(r) => r.clone(),
             None => {
-                let (definition, version) = loaded.take()?;
+                let Some(Loaded { definition, version, .. }) = fresh else {
+                    return JoinAttempt::Load;
+                };
                 let holds = rooms.guards.get(&workflow_id).copied().unwrap_or(0);
                 let r = Arc::new(Room::new(workflow_id, workspace_id, definition, version, holds));
                 rooms.map.insert(workflow_id, r.clone());
@@ -524,8 +635,11 @@ impl CollabHub {
         // Lock order is always rooms map -> room state.
         let mut st = lock(&room.state);
         if st.closed {
+            if st.close_pending {
+                return JoinAttempt::Wait;
+            }
             rooms.map.remove(&workflow_id);
-            return None;
+            return JoinAttempt::Load;
         }
         // Subscribe under the state lock so nothing broadcast after the welcome is missed.
         let rx = room.tx.subscribe();
@@ -544,7 +658,7 @@ impl CollabHub {
             &CollabServerMessage::ParticipantJoined { participant: participant.clone() },
         );
         drop(st);
-        Some(JoinedSession { room: room.clone(), rx, welcome })
+        JoinAttempt::Joined(JoinedSession { room: room.clone(), rx, welcome })
     }
 
     /// Removes a session. When the room becomes empty it is closed and dropped; if it holds
@@ -564,29 +678,39 @@ impl CollabHub {
             return None;
         }
         st.closed = true;
+        if st.guard_holds > 0 {
+            // A guarded save is about to rebase this room: keep it (and its replay log) until
+            // the save settles, which then persists the merged edits against the new version.
+            st.close_pending = true;
+            return None;
+        }
         if rooms.map.get(&room.workflow_id).is_some_and(|r| Arc::ptr_eq(r, room)) {
             rooms.map.remove(&room.workflow_id);
         }
-        (st.editors_since_save.len() >= 2).then(|| PersistJob {
-            workflow_id: room.workflow_id,
-            workspace_id: room.workspace_id,
-            expected_version: st.version,
-            definition: st.definition.clone(),
-        })
+        persist_job(room, &st)
     }
 
     /// Starts a save of `workflow_id` based on the persisted `expected_version` that must not
     /// replace edits the live room acknowledged. See [`GuardedSave`].
-    pub fn begin_guarded_save(
-        &self,
+    ///
+    /// `on_close` persists the room's edits if its last participant leaves while this save is
+    /// in flight (the room closes once the save settles).
+    pub fn begin_guarded_save<'a>(
+        &'a self,
         workflow_id: Uuid,
         expected_version: i32,
-    ) -> Result<GuardedSave<'_>, GuardRefusal> {
+        on_close: Option<DeferredPersist<'a>>,
+    ) -> Result<GuardedSave<'a>, GuardRefusal> {
         let mut rooms = lock(&self.rooms);
         let mut held = None;
         let mut start_seq = 0;
         if let Some(room) = rooms.map.get(&workflow_id).cloned() {
             let mut st = lock(&room.state);
+            if st.close_pending {
+                // Its last participant left while another save was in flight; once that settles
+                // the room persists and closes. A save based on it now could replace those edits.
+                return Err(GuardRefusal::Closing);
+            }
             if !st.closed {
                 if !st.editors_since_save.is_empty() {
                     return Err(GuardRefusal::UnsavedEdits);
@@ -608,14 +732,25 @@ impl CollabHub {
             room: held,
             start_seq,
             released: false,
+            on_close,
         })
     }
 
     /// Hook for the REST save path.
     pub fn notify_saved(&self, workflow_id: Uuid, version: i32, definition: &Value) {
-        if let Some(room) = self.room(workflow_id) {
+        let room = {
+            let mut rooms = lock(&self.rooms);
+            rooms.note_save(workflow_id);
+            rooms.map.get(&workflow_id).cloned()
+        };
+        if let Some(room) = room {
             room.mark_saved(version, definition);
         }
+    }
+
+    /// A closed room's edits were persisted as a new version: rooms loading meanwhile reload.
+    pub fn note_persisted(&self, workflow_id: Uuid) {
+        lock(&self.rooms).note_save(workflow_id);
     }
 }
 
@@ -689,19 +824,19 @@ mod tests {
         let alice = participant("alice", Uuid::new_v4());
         let a = join(&hub, wf, &alice).await;
         // Clean room on the expected version: allowed.
-        drop(hub.begin_guarded_save(wf, 7).expect("clean room"));
+        drop(hub.begin_guarded_save(wf, 7, None).expect("clean room"));
         assert!(matches!(
-            hub.begin_guarded_save(wf, 6),
+            hub.begin_guarded_save(wf, 6, None),
             Err(GuardRefusal::VersionMoved { expected: 6, room: 7 })
         ));
         // Acknowledged by the room, not saved anywhere yet.
         a.room.submit_ops(alice.session_id, "a1", set_label("Edited")).expect("ok");
-        let refusal = hub.begin_guarded_save(wf, 7).expect_err("unsaved edits");
+        let refusal = hub.begin_guarded_save(wf, 7, None).expect_err("unsaved edits");
         assert_eq!(refusal, GuardRefusal::UnsavedEdits);
         assert!(refusal.to_string().contains("unsaved collaborative edits"));
         // Once saved the room is clean again.
         hub.notify_saved(wf, 8, &a.room.definition());
-        assert!(hub.begin_guarded_save(wf, 8).is_ok());
+        assert!(hub.begin_guarded_save(wf, 8, None).is_ok());
     }
 
     #[tokio::test]
@@ -713,7 +848,7 @@ mod tests {
         let _ = drain(&mut a.rx, alice.session_id);
 
         // The writer checked the room (clean) and is now writing to the database...
-        let guard = hub.begin_guarded_save(wf, 7).expect("clean room");
+        let guard = hub.begin_guarded_save(wf, 7, None).expect("clean room");
         // ...when Alice's edit is acknowledged by the room.
         a.room.submit_ops(alice.session_id, "a1", set_label("Edited")).expect("ok");
         let _ = drain(&mut a.rx, alice.session_id);
@@ -737,7 +872,7 @@ mod tests {
         );
         assert_eq!(msgs.len(), 2);
         // The replayed edit is an unsaved edit again: the next guarded save is refused.
-        assert_eq!(hub.begin_guarded_save(wf, 8).err(), Some(GuardRefusal::UnsavedEdits));
+        assert_eq!(hub.begin_guarded_save(wf, 8, None).err(), Some(GuardRefusal::UnsavedEdits));
         assert!(lock(&a.room.state).guard_log.is_empty());
     }
 
@@ -750,7 +885,7 @@ mod tests {
         let _ = drain(&mut a.rx, alice.session_id);
 
         // The write failed: the guard is dropped and the room is untouched.
-        let guard = hub.begin_guarded_save(wf, 7).expect("clean room");
+        let guard = hub.begin_guarded_save(wf, 7, None).expect("clean room");
         a.room.submit_ops(alice.session_id, "a1", set_label("Edited")).expect("ok");
         drop(guard);
         assert_eq!(a.room.definition()["nodes"][0]["data"]["label"], json!("Edited"));
@@ -760,14 +895,14 @@ mod tests {
         let _ = drain(&mut a.rx, alice.session_id);
 
         // Nothing happened meanwhile: same as a plain save.
-        let guard = hub.begin_guarded_save(wf, 8).expect("clean room");
+        let guard = hub.begin_guarded_save(wf, 8, None).expect("clean room");
         let mut saved = a.room.definition();
         saved["nodes"][0]["data"]["label"] = json!("From MCP");
         guard.finish(9, &saved);
         let msgs = drain(&mut a.rx, alice.session_id);
         assert!(matches!(&msgs[..], [CollabServerMessage::Snapshot { version: 9, .. }]), "{msgs:?}");
         assert_eq!(a.room.definition()["nodes"][0]["data"]["label"], json!("From MCP"));
-        assert!(hub.begin_guarded_save(wf, 9).is_ok());
+        assert!(hub.begin_guarded_save(wf, 9, None).is_ok());
     }
 
     #[tokio::test]
@@ -775,7 +910,7 @@ mod tests {
         let hub = CollabHub::new();
         let wf = Uuid::new_v4();
         // No room yet: the writer goes ahead.
-        let guard = hub.begin_guarded_save(wf, 7).expect("no room");
+        let guard = hub.begin_guarded_save(wf, 7, None).expect("no room");
         // A room opens from the not yet updated database row and takes an edit.
         let alice = participant("alice", Uuid::new_v4());
         let a = join(&hub, wf, &alice).await;
@@ -787,7 +922,7 @@ mod tests {
         assert_eq!(lock(&a.room.state).version, 8);
 
         // A room opened after the commit already holds the saved row: left alone.
-        let guard = hub.begin_guarded_save(Uuid::new_v4(), 1).expect("no room");
+        let guard = hub.begin_guarded_save(Uuid::new_v4(), 1, None).expect("no room");
         drop(guard);
         assert_eq!(hub.room_count(), 1);
     }
@@ -906,6 +1041,69 @@ mod tests {
             }
         }
         assert_eq!(count, 3);
+    }
+
+    #[tokio::test]
+    async fn last_leave_during_a_guarded_save_persists_the_rebased_edits() {
+        let hub = CollabHub::new();
+        let wf = Uuid::new_v4();
+        let alice = participant("alice", Uuid::new_v4());
+        let bob = participant("bob", Uuid::new_v4());
+        let a = join(&hub, wf, &alice).await;
+        let b = join(&hub, wf, &bob).await;
+
+        let jobs = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&jobs);
+        let guard = hub
+            .begin_guarded_save(wf, 7, Some(Box::new(move |job| lock(&sink).push(job))))
+            .expect("clean room");
+        // Both edit while the save is in flight, then leave before it commits.
+        a.room.submit_ops(alice.session_id, "a1", set_label("A")).expect("ok");
+        b.room.submit_ops(bob.session_id, "b1", set_label("B")).expect("ok");
+        assert_eq!(hub.leave(&a.room, alice.session_id), None);
+        assert_eq!(hub.leave(&b.room, bob.session_id), None, "persisted once the save settles");
+        assert_eq!(hub.room_count(), 1, "the room waits for the save");
+        assert_eq!(hub.begin_guarded_save(wf, 7, None).err(), Some(GuardRefusal::Closing));
+
+        let (saved, _) = initial();
+        guard.finish(8, &saved);
+        assert_eq!(hub.room_count(), 0);
+        let jobs = lock(&jobs).clone();
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0].expected_version, 8, "based on the committed version");
+        assert_eq!(jobs[0].definition["nodes"][0]["data"]["label"], json!("B"));
+    }
+
+    #[tokio::test]
+    async fn a_room_loaded_before_a_save_commits_is_loaded_again() {
+        let hub = Arc::new(CollabHub::new());
+        let wf = Uuid::new_v4();
+        let p = participant("p", Uuid::new_v4());
+        let loads = Arc::new(Mutex::new(0));
+        let (counter, hub2) = (Arc::clone(&loads), Arc::clone(&hub));
+        let joined = hub
+            .join(wf, Uuid::nil(), p.clone(), move || {
+                let (counter, hub2) = (Arc::clone(&counter), Arc::clone(&hub2));
+                async move {
+                    let mut n = lock(&counter);
+                    *n += 1;
+                    if *n == 1 {
+                        // Read version 7, then a save commits version 8 before the room exists.
+                        let (saved, _) = initial();
+                        hub2.notify_saved(wf, 8, &saved);
+                        return Ok::<_, ()>(initial());
+                    }
+                    let (definition, _) = initial();
+                    Ok((definition, 8))
+                }
+            })
+            .await
+            .expect("joined");
+        assert_eq!(*lock(&loads), 2);
+        match joined.welcome {
+            CollabServerMessage::Welcome { version, .. } => assert_eq!(version, 8),
+            other => panic!("expected a welcome, got {other:?}"),
+        }
     }
 
     #[tokio::test]

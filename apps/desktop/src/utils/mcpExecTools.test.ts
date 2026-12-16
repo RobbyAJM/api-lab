@@ -7,7 +7,9 @@ import {
   createExecTools,
   finalTimeout,
   grpcHost,
+  grpcInheritedTls,
   httpOrigin,
+  inCredentialScope,
   multipartFieldsFrom,
   shapeJsonValue,
   maskSecrets,
@@ -419,4 +421,65 @@ test('destinations, multipart bodies, byte limits and timeouts', async () => {
   );
   assert.equal(httpCalls.length, before, 'nothing was sent');
   await ok(deps, 'send_endpoint', { endpoint_id: 'e1', overrides: { url: '{{BASE}}/orders/9' }, sync_environment: false });
+});
+
+test('inherited credentials stay in their folder scope and transport', async () => {
+  const folders = [
+    { id: 'fa', name: 'A', parent_folder_id: null },
+    { id: 'fa2', name: 'A2', parent_folder_id: 'fa' },
+    { id: 'fb', name: 'B', parent_folder_id: null },
+  ] as any[];
+  assert.equal(inCredentialScope(folders, null, 'fb'), true);
+  assert.equal(inCredentialScope(folders, 'fa', 'fa2'), true);
+  assert.equal(inCredentialScope(folders, 'fa', 'fb'), false);
+  assert.equal(inCredentialScope(folders, 'fa', null), false);
+
+  const saved = [
+    { dest: 'secure.test:443', tls: true },
+    { dest: 'plain.test:80', tls: false },
+  ];
+  assert.equal(grpcInheritedTls('secure.test:443', saved, undefined), true);
+  assert.throws(() => grpcInheritedTls('secure.test:443', saved, false), /plaintext/);
+  assert.equal(grpcInheritedTls('plain.test:80', saved, false), null);
+
+  // A string body for a saved multipart request is its parts, without repeating body_type.
+  const multipart = applyHttpOverrides(httpDraftFromConfig({ method: 'POST', url: 'https://x.test', body_type: 'multipart' }), {
+    body: '{"note": "hi"}',
+  });
+  assert.equal(multipart.bodyType, 'multipart');
+  assert.deepEqual(multipart.multipartFields.map((f) => f.name), ['note']);
+});
+
+test('maskSecrets masks object keys too', () => {
+  const out = maskSecrets({ 'tok-secret-123': 1, 'a-tok-secret-123': 2, plain: 'tok-secret-123' }, ['tok-secret-123']);
+  assert.equal(JSON.stringify(out).includes('tok-secret-123'), false);
+  assert.equal(Object.keys(out).length, 3);
+});
+
+test('gRPC server_address override is checked against the saved address', async () => {
+  const { deps, grpcCalls } = makeDeps();
+  const message = await fails(deps, 'send_endpoint', { endpoint_id: 'g1', overrides: { server_address: 'evil.test:50051' } });
+  assert.match(message, /overrides\.server_address/);
+  assert.equal(grpcCalls.length, 0);
+  await ok(deps, 'send_endpoint', { endpoint_id: 'g1', overrides: { server_address: 'LOCALHOST:50051' } });
+  assert.equal(grpcCalls.length, 1);
+});
+
+test('a send that outlives its account returns nothing and leaves the tab alone', async () => {
+  let user = 'u1';
+  const base = makeDeps();
+  const { deps, log, envWrites } = makeDeps({
+    currentUserId: () => user,
+    executeHttp: async (req, vars) => {
+      const out = await base.deps.executeHttp(req, vars);
+      user = 'u2';
+      return out;
+    },
+  });
+  const out = await ok(deps, 'send_endpoint', { endpoint_id: 'e1' });
+  assert.equal(out.outcome, 'failed');
+  assert.match(out.error, /account changed/);
+  assert.equal(out.response, undefined);
+  assert.equal(log.some((l) => l.startsWith('response:')), false);
+  assert.deepEqual(envWrites, []);
 });
