@@ -7,8 +7,9 @@ import { MASKED } from './mcpRedact.ts';
 import { summarizeDefinition } from './mcpWorkflowTools.ts';
 import { guardedEnvSyncApi, type EnvSyncApi } from './envSync.ts';
 import { duplicateStatusFor, partialDuplicateStatus } from './environmentManager.ts';
-import { executeSwaggerSync, type SwaggerSyncPlan } from './swaggerSync.ts';
+import { executeSwaggerSync, swaggerKeptFoldersWarning, type SwaggerSyncPlan } from './swaggerSync.ts';
 import { executeReflectionSync, type SyncPlan } from './grpcReflectionSync.ts';
+import { createReconcileLedger } from './mcpWriteTools.ts';
 
 const folder = (id: string, parent: string | null = null): CollectionFolder =>
   ({ id, name: id, collection_id: 'c', parent_folder_id: parent, settings: {} }) as unknown as CollectionFolder;
@@ -133,4 +134,50 @@ test('executeReflectionSync does not prune a parent folder that still holds endp
   assert.ok(deleted.includes('/folders/svcA'));
   assert.ok(!deleted.includes('/folders/pkg'), 'pkg still holds an endpoint');
   assert.ok(deleted.includes('/folders/other'), 'an emptied parent is still pruned');
+});
+
+test('executeSwaggerSync keeps the source folder when the destination folder could not be created', async () => {
+  const deleted: string[] = [];
+  const patched: Array<{ path: string; body: any }> = [];
+  const api = {
+    post: async () => {
+      throw new Error('folder create failed');
+    },
+    patch: async (path: string, body: any) => (patched.push({ path, body }), { id: path.split('/').pop() }),
+    delete: async (path: string) => void deleted.push(path),
+  };
+  const plan: SwaggerSyncPlan = {
+    servicesToCreate: [{ name: 'New', endpoints: [] }],
+    endpointsToCreate: [],
+    endpointsToDelete: [],
+    endpointsToUpdate: [
+      { endpoint: { ...endpoint('kept', 'old'), protocol: 'http' }, newConfig: {}, targetServiceName: 'New' },
+    ] as never,
+    servicesToDelete: [{ folderId: 'old', serviceName: 'Old' }],
+  };
+  const folders = [folder('root'), folder('old', 'root')];
+  const result = await executeSwaggerSync('c', 'root', plan, api as never, undefined, undefined, folders);
+  assert.deepEqual(deleted, [], 'the folder still holding the endpoint is not deleted');
+  assert.equal(patched.some((p) => p.body?.folder_id !== undefined), false, 'no move to a folder that does not exist');
+  assert.deepEqual(result.keptServiceFolderIds, ['old']);
+});
+
+test('swaggerKeptFoldersWarning names kept folders and is silent without any', () => {
+  assert.equal(swaggerKeptFoldersWarning([], []), null);
+  const w = swaggerKeptFoldersWarning(['a', 'zz'], [{ id: 'a', name: 'Pets' }]);
+  assert.match(w!, /Kept 2 folders \(Pets, zz\).*Run the sync again/);
+});
+
+test('an endpoint list requested before a sync recorded its work does not settle that work', () => {
+  const ledger = createReconcileLedger();
+  ledger.record('c', ['old'], []);
+  const loadStarted = ledger.generation(); // a collection load goes out
+  ledger.record('c', ['e'], ['u']); // a concurrent sync deletes e; its reload fails
+  assert.deepEqual([...ledger.pendingUpTo('c', loadStarted).removals], ['old'], 'the load may settle only older work');
+  ledger.settle('c', loadStarted);
+  const later = ledger.pendingUpTo('c', ledger.generation());
+  assert.deepEqual([...later.removals], ['e'], 'the newer removal survives the stale response');
+  assert.deepEqual([...later.updates], ['u']);
+  ledger.settle('c', ledger.generation());
+  assert.deepEqual([...ledger.pendingUpTo('c', ledger.generation()).removals], []);
 });

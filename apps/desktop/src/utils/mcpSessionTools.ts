@@ -256,6 +256,11 @@ interface StreamSession {
   cancelRequested: boolean;
   /** Ended by an account change: nothing more is written for it. */
   retired?: boolean;
+  /**
+   * The variables the stream was sent with (after pre-request scripts). Post-response scripts
+   * may replace them in `variables`, but logs and messages can still quote these values.
+   */
+  sentVariables?: Record<string, string>;
   timedOut: boolean;
   endpoint: { id: string; name: string; service: string; method: string };
   startedAt: string;
@@ -290,6 +295,8 @@ export function createSessionTools(deps: SessionToolDeps): McpToolDefinition[] {
   };
   const masked = <T,>(value: T, env: LoadedEnvironment, ...more: Record<string, string>[]) =>
     maskSecrets(value, secretValues(env.maskedKeys, env.variables, ...more));
+  /** Every variable map whose secrets a stream's output may quote. */
+  const streamMaps = (s: StreamSession) => [s.variables, s.sentVariables ?? {}];
   const stream = (id: string) => {
     const s = streams.get(id);
     // Streams started by another account (before a sign-out or switch) are not visible.
@@ -428,7 +435,7 @@ export function createSessionTools(deps: SessionToolDeps): McpToolDefinition[] {
           session.buffer.wake();
         };
         // Errors can quote resolved values (a URL with a token, a script message): mask them.
-        const hide = (text: string) => maskSecrets(text, secretValues(env.maskedKeys, env.variables, session.variables));
+        const hide = (text: string) => maskSecrets(text, secretValues(env.maskedKeys, env.variables, ...streamMaps(session)));
 
         session.done = runRequestPipeline(
           {
@@ -444,6 +451,7 @@ export function createSessionTools(deps: SessionToolDeps): McpToolDefinition[] {
             (req, vars) => {
               // The variables after pre-request scripts: follow-up sends substitute these.
               session.variables = { ...vars };
+              session.sentVariables = { ...vars };
               // Pre-request scripts can take a while: check the account again right before sending.
               sameAccount();
               deadline = setTimeout(() => {
@@ -540,7 +548,7 @@ export function createSessionTools(deps: SessionToolDeps): McpToolDefinition[] {
         return masked(
           { ...streamState(session), cursor: 0, next: 'Read with grpc_stream_read { stream_id, cursor: 0, wait_ms }.' },
           env,
-          session.variables
+          ...streamMaps(session)
         );
       },
     }),
@@ -586,7 +594,7 @@ export function createSessionTools(deps: SessionToolDeps): McpToolDefinition[] {
             throw new Error(
               /closed|not found/i.test(text)
                 ? 'This stream takes no more messages: it is server-streaming, its input was closed, or it ended.'
-                : maskSecrets(text, secretValues(s.env.maskedKeys, s.env.variables, s.variables))
+                : maskSecrets(text, secretValues(s.env.maskedKeys, s.env.variables, ...streamMaps(s)))
             );
           }
           seq = s.buffer.push({ type: 'sent', at: new Date().toISOString(), message: resolved });
@@ -603,7 +611,7 @@ export function createSessionTools(deps: SessionToolDeps): McpToolDefinition[] {
             ...(end_input ? { input_closed: true } : {}),
           },
           s.env,
-          s.variables
+          ...streamMaps(s)
         );
       },
     }),
@@ -630,6 +638,8 @@ export function createSessionTools(deps: SessionToolDeps): McpToolDefinition[] {
         const s = stream(stream_id);
         const from = Math.max(0, Math.floor(cursor ?? 0));
         if (s.open) await s.buffer.waitAfter(from, clampWait(wait_ms));
+        // A sign-out or switch during the wait retired the stream: its data is not returned.
+        stream(stream_id);
         const page = s.buffer.read(from, Math.max(1, Math.min(1000, Math.floor(max ?? DEFAULT_READ_MAX))));
         return masked(
           {
@@ -642,7 +652,7 @@ export function createSessionTools(deps: SessionToolDeps): McpToolDefinition[] {
             ...(s.final ? { result: s.final } : {}),
           },
           s.env,
-          s.variables
+          ...streamMaps(s)
         );
       },
     }),
@@ -666,7 +676,7 @@ export function createSessionTools(deps: SessionToolDeps): McpToolDefinition[] {
           await Promise.race([s.done, sleep(5_000)]);
         }
         // Still open: the cancel was asked for but the stream has not reported its end yet.
-        return masked({ ...streamState(s), ...(s.open ? { cancel_requested: true } : {}) }, s.env, s.variables);
+        return masked({ ...streamState(s), ...(s.open ? { cancel_requested: true } : {}) }, s.env, ...streamMaps(s));
       },
     }),
 
@@ -739,6 +749,9 @@ export function createSessionTools(deps: SessionToolDeps): McpToolDefinition[] {
         additionalProperties: false,
       },
       handler: async ({ endpoint_id, message, msg_type, fields, environment_id }) => {
+        // The account that asked: a message built from its environment never goes out on a
+        // session another account (re)connected meanwhile.
+        const userId = deps.currentUserId();
         requireSignIn();
         if ((message === undefined) === (msg_type === undefined)) throw new Error('Pass either message or msg_type (with fields).');
         const raw = message ?? buildFixRaw(msg_type!, fields ?? {});
@@ -749,6 +762,10 @@ export function createSessionTools(deps: SessionToolDeps): McpToolDefinition[] {
           throw new Error(`The FIX session is ${st?.status ?? 'not started'}; connect with fix_connect and wait for logged_on.`);
         }
         const env = await loadEnvironment(environment_id);
+        if (deps.currentUserId() !== userId) throw new Error('The signed-in account changed; the FIX message was not sent.');
+        if (deps.fix.state(endpoint_id)?.status !== 'logged_on') {
+          throw new Error('The FIX session is no longer logged on; nothing was sent.');
+        }
         await deps.fix.send(endpoint_id, raw, env.variables);
         return masked({ endpoint_id, sent: true, cursor_hint: 'Read the reply with fix_read_events.' }, env);
       },

@@ -65,7 +65,7 @@ test('FIX helpers: masking, cursors, raw building', () => {
   assert.throws(() => buildFixRaw('D', { 35: 'D' }), /msg_type/);
 });
 
-function harness(opts: { preScript?: string; startError?: string; onGet?: (path: string) => void } = {}) {
+function harness(opts: { preScript?: string; postScript?: string; startError?: string; onGet?: (path: string) => void } = {}) {
   const grpcEndpoint = {
     id: 'g1',
     collection_id: 'c1',
@@ -80,6 +80,7 @@ function harness(opts: { preScript?: string; startError?: string; onGet?: (path:
       payload: { symbol: 'AAPL' },
       metadata: { authorization: 'Bearer {{API_TOKEN}}' },
       ...(opts.preScript ? { pre_request_script: opts.preScript } : {}),
+      ...(opts.postScript ? { post_response_script: opts.postScript } : {}),
     },
   };
   const fixEndpoint = {
@@ -364,4 +365,30 @@ test('gRPC stream: script variables are saved for the account that started it on
   await tick();
   assert.deepEqual(switched.cancelled, ['s1']);
   assert.deepEqual(switched.envCalls, []);
+});
+
+test('FIX: an account change while sending loads its environment sends nothing', async () => {
+  let switchTo: ((u: string | null) => void) | null = null;
+  let armed = false;
+  const h = harness({ onGet: (path) => armed && path.startsWith('/environments/') && switchTo?.('u2') });
+  switchTo = h.switchUser;
+  await h.call('fix_connect', { endpoint_id: 'f1' });
+  armed = true;
+  await assert.rejects(h.call('fix_send', { endpoint_id: 'f1', message: '35=D|55=X' }), /account changed/);
+  assert.deepEqual(h.fixSent, []);
+});
+
+test('gRPC stream: values a pre-request script sent with stay masked after a post-response script replaces them', async () => {
+  const sentToken = 'pre-value-abcdef123';
+  const h = harness({
+    preScript: `pm.environment.set("SESSION_TOKEN", "${sentToken}"); console.log("using ${sentToken}");`,
+    postScript: 'pm.environment.set("SESSION_TOKEN", "replaced-value-999999");',
+  });
+  await h.call('grpc_stream_start', { endpoint_id: 'g1' });
+  h.streams[0].emit({ echo: sentToken });
+  const read = await h.call('grpc_stream_read', { stream_id: 's1', cursor: 0 });
+  assert.equal(JSON.stringify(read).includes(sentToken), false);
+  await h.call('grpc_stream_cancel', { stream_id: 's1' });
+  const after = await h.call('grpc_stream_read', { stream_id: 's1', cursor: 0 });
+  assert.equal(JSON.stringify(after).includes(sentToken), false);
 });

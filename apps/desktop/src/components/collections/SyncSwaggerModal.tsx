@@ -14,6 +14,7 @@ import {
 import {
   planSwaggerSync,
   executeSwaggerSync,
+  swaggerKeptFoldersWarning,
   type SwaggerSyncPlan,
   type SwaggerSyncProgressInfo,
 } from '../../utils/swaggerSync';
@@ -396,6 +397,13 @@ export const SyncSwaggerModal: React.FC<SyncSwaggerModalProps> = ({
       queryClient.invalidateQueries({ queryKey: ['endpoints', collection.id] });
       queryClient.invalidateQueries({ queryKey: ['collection', collection.id] });
       queryClient.invalidateQueries({ queryKey: ['collections'] });
+
+      // Folders kept because an endpoint could not move out: say so and stay open for a retry.
+      const keptWarning = swaggerKeptFoldersWarning(result.keptServiceFolderIds, folders);
+      if (keptWarning) {
+        setErrorMessage(`Sync partly applied. ${keptWarning}`);
+        return;
+      }
 
       setSuccessInfo(
         hasChanges

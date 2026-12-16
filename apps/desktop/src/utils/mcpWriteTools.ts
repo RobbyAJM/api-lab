@@ -57,7 +57,7 @@ import {
   withAuthHint,
 } from './specFetchAuth.ts';
 import { combineSwaggerUrl, parseSwaggerSpec, type SwaggerDoc } from './swaggerParser.ts';
-import { executeSwaggerSync, planSwaggerSync, type SwaggerSyncPlan } from './swaggerSync.ts';
+import { executeSwaggerSync, planSwaggerSync, swaggerKeptFoldersWarning, type SwaggerSyncPlan } from './swaggerSync.ts';
 
 export interface WriteApi {
   get: <T>(path: string) => Promise<T>;
@@ -355,6 +355,43 @@ const envArg = { type: 'string', description: 'Environment id. Defaults to the a
 
 // ----------------------------------------------------------------------------------- tools
 
+/**
+ * Per collection, sync results not yet confirmed because the reload after the sync failed, each
+ * with the generation it was recorded in. An endpoint list settles only entries recorded before it
+ * was requested (`generation()` read then): an older response must not discard work a concurrent
+ * sync recorded while it was in flight.
+ */
+export function createReconcileLedger() {
+  const entries = new Map<string, Map<string, { removal: boolean; gen: number }>>();
+  let gen = 0;
+  return {
+    generation: () => gen,
+    record(collectionId: string, removals: Iterable<string>, updates: Iterable<string>) {
+      const g = ++gen;
+      const own = entries.get(collectionId) ?? new Map<string, { removal: boolean; gen: number }>();
+      for (const id of removals) own.set(id, { removal: true, gen: g });
+      for (const id of updates) if (!own.get(id)?.removal) own.set(id, { removal: false, gen: g });
+      if (own.size > 0) entries.set(collectionId, own);
+    },
+    /** The unconfirmed work of `collectionId` recorded up to generation `upTo`. */
+    pendingUpTo(collectionId: string, upTo: number) {
+      const removals = new Set<string>();
+      const updates = new Set<string>();
+      for (const [id, e] of entries.get(collectionId) ?? []) {
+        if (e.gen <= upTo) (e.removal ? removals : updates).add(id);
+      }
+      return { removals, updates };
+    },
+    /** Drops what an endpoint list requested after generation `upTo` has confirmed. */
+    settle(collectionId: string, upTo: number) {
+      const own = entries.get(collectionId);
+      if (!own) return;
+      for (const [id, e] of own) if (e.gen <= upTo) own.delete(id);
+      if (own.size === 0) entries.delete(collectionId);
+    },
+  };
+}
+
 export function createWriteTools(deps: WriteToolDeps): McpToolDefinition[] {
   const { api } = deps;
 
@@ -374,11 +411,19 @@ export function createWriteTools(deps: WriteToolDeps): McpToolDefinition[] {
     return id;
   };
 
-  /** Per collection, sync results not yet confirmed because the reload after the sync failed. */
-  const unreconciled = new Map<string, { removals: Set<string>; updates: Set<string> }>();
-  /** Closes tabs of endpoints confirmed gone and reloads updated ones, from a fresh endpoint list. */
-  const settleReconciliation = (collectionId: string, fresh: Endpoint[], removals: Set<string>, updates: Set<string>) => {
-    unreconciled.delete(collectionId);
+  const ledger = createReconcileLedger();
+  /**
+   * Closes tabs of endpoints confirmed gone and reloads updated ones, from an endpoint list
+   * requested after generation `upTo`; unconfirmed work recorded up to then is settled by it.
+   */
+  const settleReconciliation = (
+    collectionId: string,
+    fresh: Endpoint[],
+    removals: Set<string>,
+    updates: Set<string>,
+    upTo: number
+  ) => {
+    ledger.settle(collectionId, upTo);
     const present = new Set(fresh.map((e) => e.id));
     const gone = [...removals].filter((id) => !present.has(id));
     if (gone.length > 0) deps.endpointsRemoved(gone);
@@ -401,9 +446,10 @@ export function createWriteTools(deps: WriteToolDeps): McpToolDefinition[] {
     const reconcile = async () => {
       touchedCollection(collectionId);
       // Candidates an earlier sync of this collection could not confirm (its reload failed).
-      const pending = unreconciled.get(collectionId);
-      const removals = new Set([...plannedRemovals, ...(pending?.removals ?? [])]);
-      const updates = new Set([...updatedIds, ...(pending?.updates ?? [])]);
+      const upTo = ledger.generation();
+      const pending = ledger.pendingUpTo(collectionId, upTo);
+      const removals = new Set([...plannedRemovals, ...pending.removals]);
+      const updates = new Set([...updatedIds, ...pending.updates]);
       if (removals.size === 0 && updates.size === 0) return;
       let fresh: Endpoint[];
       try {
@@ -411,10 +457,10 @@ export function createWriteTools(deps: WriteToolDeps): McpToolDefinition[] {
       } catch (err) {
         // Kept until a later load of this collection confirms them: the server may already have
         // deleted some, and a retry plans from that state, where they no longer appear.
-        unreconciled.set(collectionId, { removals, updates });
+        ledger.record(collectionId, plannedRemovals, updatedIds);
         throw err;
       }
-      settleReconciliation(collectionId, fresh, removals, updates);
+      settleReconciliation(collectionId, fresh, removals, updates, upTo);
     };
     let result: T;
     try {
@@ -442,13 +488,17 @@ export function createWriteTools(deps: WriteToolDeps): McpToolDefinition[] {
 
   const loadCollection = async (collectionId: string) => {
     requireSignIn();
+    // Only work recorded before these requests go out can be settled by their answer.
+    const upTo = ledger.generation();
     const [collection, folders, endpoints] = await Promise.all([
       api.get<Collection>(`/collections/${enc(collectionId)}`),
       api.get<CollectionFolder[]>(`/collections/${enc(collectionId)}/folders`),
       api.get<Endpoint[]>(`/collections/${enc(collectionId)}/endpoints`),
     ]);
-    const pending = unreconciled.get(collectionId);
-    if (pending) settleReconciliation(collectionId, endpoints, pending.removals, pending.updates);
+    const pending = ledger.pendingUpTo(collectionId, upTo);
+    if (pending.removals.size > 0 || pending.updates.size > 0) {
+      settleReconciliation(collectionId, endpoints, pending.removals, pending.updates, upTo);
+    }
     return { collection, folders, endpoints };
   };
   const loadVariables = (envId: string) => api.get<VariableResponse[]>(`/environments/${enc(envId)}/variables`);
@@ -1165,16 +1215,11 @@ export function createWriteTools(deps: WriteToolDeps): McpToolDefinition[] {
           (err) => (refreshError = `Applied, but reloading open tabs failed: ${err instanceof Error ? err.message : String(err)}`)
         );
         deps.endpointsChanged(result.updatedEndpoints);
-        const kept = result.keptServiceFolderIds.map((id) => folders.find((f) => f.id === id)?.name ?? id);
+        const keptWarning = swaggerKeptFoldersWarning(result.keptServiceFolderIds, folders);
         return {
           ...base,
           applied: true,
-          ...(kept.length > 0
-            ? {
-                partial: true,
-                warning: `Kept ${kept.length} folder${kept.length === 1 ? '' : 's'} (${kept.join(', ')}): an endpoint the sync keeps could not be moved out, and deleting the folder would delete it. Run the sync again.`,
-              }
-            : {}),
+          ...(keptWarning ? { partial: true, warning: keptWarning } : {}),
           ...(refreshError ? { refresh_error: refreshError } : {}),
           result: {
             created: result.createdEndpointsCount,

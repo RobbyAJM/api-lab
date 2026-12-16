@@ -312,6 +312,11 @@ impl Room {
         if st.closed {
             return;
         }
+        // Saves commit in version order, but their notifications can arrive out of order: an
+        // older one must not move the room back to a version the database already replaced.
+        if version < st.version {
+            return;
+        }
         self.apply_save_locked(&mut st, version, saved_definition, Vec::new());
     }
 
@@ -1224,6 +1229,20 @@ mod tests {
             Some(CollabServerMessage::Snapshot { version: 9, .. })
         ));
         assert_eq!(a.room.definition()["nodes"], json!([]));
+    }
+
+    #[tokio::test]
+    async fn an_older_save_notification_does_not_roll_the_room_back() {
+        let hub = CollabHub::new();
+        let wf = Uuid::new_v4();
+        let alice = participant("alice", Uuid::new_v4());
+        let a = join(&hub, wf, &alice).await;
+        let v9 = json!({"nodes": [], "edges": []});
+        hub.notify_saved(wf, 9, &v9);
+        let (v8, _) = initial();
+        hub.notify_saved(wf, 8, &v8);
+        assert_eq!(a.room.definition()["nodes"], json!([]), "v9 stays");
+        assert!(hub.begin_guarded_save(wf, 9, None).is_ok(), "the room is on v9");
     }
 
     #[tokio::test]

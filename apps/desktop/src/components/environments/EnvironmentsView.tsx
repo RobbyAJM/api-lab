@@ -284,26 +284,27 @@ export const EnvironmentsView: React.FC = () => {
     onError: (err: any) => setRenameError(err?.message || 'Failed to rename environment'),
   });
 
+  // The workspace travels with the operation: a switch while it runs must not re-label its result.
   const duplicateEnvMutation = useMutation({
-    mutationFn: async (env: Environment) => {
+    mutationFn: async ({ env, workspaceId }: { env: Environment; workspaceId: string }) => {
       const currentVars =
         queryClient.getQueryData<VariableResponse[]>(['variables', env.id]) ||
         (await apiRequest<VariableResponse[]>(`/environments/${env.id}/variables`));
-      return duplicateEnvironment(env, currentVars, activeWorkspaceId!, {
+      return duplicateEnvironment(env, currentVars, workspaceId, {
         post: (path, body) => apiRequest(path, { method: 'POST', body: JSON.stringify(body) }),
       });
     },
     onMutate: () => setDuplicateStatus(null),
-    onSuccess: (result, source) => {
+    onSuccess: (result, { env, workspaceId }) => {
       // The copy exists even when some variables failed: show it, and say what is missing.
       invalidateEnvs();
       setSelectedEnvId(result.newEnvironment.id);
-      setDuplicateStatus(partialDuplicateStatus(source.name, result, activeWorkspaceId));
+      setDuplicateStatus(partialDuplicateStatus(env.name, result, workspaceId));
     },
-    onError: (err: any, source) =>
+    onError: (err: any, { env, workspaceId }) =>
       setDuplicateStatus({
-        workspaceId: activeWorkspaceId,
-        environmentId: source.id,
+        workspaceId,
+        environmentId: env.id,
         message: err?.message || 'Failed to duplicate environment',
       }),
   });
@@ -759,7 +760,9 @@ export const EnvironmentsView: React.FC = () => {
               )}
               <button
                 type="button"
-                onClick={() => duplicateEnvMutation.mutate(selectedEnvironment)}
+                onClick={() =>
+                  activeWorkspaceId && duplicateEnvMutation.mutate({ env: selectedEnvironment, workspaceId: activeWorkspaceId })
+                }
                 disabled={duplicateEnvMutation.isPending}
                 className={barBtnCls}
                 title="Duplicate environment with all variables"

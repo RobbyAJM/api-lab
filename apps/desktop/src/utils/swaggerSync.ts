@@ -850,6 +850,23 @@ function buildCreateConfig(ep: ParsedHttpEndpoint): Record<string, any> {
 /**
  * Executes the planned Swagger sync actions against the workspace API.
  */
+/**
+ * The warning for a sync that kept folders (see `keptServiceFolderIds`), or null when it kept
+ * none: those folders still hold an endpoint the sync meant to move out of them.
+ */
+export function swaggerKeptFoldersWarning(
+  keptFolderIds: readonly string[],
+  folders: ReadonlyArray<{ id: string; name: string }>
+): string | null {
+  if (keptFolderIds.length === 0) return null;
+  const names = keptFolderIds.map((id) => folders.find((f) => f.id === id)?.name ?? id);
+  const n = names.length;
+  return (
+    `Kept ${n} folder${n === 1 ? '' : 's'} (${names.join(', ')}): an endpoint the sync keeps could not be moved out, ` +
+    'and deleting the folder would delete it. Run the sync again.'
+  );
+}
+
 export async function executeSwaggerSync(
   collectionId: string,
   rootFolderId: string,
@@ -999,6 +1016,10 @@ export async function executeSwaggerSync(
       if (targetFolderId && targetFolderId !== u.endpoint.folder_id) {
         patchBody.folder_id = targetFolderId;
         moving = true;
+      } else if (!targetFolderId && u.targetServiceName && u.endpoint.folder_id) {
+        // Its destination folder could not be created: the endpoint stays where it is, and that
+        // folder must stay too (the config update below still applies).
+        unmovedFrom.add(u.endpoint.folder_id);
       }
       const updated = await api.patch(`/endpoints/${u.endpoint.id}`, patchBody);
       if (updated && typeof updated === 'object' && updated.id) {
