@@ -283,8 +283,8 @@ pub async fn mcp_confirm(
 
 #[tauri::command]
 pub fn mcp_get_token(state: tauri::State<'_, Arc<McpState>>) -> Result<String, String> {
-    let _guard = state.token_lock.lock().unwrap_or_else(|e| e.into_inner());
-    config::load_or_create_token(&state.paths.token).map_err(|e| e.to_string())
+    // A token recreated here (file removed or invalid) is the one the server checks too.
+    load_live_token(&state).map_err(|e| e.to_string())
 }
 
 #[tauri::command]

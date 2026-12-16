@@ -53,6 +53,38 @@ export interface DuplicateResult {
   failedKeys: string[];
 }
 
+/** The outcome of a duplicate worth showing: tied to the environment it is about. */
+export interface DuplicateStatus {
+  workspaceId: string | null;
+  /** The new copy for a partial copy, the source for a failed duplicate. */
+  environmentId: string;
+  message: string;
+}
+
+/** Status for a duplicate that created `result.newEnvironment` but missed some variables. */
+export function partialDuplicateStatus(
+  sourceName: string,
+  result: Pick<DuplicateResult, 'newEnvironment' | 'failedKeys'>,
+  workspaceId: string | null
+): DuplicateStatus | null {
+  if (result.failedKeys.length === 0) return null;
+  return {
+    workspaceId,
+    environmentId: result.newEnvironment.id,
+    message: `Copied from "${sourceName}", but ${result.failedKeys.length} variable(s) failed: ${result.failedKeys.join(', ')}`,
+  };
+}
+
+/** The status message to show beside `environmentId` in `workspaceId`, if it is about that one. */
+export function duplicateStatusFor(
+  status: DuplicateStatus | null,
+  environmentId: string | null | undefined,
+  workspaceId: string | null
+): string | null {
+  if (!status || !environmentId) return null;
+  return status.environmentId === environmentId && status.workspaceId === workspaceId ? status.message : null;
+}
+
 /**
  * Duplicates an existing environment and copies all its variables.
  * ponytail: clones variables directly. Version history snapshotting skipped, add when environment rollback requested.

@@ -55,6 +55,9 @@ export interface LiveRunSnapshot {
   nodeStates: Record<string, { status: string; detail?: string }>;
   steps: WorkflowStepTrace[];
   logs: Array<{ timestamp: string; level: string; nodeId?: string; message: string }>;
+  /** Run variables and the environment values scripts set (their logs can quote them). */
+  variables?: Record<string, string>;
+  environmentUpdates?: Record<string, string>;
 }
 
 export interface WorkflowToolDeps {
@@ -319,7 +322,11 @@ export function summarizeDefinition(def: WorkflowDefinition) {
       const ports = e.sourceHandle || e.targetHandle ? ` [${e.sourceHandle ?? ''}→${e.targetHandle ?? ''}]` : '';
       return `${label.get(e.source) ?? e.source} -> ${label.get(e.target) ?? e.target}${ports}`;
     }),
-    variables: (def.variables ?? []).filter((v) => v.enabled !== false).map((v) => v.key),
+    // Tolerates entries the validator rejected (`variables: [null]`): validate_workflow still
+    // returns its errors, not a TypeError.
+    variables: (Array.isArray(def.variables) ? def.variables : [])
+      .filter((v) => v !== null && typeof v === 'object' && typeof v.key === 'string' && v.enabled !== false)
+      .map((v) => v.key),
     settings: def.settings ?? {},
   };
 }
@@ -549,6 +556,17 @@ export function createWorkflowTools(deps: WorkflowToolDeps): McpToolDefinition[]
     };
     return { check, envApi };
   };
+  /**
+   * What to hide in the app's live run: the run's own secret-named variables and the values its
+   * scripts set (`pm.environment.set('API_TOKEN', …)` is logged), plus the secrets captured when
+   * this account started it here, the active environment's and every one the app knows.
+   */
+  const liveRunSecrets = async (live: LiveRunSnapshot, captured: readonly string[] = []) =>
+    mergeSecrets(
+      [...captured],
+      secretValues(new Set(), live.variables ?? {}, live.environmentUpdates ?? {}),
+      await savedRunSecrets(deps.getActiveEnvironmentId())
+    );
   /** Saved diagnostics (errors, step targets) can quote resolved values: mask what is known. */
   const savedRunSecrets = async (environmentId: string | null | undefined) => {
     let fromEnv: string[] = [];
@@ -591,15 +609,16 @@ export function createWorkflowTools(deps: WorkflowToolDeps): McpToolDefinition[]
     }
   };
 
-  const trackedResult = (run: TrackedRun) => {
+  const trackedResult = async (run: TrackedRun) => {
     if (run.error) return { run_id: run.runId, workflow_id: run.workflowId, status: 'error', error: run.error, notes: run.notes };
     if (!run.result) {
       // Another run of the same workflow may hold the app's slot (this one was stopped, then a new one started).
       const live = liveSnapshot(run.workflowId);
-      const own = live && live.runId === run.runId ? summarizeLiveRun(run.workflowId, live) : null;
+      const mine = live && live.runId === run.runId ? live : null;
+      const own = mine ? summarizeLiveRun(run.workflowId, mine) : null;
       return maskSecrets(
         { ...(own ?? { run_id: run.runId, workflow_id: run.workflowId, status: live ? 'stopping' : 'running' }), notes: run.notes },
-        run.secrets
+        mine ? await liveRunSecrets(mine, run.secrets) : run.secrets
       );
     }
     return maskSecrets(
@@ -865,7 +884,12 @@ export function createWorkflowTools(deps: WorkflowToolDeps): McpToolDefinition[]
         if (mode === 'live' && wait) {
           throw new Error('A live run keeps listening until it is stopped. Pass wait: false, then use get_workflow_run and stop_workflow_run.');
         }
+        // The account that asked, before anything loads: inputs loaded for it never start a run
+        // for an account that signed in meanwhile.
+        const runOwner = userId();
+        const owner = ownedBy(runOwner);
         const wf = await loadWorkflow(args.workflow_id);
+        owner.check();
         if (deps.runs.isRunning(wf.id)) {
           throw new Error(
             `Workflow "${wf.name}" is already running (from API Lab or another call). Check it with get_workflow_run or stop it with stop_workflow_run.`
@@ -876,6 +900,7 @@ export function createWorkflowTools(deps: WorkflowToolDeps): McpToolDefinition[]
         const env = envId
           ? environmentFromVariables(envId, await api.get<VariableResponse[]>(`/environments/${enc(envId)}/variables`))
           : environmentFromVariables(null, []);
+        owner.check();
         const notes: string[] = [];
         if (deps.isWorkflowDirty(wf.id)) notes.push('The workflow tab has unsaved edits; this run used the saved version.');
         if (!envId) notes.push('No environment: {{variables}} come only from the workflow and the variables argument.');
@@ -896,7 +921,7 @@ export function createWorkflowTools(deps: WorkflowToolDeps): McpToolDefinition[]
         };
         const run: TrackedRun = {
           runId,
-          userId: userId(),
+          userId: runOwner,
           workflowId: wf.id,
           secrets: secretValues(env.maskedKeys, env.variables),
           notes,
@@ -912,7 +937,6 @@ export function createWorkflowTools(deps: WorkflowToolDeps): McpToolDefinition[]
           adapter: deps.createAdapter(wf.id),
           runId,
         });
-        const owner = ownedBy(run.userId);
         run.done = started
           .then(async (result) => {
             run.result = result;
@@ -971,7 +995,11 @@ export function createWorkflowTools(deps: WorkflowToolDeps): McpToolDefinition[]
         if (mine) return trackedResult(mine);
         if (!workflow_id) throw new Error(`Unknown run ${run_id}. Pass workflow_id too to look in the saved run history.`);
         const live = liveSnapshot(workflow_id);
-        if (live && live.runId && (!run_id || live.runId === run_id)) return { source: 'app', ...summarizeLiveRun(workflow_id, live) };
+        if (live && live.runId && (!run_id || live.runId === run_id)) {
+          // Masked like a run read by run_id: the same run discloses the same.
+          const captured = [...tracked.values()].find((r) => r.runId === live.runId && r.userId === userId())?.secrets;
+          return maskSecrets({ source: 'app', ...summarizeLiveRun(workflow_id, live) }, await liveRunSecrets(live, captured));
+        }
         if (!run_id) {
           const [last] = await api.get<WorkflowRun[]>(`/workflows/${enc(workflow_id)}/runs`);
           if (!last) throw new Error('This workflow has no runs yet.');

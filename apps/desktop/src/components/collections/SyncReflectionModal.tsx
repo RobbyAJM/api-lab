@@ -360,7 +360,8 @@ export const SyncReflectionModal: React.FC<SyncReflectionModalProps> = ({
             setProgressInfo(info);
           }
         },
-        abortRef.current
+        abortRef.current,
+        endpoints
       );
 
       if (abortRef.current.aborted) return;

@@ -27,7 +27,7 @@ import type {
   VariableResponse,
 } from '@api-lab/api-types';
 import { buildCurlCommand } from './curlExport.ts';
-import { partiallySyncedKeys, syncEnvironmentVariables, type EnvSyncApi } from './envSync.ts';
+import { guardedEnvSyncApi, partiallySyncedKeys, syncEnvironmentVariables, type EnvSyncApi } from './envSync.ts';
 import { shouldAutoDetectTls } from './grpcReflectionGenerator.ts';
 import { buildAuthHeader, mergeFolderSettings } from './folderSettings.ts';
 import { getDescendantFolderIds } from './folderTree.ts';
@@ -160,11 +160,20 @@ export function maskSecrets<T>(value: T, secrets: readonly string[]): T {
   }
   if (Array.isArray(value)) return value.map((item) => maskSecrets(item, secrets)) as T;
   if (value && typeof value === 'object') {
+    // Keys can hold values too (a gRPC map keyed by a token). Keys that masking leaves alone are
+    // reserved first, so a masked key never takes (and loses) the slot of a literal key such as
+    // `[masked]`, whatever the input order; masked keys that collide get a ` #n` suffix.
+    const entries = Object.entries(value as Record<string, unknown>).map(
+      ([k, v]) => [k, maskSecrets(k, secrets), v] as const
+    );
+    const taken = new Set(entries.filter(([k, masked]) => masked === k).map(([k]) => k));
     const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-      // Keys can hold values too (a gRPC map keyed by a token); two masked keys stay apart.
-      let key = maskSecrets(k, secrets);
-      for (let n = 2; key !== k && Object.prototype.hasOwnProperty.call(out, key); n++) key = `${maskSecrets(k, secrets)} #${n}`;
+    for (const [k, masked, v] of entries) {
+      let key = masked;
+      if (masked !== k) {
+        for (let n = 2; taken.has(key); n++) key = `${masked} #${n}`;
+        taken.add(key);
+      }
       out[key] = maskSecrets(v, secrets);
     }
     return out as T;
@@ -183,6 +192,30 @@ export function previewVariables(env: LoadedEnvironment): Record<string, string>
 
 /** Any `{{ name }}` left in text, spaced or not (`substituteDeep` resolves only `{{NAME}}`). */
 const VAR_RE = /\{\{\s*([A-Za-z0-9_]+)\s*\}\}/g;
+
+/**
+ * The variables an ad-hoc request that inherits no collection may use. Its destination is the
+ * caller's choice, so sensitive values are not resolved there (they could be sent anywhere);
+ * a request that references one is refused before anything is sent.
+ */
+export function adHocVariables(env: LoadedEnvironment, ...parts: unknown[]): Record<string, string> {
+  const allowed = previewVariables(env);
+  const withheld = new Set<string>();
+  for (const match of JSON.stringify(parts).matchAll(VAR_RE)) {
+    const name = match[1];
+    if (Object.prototype.hasOwnProperty.call(env.variables, name) && !Object.prototype.hasOwnProperty.call(allowed, name)) {
+      withheld.add(name);
+    }
+  }
+  if (withheld.size > 0) {
+    const names = [...withheld].map((n) => `{{${n}}}`).join(', ');
+    throw new Error(
+      `${names} ${withheld.size === 1 ? 'is a sensitive variable' : 'are sensitive variables'}; an ad-hoc request ` +
+        'resolves those only with inherit_from (to hosts the saved requests use). Use send_endpoint or inherit_from.'
+    );
+  }
+  return allowed;
+}
 const AUTH_SCHEME_RE = /^(Bearer|Basic|Token|Digest)\s+/i;
 
 /**
@@ -372,8 +405,14 @@ export interface SavedDestination {
 
 /** Whether an endpoint in `endpointFolderId` gets the credentials of `scopeFolderId` (null: the collection). */
 export function inCredentialScope(folders: CollectionFolder[], scopeFolderId: string | null, endpointFolderId: string | null): boolean {
-  if (!scopeFolderId) return true;
-  return endpointFolderId !== null && getDescendantFolderIds(folders, scopeFolderId).has(endpointFolderId);
+  return credentialScope(folders, scopeFolderId)(endpointFolderId);
+}
+
+/** {@link inCredentialScope} for many endpoints: the descendant set is computed once. */
+export function credentialScope(folders: CollectionFolder[], scopeFolderId: string | null): (endpointFolderId: string | null) => boolean {
+  if (!scopeFolderId) return () => true;
+  const ids = getDescendantFolderIds(folders, scopeFolderId);
+  return (endpointFolderId) => endpointFolderId !== null && ids.has(endpointFolderId);
 }
 
 /**
@@ -538,8 +577,12 @@ interface RunContext<TReq> {
   requestScripts: RequestScripts | null;
   scope: { collection: Collection; folders: CollectionFolder[] } | null;
   env: LoadedEnvironment;
+  /** Variables substituted into the request, when not all of `env` (ad-hoc sends). */
+  sendVariables?: Record<string, string>;
   syncEnvironment: boolean;
   maxBytes: number;
+  /** The account that called the tool, captured before its first await. */
+  owner: string | null;
 }
 
 interface ProtocolBinding<TReq, TRes> {
@@ -551,10 +594,14 @@ interface ProtocolBinding<TReq, TRes> {
   shape: (response: TRes, maxBytes: number) => unknown;
 }
 
+/** Per stored response, the secrets in effect when it was sent (see `get_last_response`). */
+type ResponseSecrets = WeakMap<object, () => string[]>;
+
 async function runAndShape<TReq extends object, TRes extends object>(
   deps: ExecToolDeps,
   ctx: RunContext<TReq>,
-  binding: ProtocolBinding<TReq, TRes>
+  binding: ProtocolBinding<TReq, TRes>,
+  responseSecrets?: ResponseSecrets
 ) {
   const id = ctx.endpoint?.id ?? null;
   const loadScope = ctx.scope
@@ -572,13 +619,19 @@ async function runAndShape<TReq extends object, TRes extends object>(
   // Mask before shaping: truncation could cut a secret so the final pass no longer matches it.
   const hide = <T,>(value: T) => maskSecrets(value, secrets());
   const finish = hide;
-  // The account that asked. Once another signs in, this send no longer feeds the app's tabs,
-  // writes its environment or returns its result.
-  const owner = deps.currentUserId?.() ?? null;
+  // The account that asked, captured when the tool was called (before the endpoint, scope and
+  // environment loads). Once another signs in, this send no longer feeds the app's tabs, writes
+  // its environment or returns its result.
+  const owner = ctx.owner;
   const sameAccount = () => (deps.currentUserId?.() ?? null) === owner;
   const accountChanged = 'The signed-in account changed while the request ran; its result is not returned.';
+  // Data loaded for one account is never sent once another has signed in.
+  if (!sameAccount()) throw new Error(accountChanged);
   const record = (endpointId: string, response: TRes) => {
-    if (sameAccount()) binding.record(endpointId, response, executed);
+    if (!sameAccount()) return;
+    // A replay masks with the values of this send, not ones loaded later.
+    responseSecrets?.set(response, secrets);
+    binding.record(endpointId, response, executed);
   };
 
   if (id) {
@@ -591,7 +644,7 @@ async function runAndShape<TReq extends object, TRes extends object>(
         collectionId: ctx.collectionId,
         folderId: ctx.folderId,
         request: ctx.request,
-        variables: ctx.env.variables,
+        variables: ctx.sendVariables ?? ctx.env.variables,
         requestScripts: ctx.requestScripts,
         loadScope,
       },
@@ -630,11 +683,7 @@ async function runAndShape<TReq extends object, TRes extends object>(
     };
     if (ctx.syncEnvironment && ctx.env.id && changed.length > 0) {
       // Each environment write checks the account first, so none lands for the next one.
-      const envApi: EnvSyncApi = {
-        get: (path) => (sameAccount() ? deps.envApi.get(path) : Promise.reject(new Error(accountChanged))),
-        post: (path, body) => (sameAccount() ? deps.envApi.post(path, body) : Promise.reject(new Error(accountChanged))),
-        put: (path, body) => (sameAccount() ? deps.envApi.put(path, body) : Promise.reject(new Error(accountChanged))),
-      };
+      const envApi = guardedEnvSyncApi(deps.envApi, sameAccount, accountChanged);
       try {
         const sync = await syncEnvironmentVariables(ctx.env.variables, result.variables, ctx.env.id, envApi);
         environment.synced_keys = sync.syncedKeys;
@@ -778,6 +827,8 @@ interface SendOptions {
 }
 
 export function createExecTools(deps: ExecToolDeps): McpToolDefinition[] {
+  const responseSecrets: ResponseSecrets = new WeakMap();
+  const caller = () => deps.currentUserId?.() ?? null;
   const requireSignIn = () => {
     if (!deps.isSignedIn()) throw new Error('Not signed in. Sign in to API Lab, then retry.');
   };
@@ -813,8 +864,9 @@ export function createExecTools(deps: ExecToolDeps): McpToolDefinition[] {
     folderId: string | null
   ): Promise<SavedDestination[]> => {
     const endpoints = await deps.get<Endpoint[]>(`/collections/${enc(scope.collection.id)}/endpoints`);
+    const inScope = credentialScope(scope.folders, folderId);
     return endpoints
-      .filter((ep) => ep.protocol === protocol && inCredentialScope(scope.folders, folderId, ep.folder_id ?? null))
+      .filter((ep) => ep.protocol === protocol && inScope(ep.folder_id ?? null))
       .map((ep) => {
         const config = (ep.config ?? {}) as Record<string, any>;
         if (protocol === 'http') {
@@ -867,6 +919,7 @@ export function createExecTools(deps: ExecToolDeps): McpToolDefinition[] {
         additionalProperties: false,
       },
       handler: async (args) => {
+        const owner = caller();
         requireSignIn();
         const ep = await deps.get<Endpoint>(`/endpoints/${enc(args.endpoint_id)}`);
         const config = (ep.config ?? {}) as Record<string, any>;
@@ -885,6 +938,7 @@ export function createExecTools(deps: ExecToolDeps): McpToolDefinition[] {
           env,
           syncEnvironment: args.sync_environment !== false,
           maxBytes: clampBodyBytes(args.max_body_bytes),
+          owner,
         };
 
         if (ep.protocol === 'grpc') {
@@ -907,7 +961,7 @@ export function createExecTools(deps: ExecToolDeps): McpToolDefinition[] {
           const target = o.server_address ? { serverAddress: o.server_address, useTls: saved.useTls } : saved;
           const built = buildGrpcExecutionRequest(draft, target, requestTimeout(args.timeout_ms));
           if (!built.ok) throw new Error(built.error);
-          return runAndShape(deps, { ...common, request: built.request }, grpcBinding(deps, draft.auth));
+          return runAndShape(deps, { ...common, request: built.request }, grpcBinding(deps, draft.auth), responseSecrets);
         }
 
         const savedDraft = httpDraftFromConfig(config);
@@ -919,7 +973,7 @@ export function createExecTools(deps: ExecToolDeps): McpToolDefinition[] {
         }
         draft = syncPathRows(draft, url, o.path_variables);
         const request = buildHttpExecutionRequest(draft, url, requestTimeout(args.timeout_ms));
-        return runAndShape(deps, { ...common, request }, httpBinding(deps));
+        return runAndShape(deps, { ...common, request }, httpBinding(deps), responseSecrets);
       },
     }),
 
@@ -961,6 +1015,7 @@ export function createExecTools(deps: ExecToolDeps): McpToolDefinition[] {
         additionalProperties: false,
       },
       handler: async (args) => {
+        const owner = caller();
         const [scope, env] = await Promise.all([
           args.inherit_from ? loadScope(args.inherit_from.collection_id) : Promise.resolve(null),
           loadEnvironment(args.environment_id),
@@ -984,6 +1039,7 @@ export function createExecTools(deps: ExecToolDeps): McpToolDefinition[] {
           assertSameDestination(httpOrigin(draft.url, env.variables), saved.map((s) => s.dest), 'inherit_from');
         }
         const request = buildHttpExecutionRequest(draft, draft.url, requestTimeout(args.timeout_ms));
+        const sendVariables = scope ? undefined : adHocVariables(env, request, draft.auth);
         return runAndShape(
           deps,
           {
@@ -994,10 +1050,13 @@ export function createExecTools(deps: ExecToolDeps): McpToolDefinition[] {
             requestScripts: args.run_scripts === false || !scope ? null : requestScriptsFromConfig({}),
             scope,
             env,
+            sendVariables,
             syncEnvironment: args.sync_environment !== false,
             maxBytes: clampBodyBytes(args.max_body_bytes),
+            owner,
           },
-          httpBinding(deps)
+          httpBinding(deps),
+          responseSecrets
         );
       },
     }),
@@ -1037,6 +1096,7 @@ export function createExecTools(deps: ExecToolDeps): McpToolDefinition[] {
         additionalProperties: false,
       },
       handler: async (args) => {
+        const owner = caller();
         const [scope, env] = await Promise.all([
           args.inherit_from ? loadScope(args.inherit_from.collection_id) : Promise.resolve(null),
           loadEnvironment(args.environment_id),
@@ -1065,6 +1125,7 @@ export function createExecTools(deps: ExecToolDeps): McpToolDefinition[] {
         }
         const built = buildGrpcExecutionRequest(draft, { serverAddress: draft.serverAddress, useTls }, requestTimeout(args.timeout_ms));
         if (!built.ok) throw new Error(built.error);
+        const sendVariables = scope ? undefined : adHocVariables(env, built.request, draft.auth);
         return runAndShape(
           deps,
           {
@@ -1075,10 +1136,13 @@ export function createExecTools(deps: ExecToolDeps): McpToolDefinition[] {
             requestScripts: args.run_scripts === false || !scope ? null : requestScriptsFromConfig({}),
             scope,
             env,
+            sendVariables,
             syncEnvironment: args.sync_environment !== false,
             maxBytes: clampBodyBytes(args.max_body_bytes),
+            owner,
           },
-          grpcBinding(deps, draft.auth)
+          grpcBinding(deps, draft.auth),
+          responseSecrets
         );
       },
     }),
@@ -1104,7 +1168,10 @@ export function createExecTools(deps: ExecToolDeps): McpToolDefinition[] {
         // The UI showed these unmasked. Mask the secrets of every environment loaded this session
         // (the response may come from another one than the active), before truncating.
         const env = await loadEnvironment(undefined).catch(() => null);
-        const secrets = mergeSecrets(env ? secretValues(env.maskedKeys, env.variables) : [], deps.knownSecrets?.() ?? []);
+        // Plus the values in effect when an MCP send produced it: a script may have set a secret
+        // the response echoes and that no environment holds any more.
+        const sentWith = [last.http, last.grpc].flatMap((r) => (r ? responseSecrets.get(r)?.() ?? [] : []));
+        const secrets = mergeSecrets(env ? secretValues(env.maskedKeys, env.variables) : [], deps.knownSecrets?.() ?? [], sentWith);
         if (!env && secrets.length === 0) {
           throw new Error('Could not load the environment to mask secrets in the response; retry.');
         }

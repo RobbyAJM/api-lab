@@ -856,7 +856,9 @@ export async function executeSwaggerSync(
   plan: SwaggerSyncPlan,
   api: SyncApiCaller,
   onProgress?: (info: SwaggerSyncProgressInfo | string) => void,
-  signal?: SwaggerSyncAbortSignal
+  signal?: SwaggerSyncAbortSignal,
+  /** The collection's folders before the sync, so a kept folder also covers its subfolders. */
+  folders?: CollectionFolder[]
 ): Promise<{
   deletedEndpointsCount: number;
   deletedServicesCount: number;
@@ -864,6 +866,8 @@ export async function executeSwaggerSync(
   createdEndpointsCount: number;
   updatedEndpointsCount: number;
   updatedEndpoints: Endpoint[];
+  /** Folders not deleted because an endpoint the plan keeps could not be moved out of them. */
+  keptServiceFolderIds: string[];
 }> {
   if (signal?.aborted) {
     return {
@@ -873,6 +877,7 @@ export async function executeSwaggerSync(
       createdEndpointsCount: 0,
       updatedEndpointsCount: 0,
       updatedEndpoints: [],
+      keptServiceFolderIds: [],
     };
   }
 
@@ -976,9 +981,12 @@ export async function executeSwaggerSync(
     });
   }
 
-  // 4. Update (and relocate) existing endpoints
+  // 4. Update (and relocate) existing endpoints. A move that fails leaves the endpoint in its
+  // old folder: deleting that folder later would delete the endpoint with it.
+  const unmovedFrom = new Set<string>();
   for (const u of plan.endpointsToUpdate) {
     if (signal?.aborted) break;
+    let moving = false;
     try {
       const patchBody: Record<string, any> = {
         config: u.newConfig,
@@ -990,6 +998,7 @@ export async function executeSwaggerSync(
         u.targetFolderId || (u.targetServiceName ? createdFolderByService.get(u.targetServiceName) : undefined);
       if (targetFolderId && targetFolderId !== u.endpoint.folder_id) {
         patchBody.folder_id = targetFolderId;
+        moving = true;
       }
       const updated = await api.patch(`/endpoints/${u.endpoint.id}`, patchBody);
       if (updated && typeof updated === 'object' && updated.id) {
@@ -1006,7 +1015,7 @@ export async function executeSwaggerSync(
         total,
       });
     } catch {
-      // ignore
+      if (moving && u.endpoint.folder_id) unmovedFrom.add(u.endpoint.folder_id);
     }
   }
 
@@ -1022,9 +1031,22 @@ export async function executeSwaggerSync(
     }
   }
 
-  // 6. Delete removed (or duplicate) service folders
+  // 6. Delete removed (or duplicate) service folders, except those still holding an endpoint
+  // the plan keeps (in the folder itself or one of its subfolders).
+  const keptServiceFolderIds: string[] = [];
+  const holdsUnmoved = (folderId: string) => {
+    if (unmovedFrom.size === 0) return false;
+    if (unmovedFrom.has(folderId)) return true;
+    if (!folders) return false;
+    const inside = getDescendantFolderIds(folders, folderId);
+    return [...unmovedFrom].some((id) => inside.has(id));
+  };
   for (const s of plan.servicesToDelete) {
     if (signal?.aborted) break;
+    if (holdsUnmoved(s.folderId)) {
+      keptServiceFolderIds.push(s.folderId);
+      continue;
+    }
     try {
       await api.delete(`/folders/${s.folderId}`);
       deletedServicesCount++;
@@ -1045,5 +1067,6 @@ export async function executeSwaggerSync(
     createdEndpointsCount,
     updatedEndpointsCount,
     updatedEndpoints,
+    keptServiceFolderIds,
   };
 }

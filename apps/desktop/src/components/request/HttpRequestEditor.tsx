@@ -11,6 +11,7 @@ import {
   runRequestPipeline,
   type MultipartField,
 } from '../../utils/requestPipeline';
+import type { ExecutedRequestMeta } from '../../utils/responseViewerUtils';
 import type { Endpoint, HttpAuth, VariableResponse, Collection, CollectionFolder, ScriptPriorities } from '@api-lab/api-types';
 import { Save, Shield, Globe, Settings, Plus, Trash2, FileUp, Wand2, Lock } from 'lucide-react';
 import { EndpointConflictAlert } from './EndpointConflictAlert';
@@ -918,7 +919,10 @@ export const HttpRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
       { method, url, queryParams, pathVariables, headers, bodyType, body, multipartFields, auth },
       effectiveUrl
     );
-    setExecutedRequest(endpoint.id, describeHttpDraftRequest(execReq));
+    // The request this send made: its response is paired with it, not with whichever send
+    // (an overlapping MCP send) last updated the endpoint's executed request.
+    let sent: ExecutedRequestMeta = describeHttpDraftRequest(execReq);
+    setExecutedRequest(endpoint.id, sent);
 
     try {
       const currentVars = await resolveVariables();
@@ -952,8 +956,11 @@ export const HttpRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
             setHookLogs(pre.logs);
             setHookTests(pre.tests);
           },
-          onExecuted: (meta) => setExecutedRequest(endpoint.id, meta),
-          onResponse: (response) => setLastHttpResponse(response, endpoint.id),
+          onExecuted: (meta) => {
+            sent = meta;
+            setExecutedRequest(endpoint.id, meta);
+          },
+          onResponse: (response) => setLastHttpResponse(response, endpoint.id, sent),
         }
       );
 
@@ -967,7 +974,7 @@ export const HttpRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
           headers: {},
           body: '',
           error: preRequestBlockedMessage(result.error),
-        }, endpoint.id);
+        }, endpoint.id, sent);
         return;
       }
 
@@ -1004,7 +1011,7 @@ export const HttpRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
         headers: {},
         body: '',
         error: err.message,
-      }, endpoint.id);
+      }, endpoint.id, sent);
     } finally {
       setSending(false);
       setEndpointExecuting(endpoint.id, false);

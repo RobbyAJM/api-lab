@@ -46,15 +46,18 @@ function isCodeKey(key: string): boolean {
 }
 
 /**
- * FIX credential tags: Password (554) and NewPassword (925), after any delimiter the FIX parser
- * accepts (SOH, an escaped `\x01`, caret `^A`, `|` or a line break), spaces around the tag allowed.
+ * FIX credential tags: Password (554) and NewPassword (925), with the rules of
+ * `parseFixDraftFields`: fields end at SOH, an escaped `\x01`, caret `^A`, `|`, LF or CRLF (a lone
+ * CR stays in the value), and the tag is trimmed like `String.trim()` (any whitespace, a lone CR
+ * included, but not a line break, which ends the field).
  */
-const FIX_CREDENTIAL_FIELD_RE = /(^|\||\x01|\\x01|\^A|\r|\n)([ \t]*(?:554|925)[ \t]*=)((?:(?!\\x01|\^A)[^|\x01\r\n])*)/g;
+const FIX_CREDENTIAL_FIELD_RE =
+  /(^|\||\x01|\\x01|\^A|\n)((?:(?!\r?\n)\s)*(?:554|925)(?:(?!\r?\n)\s)*=)((?:(?!\\x01|\^A|\r?\n)[^|\x01])*)/g;
 
 /** A FIX message draft with password fields masked; other fields and `{{var}}` values kept. */
 export function redactFixDraft(draft: string): string {
   return draft.replace(FIX_CREDENTIAL_FIELD_RE, (all, sep: string, tag: string, value: string) =>
-    !value || isTemplateOnly(value) ? all : `${sep}${tag}${REDACTED}`
+    !value.trim() || isTemplateOnly(value.trim()) ? all : `${sep}${tag}${REDACTED}`
   );
 }
 

@@ -23,6 +23,9 @@ import {
 } from 'lucide-react';
 import {
   duplicateEnvironment,
+  duplicateStatusFor,
+  partialDuplicateStatus,
+  type DuplicateStatus,
   filterVariables,
   validateEnvironmentName,
   serializeVariablesToBulkText,
@@ -159,8 +162,9 @@ export const EnvironmentsView: React.FC = () => {
   const [renaming, setRenaming] = useState(false);
   const [renameValue, setRenameValue] = useState('');
   const [renameError, setRenameError] = useState<string | null>(null);
-  // Shown next to Duplicate: a partial copy or a failed duplicate.
-  const [duplicateError, setDuplicateError] = useState<string | null>(null);
+  // Shown next to Duplicate of the environment it is about: the new copy after a partial copy,
+  // the source after a failed duplicate.
+  const [duplicateStatus, setDuplicateStatus] = useState<DuplicateStatus | null>(null);
 
   const [varSearchQuery, setVarSearchQuery] = useState('');
   const [mode, setMode] = useState<'table' | 'bulk'>('table');
@@ -242,6 +246,7 @@ export const EnvironmentsView: React.FC = () => {
   });
 
   const selectedEnvironment = environments.find((e) => e.id === selectedEnvId);
+  const duplicateMessage = duplicateStatusFor(duplicateStatus, selectedEnvironment?.id, activeWorkspaceId);
   const visibleEnvs = useMemo(() => {
     const q = envFilter.trim().toLowerCase();
     return q ? environments.filter((e) => e.name.toLowerCase().includes(q)) : environments;
@@ -288,16 +293,19 @@ export const EnvironmentsView: React.FC = () => {
         post: (path, body) => apiRequest(path, { method: 'POST', body: JSON.stringify(body) }),
       });
     },
-    onMutate: () => setDuplicateError(null),
-    onSuccess: (result) => {
+    onMutate: () => setDuplicateStatus(null),
+    onSuccess: (result, source) => {
       // The copy exists even when some variables failed: show it, and say what is missing.
       invalidateEnvs();
       setSelectedEnvId(result.newEnvironment.id);
-      if (result.failedKeys.length > 0) {
-        setDuplicateError(`Copied, but ${result.failedKeys.length} variable(s) failed: ${result.failedKeys.join(', ')}`);
-      }
+      setDuplicateStatus(partialDuplicateStatus(source.name, result, activeWorkspaceId));
     },
-    onError: (err: any) => setDuplicateError(err?.message || 'Failed to duplicate environment'),
+    onError: (err: any, source) =>
+      setDuplicateStatus({
+        workspaceId: activeWorkspaceId,
+        environmentId: source.id,
+        message: err?.message || 'Failed to duplicate environment',
+      }),
   });
 
   const deleteEnvMutation = useMutation({
@@ -759,9 +767,9 @@ export const EnvironmentsView: React.FC = () => {
                 <Copy size={12} />
                 Duplicate
               </button>
-              {duplicateError && (
-                <span className="text-[11px] text-red-400 truncate max-w-[320px]" title={duplicateError}>
-                  {duplicateError}
+              {duplicateMessage && (
+                <span className="text-[11px] text-red-400 truncate max-w-[320px]" title={duplicateMessage}>
+                  {duplicateMessage}
                 </span>
               )}
               <button

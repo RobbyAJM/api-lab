@@ -483,3 +483,57 @@ test('a send that outlives its account returns nothing and leaves the tab alone'
   assert.equal(log.some((l) => l.startsWith('response:')), false);
   assert.deepEqual(envWrites, []);
 });
+
+test('a send whose account changes while its data loads sends nothing', async () => {
+  let user = 'u1';
+  const base = makeDeps();
+  const { deps, httpCalls } = makeDeps({
+    currentUserId: () => user,
+    get: async <T,>(path: string) => {
+      const value = await base.deps.get<T>(path);
+      if (path.startsWith('/environments/')) user = 'u2';
+      return value;
+    },
+  });
+  assert.match(await fails(deps, 'send_endpoint', { endpoint_id: 'e1' }), /account changed/);
+  user = 'u1';
+  assert.match(await fails(deps, 'send_http_request', { url: '{{BASE}}/x' }), /account changed/);
+  assert.equal(httpCalls.length, 0);
+});
+
+test('ad-hoc requests without inherit_from do not resolve sensitive variables', async () => {
+  const { deps, httpCalls } = makeDeps();
+  assert.match(await fails(deps, 'send_http_request', { url: 'https://elsewhere.test/?t={{API_TOKEN}}' }), /sensitive/);
+  assert.equal(httpCalls.length, 0);
+  await ok(deps, 'send_http_request', { url: '{{BASE}}/health' });
+  assert.equal(httpCalls.length, 1);
+  assert.equal(httpCalls[0].vars.API_TOKEN, undefined, 'not handed to the native runner either');
+  // With inherit_from the destination is bound to saved hosts: the token is resolved there.
+  await ok(deps, 'send_http_request', { url: '{{BASE}}/orders', inherit_from: { collection_id: 'c1' } });
+  assert.equal(httpCalls[1].vars.API_TOKEN, 'tok-secret-123');
+});
+
+test('get_last_response masks with the values of the send that produced the response', async () => {
+  const { deps } = makeDeps({
+    executeHttp: async () => ({
+      status_code: 201,
+      status_text: 'Created',
+      response_time_ms: 1,
+      response_size_bytes: 1,
+      headers: {},
+      body: '{"id": 1, "session": "sess-abcdef"}',
+    }),
+  });
+  // One tool set, as the app registers it: the replay sees what the send recorded.
+  const tools = createExecTools(deps);
+  const call = async (tool: string, args: Record<string, unknown>) => {
+    const out = await dispatchMcpCall(tools, { tool, arguments: args });
+    assert.equal(out.status, 'ok', out.status === 'error' ? out.message : '');
+    return (out as { value: unknown }).value;
+  };
+  // The post-response script sets SESSION_TOKEN; with sync off no environment holds it.
+  const sent = await call('send_endpoint', { endpoint_id: 'e1', sync_environment: false });
+  assert.equal(JSON.stringify(sent).includes('sess-abcdef'), false);
+  const replay = await call('get_last_response', { endpoint_id: 'e1' });
+  assert.equal(JSON.stringify(replay).includes('sess-abcdef'), false);
+});

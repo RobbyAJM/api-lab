@@ -7,6 +7,7 @@ import {
   grpcProtocol,
   runRequestPipeline,
 } from '../../utils/requestPipeline';
+import type { ExecutedRequestMeta } from '../../utils/responseViewerUtils';
 import { apiRequest } from '../../api/client';
 import {
   executeNativeGrpc,
@@ -877,7 +878,10 @@ export const GrpcRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
       return;
     }
     const execReq = built.request;
-    setExecutedRequest(endpoint.id, describeGrpcDraftRequest(execReq));
+    // The request this send made: its response is paired with it, not with whichever send
+    // (an overlapping MCP send) last updated the endpoint's executed request.
+    let sent: ExecutedRequestMeta = describeGrpcDraftRequest(execReq);
+    setExecutedRequest(endpoint.id, sent);
 
     try {
       const currentVars = await resolveVariables();
@@ -911,8 +915,11 @@ export const GrpcRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
             setHookLogs(pre.logs);
             setHookTests(pre.tests);
           },
-          onExecuted: (meta) => setExecutedRequest(endpoint.id, meta),
-          onResponse: (response) => setLastGrpcResponse(response, endpoint.id),
+          onExecuted: (meta) => {
+            sent = meta;
+            setExecutedRequest(endpoint.id, meta);
+          },
+          onResponse: (response) => setLastGrpcResponse(response, endpoint.id, sent),
         }
       );
 
@@ -926,7 +933,7 @@ export const GrpcRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
           metadata: {},
           body: null,
           error: preRequestBlockedMessage(result.error),
-        }, endpoint.id);
+        }, endpoint.id, sent);
         return;
       }
 
@@ -963,7 +970,7 @@ export const GrpcRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
         metadata: {},
         body: null,
         error: err.message,
-      }, endpoint.id);
+      }, endpoint.id, sent);
     } finally {
       setSending(false);
       setEndpointExecuting(endpoint.id, false);
@@ -1015,6 +1022,8 @@ export const GrpcRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
     setIsStreaming(true, streamId, endpoint.id);
     addStreamMessage(parsedPayload, 'out');
 
+    // The request this stream made, paired with its final response (see handleSend).
+    let streamSent: ExecutedRequestMeta | null = null;
     try {
       const currentVars = await resolveVariables();
       const scriptContext = createScriptSendContext();
@@ -1086,7 +1095,7 @@ export const GrpcRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
       const streamResolvedAddress = substituteVars(finalReq.server_address, beforeResult.variables);
       const streamResolvedMetadata = substituteVars(finalReq.metadata, beforeResult.variables);
 
-      setExecutedRequest(endpoint.id, {
+      streamSent = {
         timestamp: new Date().toISOString(),
         protocol: 'grpc',
         grpc: {
@@ -1096,7 +1105,8 @@ export const GrpcRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
           metadata: streamResolvedMetadata,
           payload: null,
         },
-      });
+      };
+      setExecutedRequest(endpoint.id, streamSent);
 
       const resp = await executeNativeGrpcStream(
         finalReq,
@@ -1106,7 +1116,7 @@ export const GrpcRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
           addStreamMessage(msg, 'in');
         }
       );
-      setLastGrpcResponse(resp, endpoint.id);
+      setLastGrpcResponse(resp, endpoint.id, streamSent);
 
       const afterResult = await runPostResponseChain(
         chains.post_response,
@@ -1145,7 +1155,7 @@ export const GrpcRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
         metadata: {},
         body: null,
         error: err.message,
-      }, endpoint.id);
+      }, endpoint.id, streamSent);
     } finally {
       setIsStreaming(false, null, null);
       setSending(false);

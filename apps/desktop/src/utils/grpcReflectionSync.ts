@@ -556,7 +556,9 @@ export async function executeReflectionSync(
   api: SyncApiCaller,
   existingFolders: CollectionFolder[] = [],
   onProgress?: (info: SyncProgressInfo | string) => void,
-  signal?: SyncAbortSignal
+  signal?: SyncAbortSignal,
+  /** The collection's endpoints before the sync: a parent folder that holds any is not pruned. */
+  existingEndpoints: Endpoint[] = []
 ): Promise<SyncExecutionResult> {
   if (signal?.aborted) {
     return {
@@ -578,6 +580,10 @@ export async function executeReflectionSync(
 
   // 1. Delete removed services (cascades to their endpoints)
   const deletedFolderIds = new Set<string>();
+  // Endpoints the plan keeps, by folder: deleting their folder would delete them too.
+  const plannedEndpointDeletes = new Set(plan.methodsToDelete.map((m) => m.endpointId));
+  const holdsKeptEndpoints = (folderId: string) =>
+    existingEndpoints.some((e) => e.folder_id === folderId && !plannedEndpointDeletes.has(e.id));
   for (const s of plan.servicesToDelete) {
     if (signal?.aborted) break;
     await api.delete(`/folders/${s.folderId}`);
@@ -591,7 +597,7 @@ export async function executeReflectionSync(
       const hasOtherChildren = localFolders.some(
         (f) => f.parent_folder_id === parentId && !deletedFolderIds.has(f.id)
       );
-      if (!hasOtherChildren) {
+      if (!hasOtherChildren && !holdsKeptEndpoints(parentId)) {
         await api.delete(`/folders/${parentId}`);
         deletedFolderIds.add(parentId);
         curr = localFolders.find((f) => f.id === parentId);

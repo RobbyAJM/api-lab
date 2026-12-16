@@ -106,6 +106,17 @@ test('redactFixDraft masks passwords after every FIX delimiter, keeping template
   assert.equal(redactFixDraft('35=A|1554=x|'), '35=A|1554=x|');
 });
 
+test('redactFixDraft follows the parser: trimmed tags and a lone CR inside the value', () => {
+  // Non-breaking space and a lone CR around the tag are trimmed by the parser.
+  assert.equal(redactFixDraft('35=A| 554 =pw|'), `35=A| 554 =${REDACTED}|`);
+  assert.equal(redactFixDraft('35=A|\r554=pw|'), `35=A|\r554=${REDACTED}|`);
+  // A lone CR is not a separator: the whole value is the password.
+  assert.equal(redactFixDraft('35=A|554=abc\rdef|98=0'), `35=A|554=${REDACTED}|98=0`);
+  // CRLF still ends the field.
+  assert.equal(redactFixDraft('35=A\r\n554=pw\r\n98=0'), `35=A\r\n554=${REDACTED}\r\n98=0`);
+  assert.equal(redactFixDraft('35=A\r\n554= {{FIX_PW}} \r\n'), '35=A\r\n554= {{FIX_PW}} \r\n');
+});
+
 test('isTemplateOnly stays fast on long whitespace runs', () => {
   const started = Date.now();
   assert.equal(isTemplateOnly(`{{${' '.repeat(50_000)}x`), false);

@@ -6,6 +6,30 @@ export interface EnvSyncApi {
   put: <T = any>(path: string, body: any) => Promise<T>;
 }
 
+/**
+ * `api` with every call refused (before it is made) once `allowed()` turns false, e.g. after the
+ * account that started the work signed out: a sync never writes for whoever signed in next.
+ */
+export function guardedEnvSyncApi(api: EnvSyncApi, allowed: () => boolean, message: string): EnvSyncApi {
+  const check = () => {
+    if (!allowed()) throw new Error(message);
+  };
+  return {
+    get: async (path) => {
+      check();
+      return api.get(path);
+    },
+    post: async (path, body) => {
+      check();
+      return api.post(path, body);
+    },
+    put: async (path, body) => {
+      check();
+      return api.put(path, body);
+    },
+  };
+}
+
 export interface EnvSyncResult {
   syncedCount: number;
   syncedKeys: string[];

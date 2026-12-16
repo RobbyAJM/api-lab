@@ -108,6 +108,7 @@ function harness(opts: { preScript?: string; startError?: string; onGet?: (path:
   const fixActive = new Set<string>();
   const fixSent: Array<{ id: string; raw: string; vars: Record<string, string> }> = [];
   const fixStarts: any[] = [];
+  const envCalls: string[] = [];
   let fixId = 0;
   let streamCount = 0;
   const fixMessage = (endpointId: string, m: Partial<FixMessageEvent>) => {
@@ -121,7 +122,11 @@ function harness(opts: { preScript?: string; startError?: string; onGet?: (path:
       opts.onGet?.(path);
       return routes[path] as any;
     },
-    envApi: { get: async () => [] as any, post: async () => ({}) as any, put: async () => ({}) as any },
+    envApi: {
+      get: async (path) => (envCalls.push(`GET ${path}`), [] as any),
+      post: async (path) => (envCalls.push(`POST ${path}`), {} as any),
+      put: async (path) => (envCalls.push(`PUT ${path}`), {} as any),
+    },
     isSignedIn: () => true,
     getActiveEnvironmentId: () => 'env1',
     startGrpcStream: (req, vars, id, onMessage) =>
@@ -172,7 +177,7 @@ function harness(opts: { preScript?: string; startError?: string; onGet?: (path:
     identity.user = user;
     for (const l of identity.listeners) l();
   };
-  return { streams, sentOnStream, cancelled, finished, fixSessions, fixSent, fixStarts, fixMessage, call, switchUser };
+  return { streams, sentOnStream, cancelled, finished, fixSessions, fixSent, fixStarts, fixMessage, call, switchUser, envCalls };
 }
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
@@ -332,4 +337,31 @@ test('FIX reads page after the admin filter and accept ordered fields', async ()
   await h.call('fix_connect', { endpoint_id: 'f1' });
   await h.call('fix_send', { endpoint_id: 'f1', msg_type: 'D', fields: [['55', 'AAPL'], ['453', '1'], ['448', 'X']] });
   assert.equal(h.fixSent[0].raw, '35=D|55=AAPL|453=1|448=X');
+});
+
+test('FIX: an account change while loading starts no session', async () => {
+  let switchTo: ((u: string | null) => void) | null = null;
+  const h = harness({ onGet: (path) => path.startsWith('/environments/') && switchTo?.('u2') });
+  switchTo = h.switchUser;
+  await assert.rejects(h.call('fix_connect', { endpoint_id: 'f1' }), /account changed/);
+  assert.deepEqual(h.fixStarts, []);
+});
+
+test('gRPC stream: script variables are saved for the account that started it only', async () => {
+  const script = 'pm.environment.set("REQ_ID", "r-42");';
+  // Same account: cancelling ends the stream and its variables are saved.
+  const same = harness({ preScript: script });
+  await same.call('grpc_stream_start', { endpoint_id: 'g1' });
+  await same.call('grpc_stream_cancel', { stream_id: 's1' });
+  await tick();
+  assert.ok(same.envCalls.length > 0, 'synced');
+
+  // A sign-out retires the stream: its completion writes nothing for the next account.
+  const switched = harness({ preScript: script });
+  await switched.call('grpc_stream_start', { endpoint_id: 'g1' });
+  switched.switchUser('u2');
+  await tick();
+  await tick();
+  assert.deepEqual(switched.cancelled, ['s1']);
+  assert.deepEqual(switched.envCalls, []);
 });

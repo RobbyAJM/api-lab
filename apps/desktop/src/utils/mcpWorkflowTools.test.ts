@@ -118,7 +118,7 @@ function savedRun(id: string, extra: Partial<WorkflowRun> = {}): WorkflowRun {
   } as WorkflowRun;
 }
 
-function harness() {
+function harness(opts: { liveExtra?: Partial<LiveRunSnapshot>; onGet?: (path: string) => void } = {}) {
   const state = {
     workflows: [wf('wf1')] as Workflow[],
     runs: { wf1: [savedRun('h-old')] } as Record<string, WorkflowRun[]>,
@@ -190,7 +190,10 @@ function harness() {
         return null;
       }
     }
-    if (method === 'GET' && path === '/environments/env1/variables') return state.variables;
+    if (method === 'GET' && path === '/environments/env1/variables') {
+      opts.onGet?.(path);
+      return state.variables;
+    }
     throw new Error(`unexpected ${method} ${path}`);
   };
 
@@ -230,7 +233,7 @@ function harness() {
       snapshot: (id): LiveRunSnapshot | undefined => {
         const r = running.get(id);
         return r
-          ? { runId: r.runId, mode: 'test', status: 'running', isRunning: true, durationMs: 0, totalSteps: 0, passedAssertions: 0, failedAssertions: 0, nodeStates: { n_http: { status: 'running' } }, steps: [], logs: [] }
+          ? { runId: r.runId, mode: 'test', status: 'running', isRunning: true, durationMs: 0, totalSteps: 0, passedAssertions: 0, failedAssertions: 0, nodeStates: { n_http: { status: 'running' } }, steps: [], logs: [], ...opts.liveExtra }
           : undefined;
       },
       finished: (id) => finished.push(id),
@@ -608,4 +611,35 @@ test('deletes describe their target and clean up', async () => {
   await h.call('delete_workflow', { workflow_id: 'wf1' });
   assert.deepEqual(h.removed, ['wf1']);
   assert.equal(h.state.workflows.length, 0);
+});
+
+test('run: the account is bound before the run inputs load', async () => {
+  let switchTo: ((u: string | null) => void) | null = null;
+  const h = harness({ onGet: () => switchTo?.('u2') });
+  switchTo = h.switchUser;
+  assert.match(await h.callError('run_workflow', { workflow_id: 'wf1' }), /account changed/);
+  assert.equal(h.httpCalls.length, 0, 'no run started with the previous account\'s variables');
+});
+
+test('run: the app snapshot is masked like the tracked run', async () => {
+  const scriptSecret = 'sess-value-abcdef';
+  const h = harness({
+    liveExtra: {
+      startedAt: new Date(Date.now() + 1000).toISOString(),
+      environmentUpdates: { SESSION_TOKEN: scriptSecret },
+      logs: [
+        { timestamp: 't', level: 'info', message: `token ${SECRET}` },
+        { timestamp: 't', level: 'info', message: `set SESSION_TOKEN=${scriptSecret}` },
+      ],
+    },
+  });
+  const release = h.hold();
+  await h.call('run_workflow', { workflow_id: 'wf1', wait: false });
+  for (const args of [{ workflow_id: 'wf1' }, { run_id: 'run_1' }]) {
+    const text = JSON.stringify(await h.call('get_workflow_run', args));
+    assert.ok(!text.includes(SECRET), `environment secret leaked via ${JSON.stringify(args)}`);
+    assert.ok(!text.includes(scriptSecret), `script-set secret leaked via ${JSON.stringify(args)}`);
+  }
+  release();
+  await new Promise((resolve) => setTimeout(resolve, 30));
 });

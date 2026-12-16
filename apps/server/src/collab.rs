@@ -386,6 +386,11 @@ struct Rooms {
     /// Joins loading a workflow's persisted state outside the lock, and how many saves
     /// committed since: a room loaded before a save is reloaded instead of installed stale.
     loading: HashMap<Uuid, Loading>,
+    /// Closed rooms whose edits are being persisted (a [`PersistJob`] handed out and not yet
+    /// settled with [`CollabHub::persist_settled`]). Until then the workflow counts as closing:
+    /// a guarded save is refused (it would move the version and the persist would discard the
+    /// edits) and a join waits (it would load the state the persist is about to replace).
+    persisting: HashMap<Uuid, usize>,
 }
 
 #[derive(Debug, Default)]
@@ -395,6 +400,14 @@ struct Loading {
 }
 
 impl Rooms {
+    fn begin_persist(&mut self, workflow_id: Uuid) {
+        *self.persisting.entry(workflow_id).or_insert(0) += 1;
+    }
+
+    fn is_persisting(&self, workflow_id: Uuid) -> bool {
+        self.persisting.contains_key(&workflow_id)
+    }
+
     /// A save of `workflow_id` committed: loads in flight are stale.
     fn note_save(&mut self, workflow_id: Uuid) {
         if let Some(loading) = self.loading.get_mut(&workflow_id) {
@@ -539,9 +552,14 @@ impl GuardedSave<'_> {
                 rooms.map.remove(&self.workflow_id);
             }
             let job = persist_job(&room, &st);
+            let persist = self.on_close.take();
+            // Registered before the room leaves the lock: no save or join slips in between.
+            if job.is_some() && persist.is_some() {
+                rooms.begin_persist(self.workflow_id);
+            }
             drop(st);
             drop(rooms);
-            match (job, self.on_close.take()) {
+            match (job, persist) {
                 (Some(job), Some(persist)) => persist(job),
                 (Some(job), None) => tracing::warn!(
                     "collab edits of {} were not persisted: no persist hook for the closing room",
@@ -622,6 +640,8 @@ impl CollabHub {
         let fresh = loaded.take().and_then(|l| (rooms.end_load(workflow_id) == l.saves).then_some(l));
         let room = match rooms.map.get(&workflow_id) {
             Some(r) => r.clone(),
+            // A closed room is still persisting its edits: what a load returns now is replaced.
+            None if rooms.is_persisting(workflow_id) => return JoinAttempt::Wait,
             None => {
                 let Some(Loaded { definition, version, .. }) = fresh else {
                     return JoinAttempt::Load;
@@ -663,7 +683,8 @@ impl CollabHub {
 
     /// Removes a session. When the room becomes empty it is closed and dropped; if it holds
     /// unsaved edits made by two or more different users, a [`PersistJob`] is returned so the
-    /// shared work is saved even though no single client "owns" it.
+    /// shared work is saved even though no single client "owns" it. The caller must report the
+    /// end of that persist (success or failure) with [`CollabHub::persist_settled`].
     pub fn leave(&self, room: &Arc<Room>, session_id: Uuid) -> Option<PersistJob> {
         let mut rooms = lock(&self.rooms);
         let mut st = lock(&room.state);
@@ -687,7 +708,22 @@ impl CollabHub {
         if rooms.map.get(&room.workflow_id).is_some_and(|r| Arc::ptr_eq(r, room)) {
             rooms.map.remove(&room.workflow_id);
         }
-        persist_job(room, &st)
+        let job = persist_job(room, &st);
+        if job.is_some() {
+            rooms.begin_persist(room.workflow_id);
+        }
+        job
+    }
+
+    /// A [`PersistJob`] of `workflow_id` finished, written or not: saves and joins go on.
+    pub fn persist_settled(&self, workflow_id: Uuid) {
+        let mut rooms = lock(&self.rooms);
+        if let Some(n) = rooms.persisting.get_mut(&workflow_id) {
+            *n = n.saturating_sub(1);
+            if *n == 0 {
+                rooms.persisting.remove(&workflow_id);
+            }
+        }
     }
 
     /// Starts a save of `workflow_id` based on the persisted `expected_version` that must not
@@ -702,6 +738,10 @@ impl CollabHub {
         on_close: Option<DeferredPersist<'a>>,
     ) -> Result<GuardedSave<'a>, GuardRefusal> {
         let mut rooms = lock(&self.rooms);
+        if rooms.is_persisting(workflow_id) {
+            // A closed room's edits are being written against the current version.
+            return Err(GuardRefusal::Closing);
+        }
         let mut held = None;
         let mut start_seq = 0;
         if let Some(room) = rooms.map.get(&workflow_id).cloned() {
@@ -1072,6 +1112,12 @@ mod tests {
         assert_eq!(jobs.len(), 1);
         assert_eq!(jobs[0].expected_version, 8, "based on the committed version");
         assert_eq!(jobs[0].definition["nodes"][0]["data"]["label"], json!("B"));
+
+        // The room is gone, but its edits are still being written against v8: a save based on
+        // v8 now would move the version and the persist would discard them.
+        assert_eq!(hub.begin_guarded_save(wf, 8, None).err(), Some(GuardRefusal::Closing));
+        hub.persist_settled(wf);
+        assert!(hub.begin_guarded_save(wf, 8, None).is_ok());
     }
 
     #[tokio::test]
@@ -1107,6 +1153,34 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_join_waits_while_a_closed_room_persists() {
+        let hub = Arc::new(CollabHub::new());
+        let wf = Uuid::new_v4();
+        let alice = participant("alice", Uuid::new_v4());
+        let bob = participant("bob", Uuid::new_v4());
+        let a = join(&hub, wf, &alice).await;
+        let b = join(&hub, wf, &bob).await;
+        a.room.submit_ops(alice.session_id, "a1", set_label("A")).expect("ok");
+        b.room.submit_ops(bob.session_id, "b1", set_label("B")).expect("ok");
+        assert_eq!(hub.leave(&a.room, alice.session_id), None);
+        hub.leave(&b.room, bob.session_id).expect("persist job");
+
+        let carol = participant("carol", Uuid::new_v4());
+        let joining = {
+            let hub = Arc::clone(&hub);
+            tokio::spawn(async move { join(&hub, wf, &carol).await })
+        };
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!joining.is_finished(), "the join waits for the persist");
+        hub.persist_settled(wf);
+        let joined = tokio::time::timeout(Duration::from_secs(2), joining)
+            .await
+            .expect("joined after the persist settled")
+            .expect("join task");
+        assert_eq!(joined.room.definition()["nodes"][0]["data"]["label"], json!("Start"));
+    }
+
+    #[tokio::test]
     async fn persists_only_multi_user_unsaved_edits_on_close() {
         let hub = CollabHub::new();
         let wf = Uuid::new_v4();
@@ -1120,6 +1194,9 @@ mod tests {
         let job = hub.leave(&b.room, bob.session_id).expect("persist job");
         assert_eq!(job.expected_version, 7);
         assert_eq!(job.definition["nodes"][0]["data"]["label"], json!("B"));
+        // Until the persist settles no save may move the version it is written against.
+        assert_eq!(hub.begin_guarded_save(wf, 7, None).err(), Some(GuardRefusal::Closing));
+        hub.persist_settled(wf);
 
         // Single-user edits stay a local draft (pre-collab behaviour): nothing persisted.
         let solo = participant("solo", Uuid::new_v4());

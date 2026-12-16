@@ -22,7 +22,7 @@ import type {
   GrpcExecutionResponse,
   VariableResponse,
 } from '@api-lab/api-types';
-import { syncEnvironmentVariables, type EnvSyncApi } from './envSync.ts';
+import { guardedEnvSyncApi, syncEnvironmentVariables, type EnvSyncApi } from './envSync.ts';
 import {
   formatFixRaw,
   normalizeFixEndpointConfig,
@@ -254,6 +254,8 @@ interface StreamSession {
   /** The request side was half-closed: no more sends. */
   inputClosed: boolean;
   cancelRequested: boolean;
+  /** Ended by an account change: nothing more is written for it. */
+  retired?: boolean;
   timedOut: boolean;
   endpoint: { id: string; name: string; service: string; method: string };
   startedAt: string;
@@ -298,6 +300,8 @@ export function createSessionTools(deps: SessionToolDeps): McpToolDefinition[] {
   /** Ends every stream of the previous account: its results stay out of reach of the next one. */
   const retireStreams = () => {
     for (const s of streams.values()) {
+      // Its environment sync, if still to come, is skipped too.
+      s.retired = true;
       if (s.open) {
         s.cancelRequested = true;
         void deps.cancelGrpcStream(s.id).catch(() => false);
@@ -473,7 +477,7 @@ export function createSessionTools(deps: SessionToolDeps): McpToolDefinition[] {
               opened(error);
               close(
                 { type: 'closed', at: new Date().toISOString(), status_code: 2, status_message: 'Pre-request Script Error', error },
-                { outcome: 'blocked', error, tests: shapeTests(result.tests), logs: result.logs.slice(-50) }
+                { outcome: 'blocked', error, tests: shapeTests(result.tests), logs: result.logs.slice(-50).map(hide) }
               );
               return;
             }
@@ -488,13 +492,17 @@ export function createSessionTools(deps: SessionToolDeps): McpToolDefinition[] {
               time_ms: resp.response_time_ms,
               trailers: redactHeaders(resp.metadata),
               tests: shapeTests(result.tests),
-              logs: result.logs.slice(-50),
+              logs: result.logs.slice(-50).map(hide),
               ...(result.scriptError ? { script_error: result.scriptError } : {}),
             };
             const changed = Object.keys(result.variables).filter((k) => env.variables[k] !== result.variables[k]);
-            if (args.sync_environment !== false && env.id && changed.length > 0) {
+            // Only for the account that started the stream, checked before each environment call:
+            // a stream retired by a sign-out or switch writes nothing for the next account.
+            const stillOwned = () => !session.retired && deps.currentUserId() === userId;
+            if (args.sync_environment !== false && env.id && changed.length > 0 && stillOwned()) {
               try {
-                const sync = await syncEnvironmentVariables(env.variables, result.variables, env.id, deps.envApi);
+                const envApi = guardedEnvSyncApi(deps.envApi, stillOwned, 'The signed-in account changed; the stream\'s variables were not saved.');
+                const sync = await syncEnvironmentVariables(env.variables, result.variables, env.id, envApi);
                 final.synced_keys = sync.syncedKeys;
                 if (sync.syncedCount > 0) deps.onEnvironmentChanged(env.id);
               } catch (err) {
@@ -681,11 +689,19 @@ export function createSessionTools(deps: SessionToolDeps): McpToolDefinition[] {
       },
       timeoutMs: MAX_WAIT_MS + 10_000,
       handler: async ({ endpoint_id, environment_id, wait_ms }) => {
+        // The account that asked, before the loads: its endpoint and credentials never start a
+        // session once another account has signed in.
+        const userId = deps.currentUserId();
+        const sameAccount = () => {
+          if (deps.currentUserId() !== userId) throw new Error('The signed-in account changed; the FIX session was not started.');
+        };
         const ep = await loadEndpoint(endpoint_id, 'fix');
+        sameAccount();
         if (deps.fix.isActive(ep.id)) {
           return { ...fixState(ep.id), note: 'Already connected (from the FIX tab or an earlier call).' };
         }
         const env = await loadEnvironment(environment_id);
+        sameAccount();
         deps.fix.start(ep.id, toFixConnectRequest(normalizeFixEndpointConfig(ep.config)), env.variables);
         await waitFix(ep.id, wait_ms === undefined ? 10_000 : clampWait(wait_ms), (st) =>
           !!st && (st.status === 'logged_on' || st.status === 'error' || st.status === 'disconnected')

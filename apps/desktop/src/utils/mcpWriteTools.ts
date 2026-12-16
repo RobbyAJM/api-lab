@@ -374,6 +374,18 @@ export function createWriteTools(deps: WriteToolDeps): McpToolDefinition[] {
     return id;
   };
 
+  /** Per collection, sync results not yet confirmed because the reload after the sync failed. */
+  const unreconciled = new Map<string, { removals: Set<string>; updates: Set<string> }>();
+  /** Closes tabs of endpoints confirmed gone and reloads updated ones, from a fresh endpoint list. */
+  const settleReconciliation = (collectionId: string, fresh: Endpoint[], removals: Set<string>, updates: Set<string>) => {
+    unreconciled.delete(collectionId);
+    const present = new Set(fresh.map((e) => e.id));
+    const gone = [...removals].filter((id) => !present.has(id));
+    if (gone.length > 0) deps.endpointsRemoved(gone);
+    const updated = fresh.filter((e) => updates.has(e.id));
+    if (updated.length > 0) deps.endpointsChanged(updated);
+  };
+
   /**
    * Runs a sync's writes, then tells the app what the server now holds, also when the sync fails
    * or is cancelled part way: only endpoints confirmed gone close their tabs, and still-present
@@ -388,13 +400,21 @@ export function createWriteTools(deps: WriteToolDeps): McpToolDefinition[] {
   ): Promise<T> => {
     const reconcile = async () => {
       touchedCollection(collectionId);
-      if (plannedRemovals.length === 0 && updatedIds.size === 0) return;
-      const fresh = await api.get<Endpoint[]>(`/collections/${enc(collectionId)}/endpoints`);
-      const present = new Set(fresh.map((e) => e.id));
-      const gone = plannedRemovals.filter((id) => !present.has(id));
-      if (gone.length > 0) deps.endpointsRemoved(gone);
-      const updated = fresh.filter((e) => updatedIds.has(e.id));
-      if (updated.length > 0) deps.endpointsChanged(updated);
+      // Candidates an earlier sync of this collection could not confirm (its reload failed).
+      const pending = unreconciled.get(collectionId);
+      const removals = new Set([...plannedRemovals, ...(pending?.removals ?? [])]);
+      const updates = new Set([...updatedIds, ...(pending?.updates ?? [])]);
+      if (removals.size === 0 && updates.size === 0) return;
+      let fresh: Endpoint[];
+      try {
+        fresh = await api.get<Endpoint[]>(`/collections/${enc(collectionId)}/endpoints`);
+      } catch (err) {
+        // Kept until a later load of this collection confirms them: the server may already have
+        // deleted some, and a retry plans from that state, where they no longer appear.
+        unreconciled.set(collectionId, { removals, updates });
+        throw err;
+      }
+      settleReconciliation(collectionId, fresh, removals, updates);
     };
     let result: T;
     try {
@@ -408,8 +428,9 @@ export function createWriteTools(deps: WriteToolDeps): McpToolDefinition[] {
   };
 
   /** Whether a folder is a Swagger or gRPC reflection source (its own fields, settings or the collection's legacy maps). */
+  // The predicates the sync tools use to find a source root (a base URL alone already counts).
   const folderHasSource = (folder: CollectionFolder, collectionSettings?: Record<string, any>) =>
-    !!getFolderGrpcUrl(folder, collectionSettings) || !!getFolderSwaggerConfig(folder, collectionSettings)?.swaggerPath;
+    isReflectionFolder(folder, collectionSettings) || isSwaggerFolder(folder, collectionSettings);
 
   /** For destructive calls: the environment the caller named, never the active one. */
   const explicitEnvironmentId = (explicit: string | undefined) => {
@@ -426,6 +447,8 @@ export function createWriteTools(deps: WriteToolDeps): McpToolDefinition[] {
       api.get<CollectionFolder[]>(`/collections/${enc(collectionId)}/folders`),
       api.get<Endpoint[]>(`/collections/${enc(collectionId)}/endpoints`),
     ]);
+    const pending = unreconciled.get(collectionId);
+    if (pending) settleReconciliation(collectionId, endpoints, pending.removals, pending.updates);
     return { collection, folders, endpoints };
   };
   const loadVariables = (envId: string) => api.get<VariableResponse[]>(`/environments/${enc(envId)}/variables`);
@@ -1133,13 +1156,26 @@ export function createWriteTools(deps: WriteToolDeps): McpToolDefinition[] {
           });
         }
         afterApproval('sync_swagger_collection', context, endpoints, touched);
-        const result = await reconcilingSync(collection.id, removals, new Set(), () =>
-          executeSwaggerSync(collection.id, root.id, plan, guardedWrites('sync_swagger_collection', context))
+        let refreshError: string | undefined;
+        const result = await reconcilingSync(
+          collection.id,
+          removals,
+          new Set(),
+          () => executeSwaggerSync(collection.id, root.id, plan, guardedWrites('sync_swagger_collection', context), undefined, undefined, folders),
+          (err) => (refreshError = `Applied, but reloading open tabs failed: ${err instanceof Error ? err.message : String(err)}`)
         );
         deps.endpointsChanged(result.updatedEndpoints);
+        const kept = result.keptServiceFolderIds.map((id) => folders.find((f) => f.id === id)?.name ?? id);
         return {
           ...base,
           applied: true,
+          ...(kept.length > 0
+            ? {
+                partial: true,
+                warning: `Kept ${kept.length} folder${kept.length === 1 ? '' : 's'} (${kept.join(', ')}): an endpoint the sync keeps could not be moved out, and deleting the folder would delete it. Run the sync again.`,
+              }
+            : {}),
+          ...(refreshError ? { refresh_error: refreshError } : {}),
           result: {
             created: result.createdEndpointsCount,
             updated: result.updatedEndpointsCount,
@@ -1229,7 +1265,10 @@ export function createWriteTools(deps: WriteToolDeps): McpToolDefinition[] {
               plan,
               payloads,
               guardedWrites('sync_grpc_reflection_collection', context),
-              folders
+              folders,
+              undefined,
+              undefined,
+              endpoints
             ),
           (err) => (refreshError = `Applied, but reloading open tabs failed: ${err instanceof Error ? err.message : String(err)}`)
         );

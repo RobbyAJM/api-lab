@@ -313,7 +313,8 @@ export const SyncSwaggerModal: React.FC<SyncSwaggerModalProps> = ({
             setProgressInfo(info);
           }
         },
-        abortRef.current
+        abortRef.current,
+        folders
       );
 
       if (abortRef.current.aborted) return;
