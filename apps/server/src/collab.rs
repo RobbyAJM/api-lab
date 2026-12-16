@@ -47,6 +47,17 @@ pub struct PersistJob {
     pub definition: Value,
 }
 
+/// An op batch the room sequenced while a guarded save was in flight, kept so it can be
+/// replayed onto the saved definition instead of being discarded by it.
+#[derive(Debug, Clone)]
+struct LoggedBatch {
+    seq: u64,
+    session_id: Uuid,
+    user_id: Uuid,
+    batch_id: String,
+    ops: Vec<WorkflowOp>,
+}
+
 #[derive(Debug)]
 struct RoomState {
     definition: Value,
@@ -57,6 +68,10 @@ struct RoomState {
     editors_since_save: HashSet<Uuid>,
     last_cursor_at: HashMap<Uuid, Instant>,
     closed: bool,
+    /// Guarded saves in flight that will rebase this room when they commit.
+    guard_holds: usize,
+    /// Batches sequenced while `guard_holds > 0`.
+    guard_log: Vec<LoggedBatch>,
 }
 
 #[derive(Debug)]
@@ -73,6 +88,17 @@ pub enum SubmitError {
     Invalid(String),
 }
 
+/// Why [`CollabHub::begin_guarded_save`] refused a save.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum GuardRefusal {
+    /// The live room holds edits that were acknowledged but not saved yet.
+    #[error("workflow has unsaved collaborative edits; save or discard them in the editor first")]
+    UnsavedEdits,
+    /// The room already moved to another saved version.
+    #[error("workflow version mismatch: expected {expected}, but the collaboration room has {room}")]
+    VersionMoved { expected: i32, room: i32 },
+}
+
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     // A poisoned room only means another session panicked mid-update; the JSON state is still
     // structurally valid, so keep serving instead of cascading the panic.
@@ -80,7 +106,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Room {
-    fn new(workflow_id: Uuid, workspace_id: Uuid, mut definition: Value, version: i32) -> Self {
+    fn new(workflow_id: Uuid, workspace_id: Uuid, mut definition: Value, version: i32, guard_holds: usize) -> Self {
         normalize_definition(&mut definition);
         let (tx, _) = broadcast::channel(ROOM_CHANNEL_CAPACITY);
         Self {
@@ -95,6 +121,8 @@ impl Room {
                 editors_since_save: HashSet::new(),
                 last_cursor_at: HashMap::new(),
                 closed: false,
+                guard_holds,
+                guard_log: Vec::new(),
             }),
         }
     }
@@ -157,6 +185,15 @@ impl Room {
         }
         st.seq += 1;
         let seq = st.seq;
+        if st.guard_holds > 0 {
+            st.guard_log.push(LoggedBatch {
+                seq,
+                session_id,
+                user_id,
+                batch_id: batch_id.to_string(),
+                ops: ops.clone(),
+            });
+        }
         self.broadcast(
             Some(session_id),
             true,
@@ -268,13 +305,25 @@ impl Room {
         if st.closed {
             return;
         }
+        self.apply_save_locked(&mut st, version, saved_definition, Vec::new());
+    }
+
+    /// Moves the room onto a saved definition, then replays `replay` (batches the room accepted
+    /// after the save was based on it) on top so they stay unsaved edits instead of being lost.
+    fn apply_save_locked(
+        &self,
+        st: &mut RoomState,
+        version: i32,
+        saved_definition: &Value,
+        replay: Vec<LoggedBatch>,
+    ) {
         st.version = version;
         st.editors_since_save.clear();
         st.seq += 1;
         let seq = st.seq;
         let mut saved = saved_definition.clone();
         normalize_definition(&mut saved);
-        if saved != st.definition {
+        if saved != st.definition || !replay.is_empty() {
             // Someone saved a definition that differs from the live room state (e.g. a client
             // that was offline). The save is authoritative: reset everyone onto it.
             st.definition = saved;
@@ -287,6 +336,24 @@ impl Room {
             self.broadcast(None, true, &msg);
         } else {
             self.broadcast(None, true, &CollabServerMessage::Saved { seq, version });
+        }
+        for batch in replay {
+            if apply_ops(&mut st.definition, &batch.ops) > 0 {
+                st.editors_since_save.insert(batch.user_id);
+            }
+            st.seq += 1;
+            let seq = st.seq;
+            self.broadcast(
+                Some(batch.session_id),
+                true,
+                &CollabServerMessage::Ops {
+                    seq,
+                    session_id: batch.session_id,
+                    user_id: batch.user_id,
+                    batch_id: batch.batch_id,
+                    ops: batch.ops,
+                },
+            );
         }
     }
 }
@@ -305,8 +372,87 @@ pub struct JoinedSession {
 }
 
 #[derive(Debug, Default)]
+struct Rooms {
+    map: HashMap<Uuid, Arc<Room>>,
+    /// Guarded saves in flight per workflow; a room created meanwhile starts logging its ops.
+    guards: HashMap<Uuid, usize>,
+}
+
+#[derive(Debug, Default)]
 pub struct CollabHub {
-    rooms: Mutex<HashMap<Uuid, Arc<Room>>>,
+    rooms: Mutex<Rooms>,
+}
+
+/// A save that must not discard edits the collaboration room acknowledged.
+///
+/// Taken right before the database write with [`CollabHub::begin_guarded_save`]: it is refused
+/// while the room holds unsaved edits, and from then on the room logs every batch it accepts.
+/// [`GuardedSave::finish`] moves the room onto the saved definition and replays those batches on
+/// top, so an edit that lands while the save is in flight is kept as an unsaved edit. Dropping
+/// the guard without finishing (the write failed) leaves the room untouched.
+#[derive(Debug)]
+#[must_use = "finish the guarded save after the write commits"]
+pub struct GuardedSave<'a> {
+    hub: &'a CollabHub,
+    workflow_id: Uuid,
+    expected_version: i32,
+    room: Option<Arc<Room>>,
+    start_seq: u64,
+    released: bool,
+}
+
+impl GuardedSave<'_> {
+    /// The write committed `definition` as `version`: rebase the live room onto it.
+    pub fn finish(mut self, version: i32, definition: &Value) {
+        self.release(Some((version, definition)));
+    }
+
+    fn release(&mut self, committed: Option<(i32, &Value)>) {
+        if self.released {
+            return;
+        }
+        self.released = true;
+        let mut rooms = lock(&self.hub.rooms);
+        if let Some(n) = rooms.guards.get_mut(&self.workflow_id) {
+            *n = n.saturating_sub(1);
+            if *n == 0 {
+                rooms.guards.remove(&self.workflow_id);
+            }
+        }
+        // The room in the map is either the one held at begin, or one created since (which was
+        // created with a hold for this guard and has logged every batch from seq 0).
+        let Some(room) = rooms.map.get(&self.workflow_id).cloned() else {
+            return;
+        };
+        let from = match &self.room {
+            Some(held) if Arc::ptr_eq(held, &room) => self.start_seq,
+            _ => 0,
+        };
+        let mut st = lock(&room.state);
+        st.guard_holds = st.guard_holds.saturating_sub(1);
+        let replay: Vec<LoggedBatch> = match committed {
+            Some(_) => st.guard_log.iter().filter(|b| b.seq > from).cloned().collect(),
+            None => Vec::new(),
+        };
+        if st.guard_holds == 0 {
+            st.guard_log.clear();
+        }
+        let Some((version, definition)) = committed else {
+            return;
+        };
+        // A room already on another version was loaded after this commit (or saved by someone
+        // else): it is not based on the state this save replaced.
+        if st.closed || st.version != self.expected_version {
+            return;
+        }
+        room.apply_save_locked(&mut st, version, definition, replay);
+    }
+}
+
+impl Drop for GuardedSave<'_> {
+    fn drop(&mut self) {
+        self.release(None);
+    }
 }
 
 impl CollabHub {
@@ -317,12 +463,12 @@ impl CollabHub {
 
     #[must_use]
     pub fn room(&self, workflow_id: Uuid) -> Option<Arc<Room>> {
-        lock(&self.rooms).get(&workflow_id).cloned()
+        lock(&self.rooms).map.get(&workflow_id).cloned()
     }
 
     #[must_use]
     pub fn room_count(&self) -> usize {
-        lock(&self.rooms).len()
+        lock(&self.rooms).map.len()
     }
 
     /// Joins (creating if needed) the room of `workflow_id`. `load` fetches the persisted
@@ -365,19 +511,20 @@ impl CollabHub {
         loaded: &mut Option<(Value, i32)>,
     ) -> Option<JoinedSession> {
         let mut rooms = lock(&self.rooms);
-        let room = match rooms.get(&workflow_id) {
+        let room = match rooms.map.get(&workflow_id) {
             Some(r) => r.clone(),
             None => {
                 let (definition, version) = loaded.take()?;
-                let r = Arc::new(Room::new(workflow_id, workspace_id, definition, version));
-                rooms.insert(workflow_id, r.clone());
+                let holds = rooms.guards.get(&workflow_id).copied().unwrap_or(0);
+                let r = Arc::new(Room::new(workflow_id, workspace_id, definition, version, holds));
+                rooms.map.insert(workflow_id, r.clone());
                 r
             }
         };
         // Lock order is always rooms map -> room state.
         let mut st = lock(&room.state);
         if st.closed {
-            rooms.remove(&workflow_id);
+            rooms.map.remove(&workflow_id);
             return None;
         }
         // Subscribe under the state lock so nothing broadcast after the welcome is missed.
@@ -417,14 +564,50 @@ impl CollabHub {
             return None;
         }
         st.closed = true;
-        if rooms.get(&room.workflow_id).is_some_and(|r| Arc::ptr_eq(r, room)) {
-            rooms.remove(&room.workflow_id);
+        if rooms.map.get(&room.workflow_id).is_some_and(|r| Arc::ptr_eq(r, room)) {
+            rooms.map.remove(&room.workflow_id);
         }
         (st.editors_since_save.len() >= 2).then(|| PersistJob {
             workflow_id: room.workflow_id,
             workspace_id: room.workspace_id,
             expected_version: st.version,
             definition: st.definition.clone(),
+        })
+    }
+
+    /// Starts a save of `workflow_id` based on the persisted `expected_version` that must not
+    /// replace edits the live room acknowledged. See [`GuardedSave`].
+    pub fn begin_guarded_save(
+        &self,
+        workflow_id: Uuid,
+        expected_version: i32,
+    ) -> Result<GuardedSave<'_>, GuardRefusal> {
+        let mut rooms = lock(&self.rooms);
+        let mut held = None;
+        let mut start_seq = 0;
+        if let Some(room) = rooms.map.get(&workflow_id).cloned() {
+            let mut st = lock(&room.state);
+            if !st.closed {
+                if !st.editors_since_save.is_empty() {
+                    return Err(GuardRefusal::UnsavedEdits);
+                }
+                if st.version != expected_version {
+                    return Err(GuardRefusal::VersionMoved { expected: expected_version, room: st.version });
+                }
+                st.guard_holds += 1;
+                start_seq = st.seq;
+                drop(st);
+                held = Some(room);
+            }
+        }
+        *rooms.guards.entry(workflow_id).or_insert(0) += 1;
+        Ok(GuardedSave {
+            hub: self,
+            workflow_id,
+            expected_version,
+            room: held,
+            start_seq,
+            released: false,
         })
     }
 
@@ -484,6 +667,129 @@ mod tests {
             path: vec!["data".into(), "label".into()],
             value: json!(label),
         }]
+    }
+
+    /// What an automated writer (MCP) saves: the persisted definition plus a node "b".
+    fn with_node_b() -> Value {
+        let (mut def, _) = initial();
+        def["nodes"].as_array_mut().expect("nodes").push(
+            json!({"id": "b", "type": "end", "position": {"x": 200, "y": 0}, "data": {"label": "End"}}),
+        );
+        def
+    }
+
+    fn drain(rx: &mut broadcast::Receiver<Outbound>, me: Uuid) -> Vec<CollabServerMessage> {
+        std::iter::from_fn(|| recv_msg(rx, me)).collect()
+    }
+
+    #[tokio::test]
+    async fn guarded_save_is_refused_over_acknowledged_unsaved_edits() {
+        let hub = CollabHub::new();
+        let wf = Uuid::new_v4();
+        let alice = participant("alice", Uuid::new_v4());
+        let a = join(&hub, wf, &alice).await;
+        // Clean room on the expected version: allowed.
+        drop(hub.begin_guarded_save(wf, 7).expect("clean room"));
+        assert!(matches!(
+            hub.begin_guarded_save(wf, 6),
+            Err(GuardRefusal::VersionMoved { expected: 6, room: 7 })
+        ));
+        // Acknowledged by the room, not saved anywhere yet.
+        a.room.submit_ops(alice.session_id, "a1", set_label("Edited")).expect("ok");
+        let refusal = hub.begin_guarded_save(wf, 7).expect_err("unsaved edits");
+        assert_eq!(refusal, GuardRefusal::UnsavedEdits);
+        assert!(refusal.to_string().contains("unsaved collaborative edits"));
+        // Once saved the room is clean again.
+        hub.notify_saved(wf, 8, &a.room.definition());
+        assert!(hub.begin_guarded_save(wf, 8).is_ok());
+    }
+
+    #[tokio::test]
+    async fn edit_acknowledged_while_a_guarded_save_is_in_flight_is_kept() {
+        let hub = CollabHub::new();
+        let wf = Uuid::new_v4();
+        let alice = participant("alice", Uuid::new_v4());
+        let mut a = join(&hub, wf, &alice).await;
+        let _ = drain(&mut a.rx, alice.session_id);
+
+        // The writer checked the room (clean) and is now writing to the database...
+        let guard = hub.begin_guarded_save(wf, 7).expect("clean room");
+        // ...when Alice's edit is acknowledged by the room.
+        a.room.submit_ops(alice.session_id, "a1", set_label("Edited")).expect("ok");
+        let _ = drain(&mut a.rx, alice.session_id);
+
+        // The write commits version 8. A plain notify_saved would reset the room onto the saved
+        // definition, dropping "Edited"; the guarded save replays it on top instead.
+        guard.finish(8, &with_node_b());
+        let def = a.room.definition();
+        assert_eq!(def["nodes"][0]["data"]["label"], json!("Edited"));
+        assert_eq!(def["nodes"][1]["id"], json!("b"));
+        let msgs = drain(&mut a.rx, alice.session_id);
+        assert!(
+            matches!(&msgs[0], CollabServerMessage::Snapshot { version: 8, reason, definition, .. }
+                if reason == "saved" && definition["nodes"][0]["data"]["label"] == json!("Start")),
+            "{msgs:?}"
+        );
+        assert!(
+            matches!(&msgs[1], CollabServerMessage::Ops { batch_id, session_id, .. }
+                if batch_id == "a1" && *session_id == alice.session_id),
+            "{msgs:?}"
+        );
+        assert_eq!(msgs.len(), 2);
+        // The replayed edit is an unsaved edit again: the next guarded save is refused.
+        assert_eq!(hub.begin_guarded_save(wf, 8).err(), Some(GuardRefusal::UnsavedEdits));
+        assert!(lock(&a.room.state).guard_log.is_empty());
+    }
+
+    #[tokio::test]
+    async fn guarded_save_without_edits_marks_saved_and_failed_write_changes_nothing() {
+        let hub = CollabHub::new();
+        let wf = Uuid::new_v4();
+        let alice = participant("alice", Uuid::new_v4());
+        let mut a = join(&hub, wf, &alice).await;
+        let _ = drain(&mut a.rx, alice.session_id);
+
+        // The write failed: the guard is dropped and the room is untouched.
+        let guard = hub.begin_guarded_save(wf, 7).expect("clean room");
+        a.room.submit_ops(alice.session_id, "a1", set_label("Edited")).expect("ok");
+        drop(guard);
+        assert_eq!(a.room.definition()["nodes"][0]["data"]["label"], json!("Edited"));
+        assert!(lock(&a.room.state).guard_log.is_empty());
+        assert_eq!(lock(&a.room.state).guard_holds, 0);
+        hub.notify_saved(wf, 8, &a.room.definition());
+        let _ = drain(&mut a.rx, alice.session_id);
+
+        // Nothing happened meanwhile: same as a plain save.
+        let guard = hub.begin_guarded_save(wf, 8).expect("clean room");
+        let mut saved = a.room.definition();
+        saved["nodes"][0]["data"]["label"] = json!("From MCP");
+        guard.finish(9, &saved);
+        let msgs = drain(&mut a.rx, alice.session_id);
+        assert!(matches!(&msgs[..], [CollabServerMessage::Snapshot { version: 9, .. }]), "{msgs:?}");
+        assert_eq!(a.room.definition()["nodes"][0]["data"]["label"], json!("From MCP"));
+        assert!(hub.begin_guarded_save(wf, 9).is_ok());
+    }
+
+    #[tokio::test]
+    async fn room_opened_while_a_guarded_save_is_in_flight_keeps_its_edits() {
+        let hub = CollabHub::new();
+        let wf = Uuid::new_v4();
+        // No room yet: the writer goes ahead.
+        let guard = hub.begin_guarded_save(wf, 7).expect("no room");
+        // A room opens from the not yet updated database row and takes an edit.
+        let alice = participant("alice", Uuid::new_v4());
+        let a = join(&hub, wf, &alice).await;
+        a.room.submit_ops(alice.session_id, "a1", set_label("Edited")).expect("ok");
+        guard.finish(8, &with_node_b());
+        let def = a.room.definition();
+        assert_eq!(def["nodes"][0]["data"]["label"], json!("Edited"));
+        assert_eq!(def["nodes"][1]["id"], json!("b"));
+        assert_eq!(lock(&a.room.state).version, 8);
+
+        // A room opened after the commit already holds the saved row: left alone.
+        let guard = hub.begin_guarded_save(Uuid::new_v4(), 1).expect("no room");
+        drop(guard);
+        assert_eq!(hub.room_count(), 1);
     }
 
     #[tokio::test]

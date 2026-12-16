@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { REDACTED, isTemplateOnly, redactForMcp, shouldMaskVariable } from './mcpRedact.ts';
+import { REDACTED, isTemplateOnly, maskedVariableValues, redactFixDraft, redactForMcp, shouldMaskVariable } from './mcpRedact.ts';
 
 test('template-only values stay visible', () => {
   assert.equal(isTemplateOnly('{{TOKEN}}'), true);
@@ -82,4 +82,29 @@ test('variables are masked when flagged or secret-looking', () => {
   assert.equal(shouldMaskVariable({ key: 'BASE_URL', is_sensitive: true }), true);
   assert.equal(shouldMaskVariable({ key: 'CLIENT_TOKEN', is_sensitive: false }), true);
   assert.equal(shouldMaskVariable({ key: 'DB_PASSWORD', is_sensitive: false }), true);
+});
+
+test('FIX drafts and custom auth header values are masked', () => {
+  const out = redactForMcp({
+    message_draft: '35=A|553=trader|554=hunter2|925={{NEW_PW}}|58=554=not-a-tag',
+    pre_request_script: 'const token = "keep-as-written";',
+    auth: { auth_type: 'custom', header_name: 'X-Team-Key', header_value: 'k-12345' },
+    other_auth: { header_value: '{{TEAM_KEY}}' },
+  }) as any;
+  assert.equal(out.message_draft, `35=A|553=trader|554=${REDACTED}|925={{NEW_PW}}|58=554=not-a-tag`);
+  assert.equal(redactFixDraft('8=FIX.4.4\x01554=pw\x01'), `8=FIX.4.4\x01554=${REDACTED}\x01`);
+  assert.equal(out.pre_request_script, 'const token = "keep-as-written";');
+  assert.deepEqual(out.auth, { auth_type: 'custom', header_name: 'X-Team-Key', header_value: REDACTED });
+  assert.equal(out.other_auth.header_value, '{{TEAM_KEY}}');
+});
+
+test('maskedVariableValues takes shared and local values of masked variables only', () => {
+  assert.deepEqual(
+    maskedVariableValues([
+      { key: 'API_TOKEN', is_sensitive: false, value: 'shared-tok', local_value: 'mine-tok' },
+      { key: 'REGION', is_sensitive: true, value: 'eu', local_value: null },
+      { key: 'BASE', is_sensitive: false, value: 'https://x', local_value: null },
+    ]),
+    ['shared-tok', 'mine-tok', 'eu']
+  );
 });

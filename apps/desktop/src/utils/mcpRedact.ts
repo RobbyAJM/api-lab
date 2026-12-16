@@ -30,13 +30,27 @@ export function isTemplateOnly(value: string): boolean {
 /** Field names that describe structure, never hold a secret, but match the sensitive-name list. */
 const STRUCTURAL_KEYS = new Set(['key', 'name', 'auth_type', 'header_name', 'type', 'enabled', 'description', 'id']);
 
+/** Fields that always hold a credential, whatever their name says (custom auth header value). */
+const CREDENTIAL_KEYS = new Set(['header_value']);
+
 function isSecretKey(key: string): boolean {
-  return !STRUCTURAL_KEYS.has(key.toLowerCase()) && isSensitiveName(key);
+  const lower = key.toLowerCase();
+  return CREDENTIAL_KEYS.has(lower) || (!STRUCTURAL_KEYS.has(lower) && isSensitiveName(key));
 }
 
 function isCodeKey(key: string): boolean {
   const lower = key.toLowerCase();
-  return lower === 'code' || lower.endsWith('_script') || lower === 'message_draft';
+  return lower === 'code' || lower.endsWith('_script');
+}
+
+/** FIX credential tags: Password (554) and NewPassword (925). */
+const FIX_CREDENTIAL_FIELD_RE = /(^|[|\x01\r\n])(554|925)=([^|\x01\r\n]*)/g;
+
+/** A FIX message draft with password fields masked; other fields and `{{var}}` values kept. */
+export function redactFixDraft(draft: string): string {
+  return draft.replace(FIX_CREDENTIAL_FIELD_RE, (all, sep: string, tag: string, value: string) =>
+    !value || isTemplateOnly(value) ? all : `${sep}${tag}=${REDACTED}`
+  );
 }
 
 /** Objects whose own key looks sensitive but that hold structure worth keeping (auth configs). */
@@ -78,6 +92,8 @@ export function redactForMcp(value: unknown, depth = 0): unknown {
     for (const [key, inner] of Object.entries(record)) {
       if (key === 'value' && rowName !== null && isSensitiveName(rowName)) {
         out[key] = redactSecretValue(inner);
+      } else if (key.toLowerCase() === 'message_draft' && typeof inner === 'string') {
+        out[key] = redactFixDraft(inner);
       } else if (isCodeKey(key) && typeof inner === 'string') {
         out[key] = inner;
       } else if (isSecretKey(key) && !isWalkableSensitiveObject(key, inner)) {
@@ -97,4 +113,16 @@ export function redactForMcp(value: unknown, depth = 0): unknown {
  */
 export function shouldMaskVariable(variable: { key: string; is_sensitive: boolean }): boolean {
   return variable.is_sensitive || isSensitiveName(variable.key);
+}
+
+/** Values (shared and local) of the variables in `list` that are masked. */
+export function maskedVariableValues(
+  list: readonly { key: string; is_sensitive: boolean; value?: string | null; local_value?: string | null }[]
+): string[] {
+  const out: string[] = [];
+  for (const v of list) {
+    if (!shouldMaskVariable(v)) continue;
+    for (const value of [v.value, v.local_value]) if (typeof value === 'string' && value) out.push(value);
+  }
+  return out;
 }

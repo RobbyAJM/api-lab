@@ -1183,6 +1183,11 @@ pub struct UpdateWorkflowDto {
     pub definition: Option<serde_json::Value>,
     pub sort_order: Option<i32>,
     pub version: Option<i32>,
+    /// Refuse the save (409) while the live collaboration room holds unsaved edits, and keep
+    /// edits the room accepts while the save is in flight instead of resetting them away.
+    /// Used by automated writers (MCP) that are not themselves in the room.
+    #[serde(default)]
+    pub collab_guard: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

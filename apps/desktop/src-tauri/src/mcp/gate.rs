@@ -168,16 +168,16 @@ impl Gate {
         catalog.into_iter().filter(|tool| permissions.allows(Tier::of(tool))).collect()
     }
 
-    /// Decides whether a call may run. `Err` is the message returned to the client.
-    /// Unknown tools pass: the bridge reports them.
+    /// Decides whether a registered tool may run. `Err` is the message returned to the client.
+    /// The caller refuses names that are not in the catalog, so every call that reaches the
+    /// webview was classified by the entry it dispatches to.
     pub async fn admit(
         &self,
-        tool: Option<&Tool>,
+        tool: &Tool,
         name: &str,
         arguments: &serde_json::Value,
         client: Option<&str>,
     ) -> Result<(), String> {
-        let Some(tool) = tool else { return Ok(()) };
         let tier = Tier::of(tool);
         if !self.permissions().allows(tier) {
             return Err(refusal_message(name, tier));
@@ -341,13 +341,12 @@ mod tests {
         let ui = Arc::new(FakeUi::default());
         let g = gate(Permissions::default(), Arc::clone(&ui));
         let args = serde_json::json!({});
-        let err = g.admit(Some(&tool("w", Some("write"))), "w", &args, None).await.unwrap_err();
+        let err = g.admit(&tool("w", Some("write")), "w", &args, None).await.unwrap_err();
         assert!(err.contains("Write tools are turned off"), "{err}");
-        let err = g.admit(Some(&tool("d", Some("destructive"))), "d", &args, None).await.unwrap_err();
+        let err = g.admit(&tool("d", Some("destructive")), "d", &args, None).await.unwrap_err();
         assert!(err.contains("Delete tools are turned off"), "{err}");
         assert!(ui.shown.lock().unwrap().is_empty());
-        assert!(g.admit(Some(&tool("r", Some("read"))), "r", &args, None).await.is_ok());
-        assert!(g.admit(None, "unknown", &args, None).await.is_ok());
+        assert!(g.admit(&tool("r", Some("read")), "r", &args, None).await.is_ok());
     }
 
     #[tokio::test]
@@ -361,7 +360,7 @@ mod tests {
             let g = Arc::clone(&g);
             let d = d.clone();
             let args = args.clone();
-            tokio::spawn(async move { g.admit(Some(&d), "delete_endpoint", &args, Some("claude-code")).await })
+            tokio::spawn(async move { g.admit(&d, "delete_endpoint", &args, Some("claude-code")).await })
         };
         let id = loop {
             if let Some(req) = ui.shown.lock().unwrap().first().cloned() {
@@ -382,7 +381,7 @@ mod tests {
         let waiting = {
             let g = Arc::clone(&g);
             let d = d.clone();
-            tokio::spawn(async move { g.admit(Some(&d), "delete_endpoint", &serde_json::json!({}), None).await })
+            tokio::spawn(async move { g.admit(&d, "delete_endpoint", &serde_json::json!({}), None).await })
         };
         let id = loop {
             if let Some(req) = ui.shown.lock().unwrap().get(1).cloned() {
@@ -400,13 +399,13 @@ mod tests {
         let ui = Arc::new(FakeUi::default());
         let g = gate(ALL, Arc::clone(&ui));
         let d = tool("d", Some("destructive"));
-        let err = g.admit(Some(&d), "d", &serde_json::json!({}), None).await.unwrap_err();
+        let err = g.admit(&d, "d", &serde_json::json!({}), None).await.unwrap_err();
         assert!(err.contains("no answer in API Lab"), "{err}");
         assert_eq!(g.pending_count(), 0);
         assert_eq!(ui.closed.lock().unwrap().len(), 1);
 
         // The client gives up (the future is dropped mid-wait).
-        let _ = tokio::time::timeout(Duration::from_millis(20), g.admit(Some(&d), "d", &serde_json::json!({}), None)).await;
+        let _ = tokio::time::timeout(Duration::from_millis(20), g.admit(&d, "d", &serde_json::json!({}), None)).await;
         assert_eq!(g.pending_count(), 0);
         assert_eq!(ui.closed.lock().unwrap().len(), 2);
     }
@@ -450,7 +449,7 @@ mod tests {
         let ui = Arc::new(FakeUi { fail: true, ..FakeUi::default() });
         let g = gate(ALL, ui);
         let err = g
-            .admit(Some(&tool("d", Some("destructive"))), "d", &serde_json::json!({}), None)
+            .admit(&tool("d", Some("destructive")), "d", &serde_json::json!({}), None)
             .await
             .unwrap_err();
         assert!(err.contains("could not ask for approval"), "{err}");

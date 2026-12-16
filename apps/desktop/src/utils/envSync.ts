@@ -48,23 +48,42 @@ export async function syncEnvironmentVariables(
   }
 
   const syncedKeys: string[] = [];
-  for (const [key, val] of changed) {
-    const existing = existingMap.get(key);
-    if (existing) {
-      if (existing.current !== val) {
-        await api.put(`/variables/${existing.id}/local-value`, { value: val });
+  try {
+    for (const [key, val] of changed) {
+      const existing = existingMap.get(key);
+      if (existing) {
+        if (existing.current !== val) {
+          await api.put(`/variables/${existing.id}/local-value`, { value: val });
+          syncedKeys.push(key);
+        }
+      } else {
+        await api.post(`/environments/${activeEnvironmentId}/variables`, {
+          key,
+          value: '',
+          is_sensitive: false,
+          local_value: val,
+        });
         syncedKeys.push(key);
       }
-    } else {
-      await api.post(`/environments/${activeEnvironmentId}/variables`, {
-        key,
-        value: '',
-        is_sensitive: false,
-        local_value: val,
-      });
-      syncedKeys.push(key);
     }
+  } catch (err) {
+    throw new EnvSyncError(err instanceof Error ? err.message : String(err), syncedKeys);
   }
 
   return { syncedCount: syncedKeys.length, syncedKeys };
+}
+
+/** A sync that failed part way: `syncedKeys` were written before the failure. */
+export class EnvSyncError extends Error {
+  readonly syncedKeys: string[];
+  constructor(message: string, syncedKeys: string[]) {
+    super(message);
+    this.name = 'EnvSyncError';
+    this.syncedKeys = [...syncedKeys];
+  }
+}
+
+/** Keys a failed sync still wrote (empty for other errors). */
+export function partiallySyncedKeys(err: unknown): string[] {
+  return err instanceof EnvSyncError ? err.syncedKeys : [];
 }

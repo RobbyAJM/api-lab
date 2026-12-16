@@ -8,7 +8,7 @@
  */
 
 import type { WorkflowRun } from '@api-lab/api-types';
-import { syncEnvironmentVariables, type EnvSyncApi } from './envSync.ts';
+import { partiallySyncedKeys, syncEnvironmentVariables, type EnvSyncApi } from './envSync.ts';
 import { buildWorkflowRunPayload, type CreateWorkflowRunPayload, type WorkflowRunContextSnapshot } from './workflowRunHistory.ts';
 import type { WorkflowRunResult } from './workflowRunner.ts';
 
@@ -30,6 +30,8 @@ export interface WorkflowRunFinishContext {
 export interface WorkflowEnvSyncOutcome {
   keys: string[];
   syncedKeys: string[];
+  /** Keys whose run value is now in the environment (written, or already equal). */
+  confirmedKeys: string[];
   /** Why nothing was written, when there were keys. */
   skipped?: 'no_environment' | 'disabled';
   error?: string;
@@ -54,34 +56,37 @@ export async function syncRunEnvironment(
 ): Promise<WorkflowEnvSyncOutcome> {
   const updates = result.environmentUpdates || {};
   const keys = Object.keys(updates);
-  if (keys.length === 0) return { keys, syncedKeys: [] };
-  if (ctx.syncEnvironment === false) return { keys, syncedKeys: [], skipped: 'disabled' };
-  if (!ctx.environmentId) return { keys, syncedKeys: [], skipped: 'no_environment' };
+  if (keys.length === 0) return { keys, syncedKeys: [], confirmedKeys: [] };
+  if (ctx.syncEnvironment === false) return { keys, syncedKeys: [], confirmedKeys: [], skipped: 'disabled' };
+  if (!ctx.environmentId) return { keys, syncedKeys: [], confirmedKeys: [], skipped: 'no_environment' };
   try {
     const res = await syncEnvironmentVariables({}, updates, ctx.environmentId, api);
-    return { keys, syncedKeys: res.syncedKeys };
+    return { keys, syncedKeys: res.syncedKeys, confirmedKeys: keys };
   } catch (err) {
-    return { keys, syncedKeys: [], error: errorMessage(err) };
+    // Writes before the failure did land.
+    const written = partiallySyncedKeys(err);
+    return { keys, syncedKeys: written, confirmedKeys: written, error: errorMessage(err) };
   }
 }
 
-/** Runs the environment sync and the history save side by side; never throws. */
+/**
+ * Syncs the environment, then saves the run with the keys the sync confirmed (a skipped or
+ * failed write is not recorded as done); never throws.
+ */
 export async function finishWorkflowRun(
   ctx: WorkflowRunFinishContext,
   result: WorkflowRunResult,
   deps: WorkflowRunFinishDeps
 ): Promise<WorkflowRunFinishOutcome> {
-  const save = (async () => {
-    try {
-      const saved = await deps.saveRun(ctx.workflowId, buildWorkflowRunPayload(ctx.snapshot, result));
-      const id = (saved as { id?: unknown } | null)?.id;
-      return { saved: true, savedRunId: typeof id === 'string' ? id : undefined };
-    } catch (err) {
-      return { saved: false, saveError: errorMessage(err) };
-    }
-  })();
-  const [environment, saveOutcome] = await Promise.all([syncRunEnvironment(result, ctx, deps.envApi), save]);
-  return { environment, ...saveOutcome };
+  const environment = await syncRunEnvironment(result, ctx, deps.envApi);
+  try {
+    const payload = buildWorkflowRunPayload(ctx.snapshot, result, { envSyncedKeys: environment.confirmedKeys });
+    const saved = await deps.saveRun(ctx.workflowId, payload);
+    const id = (saved as { id?: unknown } | null)?.id;
+    return { environment, saved: true, savedRunId: typeof id === 'string' ? id : undefined };
+  } catch (err) {
+    return { environment, saved: false, saveError: errorMessage(err) };
+  }
 }
 
 /** The console line the editor shows for an environment sync that did not happen. */

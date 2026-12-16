@@ -87,7 +87,7 @@ function harness(init: { folders?: CollectionFolder[]; endpoints?: Endpoint[]; s
       return ep;
     }
     if (method === 'POST' && path === '/collections/c1/folders') {
-      const f = folder(`f${nextId++}`, body);
+      const f = folder(`genf${nextId++}`, body);
       state.folders.push(f);
       return f;
     }
@@ -116,7 +116,7 @@ function harness(init: { folders?: CollectionFolder[]; endpoints?: Endpoint[]; s
       return null;
     }
     if (method === 'POST' && path === '/workspaces/w1/environments') {
-      const env = { id: `env${nextId++}`, workspace_id: 'w1', ...body };
+      const env = { id: `genenv${nextId++}`, workspace_id: 'w1', ...body };
       state.environments.push(env);
       return env;
     }
@@ -126,7 +126,7 @@ function harness(init: { folders?: CollectionFolder[]; endpoints?: Endpoint[]; s
       return env;
     }
     if (method === 'POST' && (r = m(/^\/environments\/(\w+)\/variables$/))) {
-      const v = { id: `v${nextId++}`, environment_id: r[1], local_value: null, ...body };
+      const v = { id: `genv${nextId++}`, environment_id: r[1], local_value: null, ...body };
       state.variables.push(v);
       return v;
     }
@@ -409,11 +409,13 @@ test('variables: shared and local writes, masked results', async () => {
   assert.deepEqual(h.calls.at(-2)!.body, { key: 'MINE', value: '', is_sensitive: true, local_value: 'x' });
   assert.equal(newLocal.variable.local_value, MASKED);
 
-  ok(await h.call('delete_variable', { key: 'API_TOKEN', scope: 'local' }));
+  ok(await h.call('delete_variable', { key: 'API_TOKEN', scope: 'local', environment_id: 'env1' }));
   assert.equal(h.calls.at(-1)!.path, '/variables/v2/local-value');
-  ok(await h.call('delete_variable', { key: 'BASE' }));
+  ok(await h.call('delete_variable', { key: 'BASE', environment_id: 'env1' }));
   assert.equal(h.state.variables.some((v) => v.key === 'BASE'), false);
-  assert.match(err(await h.call('delete_variable', { key: 'NOPE' })), /No variable "NOPE"/);
+  assert.equal(h.state.variables.some((v) => v.key === 'MINE'), true, 'only the named variable is deleted');
+  assert.match(err(await h.call('delete_variable', { key: 'BASE' })), /missing required argument: environment_id/);
+  assert.match(err(await h.call('delete_variable', { key: 'NOPE', environment_id: 'env1' })), /No variable "NOPE"/);
   assert.match(err(await h.call('set_variable', { key: 'X', value: '1', scope: 'team' })), /must be one of: shared, local/);
 });
 

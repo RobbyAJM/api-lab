@@ -25,6 +25,7 @@ import { apiRequest } from '../api/client';
 import {
   cancelNativeGrpcStream,
   executeNativeGrpcStream,
+  finishNativeGrpcStreamInput,
   sendNativeGrpcStreamMessage,
   discoverNativeGrpcServices,
   executeNativeGrpc,
@@ -38,7 +39,8 @@ import { createWorkflowTools, type WorkflowToolDeps } from './mcpWorkflowTools.t
 import { useWorkflowRunStore } from '../store/useWorkflowRunStore';
 import { createNativeWorkflowAdapter } from './workflowNativeAdapter';
 import { environmentSyncLogLine } from './workflowRunFinish.ts';
-import type { Collection, CollectionFolder, Environment } from '@api-lab/api-types';
+import type { Collection, CollectionFolder, Environment, VariableResponse } from '@api-lab/api-types';
+import { maskedVariableValues } from './mcpRedact.ts';
 import { createSessionTools, type SessionToolDeps } from './mcpSessionTools.ts';
 import { createUiTools, type UiToolDeps } from './mcpUiTools.ts';
 import { MCP_PROMPTS, MCP_RESOURCE_TEMPLATES, listResources, readResource, renderPrompt, type ResourceDeps } from './mcpResources.ts';
@@ -95,6 +97,65 @@ function readToolDeps(): ReadToolDeps {
 
 let queryClient: QueryClient | null = null;
 
+// ------------------------------------------------------------------- account and secrets
+
+/** The signed-in account, or null. MCP state (streams, tracked runs) belongs to one account. */
+export function mcpIdentity(state: { token: string | null; user: { id: string } | null }): string | null {
+  return state.token && state.user ? state.user.id : null;
+}
+
+const identityListeners = new Set<() => void>();
+function onIdentityChange(listener: () => void): void {
+  identityListeners.add(listener);
+}
+
+/** Masked variable values this app has loaded through MCP (any environment). */
+const recordedSecrets = new Set<string>();
+
+
+/** Records masked values from an MCP read of `/environments/{id}/variables`. */
+function recordVariables(path: string, value: unknown): void {
+  if (!/^\/environments\/[^/]+\/variables$/.test(path) || !Array.isArray(value)) return;
+  for (const secret of maskedVariableValues(value as VariableResponse[])) recordedSecrets.add(secret);
+}
+
+/** Every masked value known to the app: the variable caches of all environments plus MCP reads. */
+function knownSecrets(): string[] {
+  const out = new Set(recordedSecrets);
+  for (const [, data] of queryClient?.getQueriesData<VariableResponse[]>({ queryKey: ['variables'] }) ?? []) {
+    if (Array.isArray(data)) for (const secret of maskedVariableValues(data)) out.add(secret);
+  }
+  return [...out];
+}
+
+let identityWatched = false;
+/** Sign-out or an account switch retires MCP state; a workspace switch refreshes resource lists. */
+function watchIdentity(): void {
+  if (identityWatched) return;
+  identityWatched = true;
+  let identity = mcpIdentity(useAppStore.getState());
+  let workspace = useAppStore.getState().activeWorkspaceId;
+  useAppStore.subscribe((state) => {
+    const next = mcpIdentity(state);
+    if (next !== identity) {
+      identity = next;
+      recordedSecrets.clear();
+      for (const listener of identityListeners) {
+        try {
+          listener();
+        } catch (error) {
+          logger.error('mcp', 'could not retire MCP state on an account change', { error });
+        }
+      }
+      notifyMcpResourcesChanged();
+    }
+    if (state.activeWorkspaceId !== workspace) {
+      workspace = state.activeWorkspaceId;
+      notifyMcpResourcesChanged();
+    }
+  });
+}
+
 /** The app's query cache, so environment changes made by MCP sends refresh open views. */
 export function setMcpQueryClient(client: QueryClient): void {
   queryClient = client;
@@ -103,7 +164,12 @@ export function setMcpQueryClient(client: QueryClient): void {
 function execToolDeps(): ExecToolDeps {
   const store = () => useAppStore.getState();
   return {
-    get: <T,>(path: string) => apiRequest<T>(path),
+    get: async <T,>(path: string) => {
+      const value = await apiRequest<T>(path);
+      recordVariables(path, value);
+      return value;
+    },
+    knownSecrets,
     envApi: {
       get: (path) => apiRequest(path),
       post: (path, body) => apiRequest(path, { method: 'POST', body: JSON.stringify(body) }),
@@ -122,7 +188,8 @@ function execToolDeps(): ExecToolDeps {
       grpcResponse: (id, response) => store().setLastGrpcResponse(response, id),
     },
     getLastResponse: (id) => ({
-      executed: store().executedRequests[id] ?? null,
+      // The request that produced the stored response, not a newer send still in flight.
+      executed: store().respondedRequests[id] ?? null,
       http: store().getHttpResponse(id),
       grpc: store().getGrpcResponse(id),
     }),
@@ -150,13 +217,17 @@ function writeToolDeps(): WriteToolDeps {
     setActiveEnvironment: (id) => store().setActiveEnvironmentId(id),
     isEndpointDirty: (id) => store().isEndpointDirty(id),
     endpointsChanged: (endpoints) => {
-      if (endpoints.length === 0) return;
-      for (const ep of endpoints) store().clearEndpointDraft(ep.id);
-      store().syncOpenEndpoints(endpoints);
+      // A tab the user edited while the write ran keeps their draft (saving it then reports
+      // the version conflict); clean tabs show the saved endpoint.
+      const clean = endpoints.filter((ep) => !store().isEndpointDirty(ep.id));
+      if (clean.length === 0) return;
+      for (const ep of clean) store().clearEndpointDraft(ep.id);
+      store().syncOpenEndpoints(clean);
     },
     endpointsRemoved: (ids) => {
       const open = new Set(store().openEndpoints.map((e) => e.id));
-      for (const id of ids) if (open.has(id)) store().closeEndpoint(id, { skipFixConfirmation: true });
+      // Unsaved edits stay open so they are not lost with the endpoint.
+      for (const id of ids) if (open.has(id) && !store().isEndpointDirty(id)) store().closeEndpoint(id, { skipFixConfirmation: true });
     },
     invalidate: (keys) => {
       for (const queryKey of keys) void queryClient?.invalidateQueries({ queryKey: [...queryKey] });
@@ -189,6 +260,9 @@ function workflowToolDeps(): WorkflowToolDeps {
       return list?.find((e) => e.id === id)?.name ?? null;
     },
     clientVersion: getBuildTimeAppVersion,
+    currentUserId: () => mcpIdentity(store()),
+    onIdentityChange,
+    knownSecrets,
     isWorkflowDirty: (id) => store().isWorkflowDirty(id),
     workflowChanged: (workflow) => {
       queryClient?.setQueryData(['workflow', workflow.id], workflow);
@@ -220,7 +294,7 @@ function workflowToolDeps(): WorkflowToolDeps {
       stop: (id) => runs().stopRun(id),
       isRunning: (id) => runs().isWorkflowRunning(id),
       snapshot: (id) => runs().runs[id],
-      finished: (workflowId, environmentId, outcome) => {
+      finished: (workflowId, runId, environmentId, outcome) => {
         const env = outcome.environment;
         if (env.keys.length > 0 && !env.error && !env.skipped && environmentId) {
           void queryClient?.invalidateQueries({ queryKey: ['variables', environmentId] });
@@ -228,10 +302,10 @@ function workflowToolDeps(): WorkflowToolDeps {
             queryClient
               ?.getQueryData<Environment[]>(['environments', store().activeWorkspaceId])
               ?.find((e) => e.id === environmentId)?.name ?? null;
-          runs().markEnvironmentVarsSynced(workflowId, env.keys, env.syncedKeys, name);
+          runs().markEnvironmentVarsSynced(workflowId, env.keys, env.syncedKeys, name, runId);
         }
         const line = environmentSyncLogLine(env);
-        if (line) runs().appendLog(workflowId, line.level, line.message);
+        if (line) runs().appendLog(workflowId, line.level, line.message, undefined, runId);
       },
     },
   };
@@ -247,7 +321,10 @@ function sessionToolDeps(): SessionToolDeps {
     getActiveEnvironmentId: exec.getActiveEnvironmentId,
     startGrpcStream: executeNativeGrpcStream,
     sendGrpcStreamMessage: sendNativeGrpcStreamMessage,
+    finishGrpcStreamInput: finishNativeGrpcStreamInput,
     cancelGrpcStream: cancelNativeGrpcStream,
+    currentUserId: () => mcpIdentity(store()),
+    onIdentityChange,
     uiStream: () => {
       const s = store();
       return s.isStreaming && s.activeStreamId && s.streamingEndpointId
@@ -323,6 +400,7 @@ let activeTools: McpToolDefinition[] = [];
 export async function startMcpBridge(): Promise<void> {
   if (started || !isTauriRuntime()) return;
   started = true;
+  watchIdentity();
   const tools = buildMcpTools();
   const extras = extrasHandlers(tools);
   activeTools = tools;
@@ -343,9 +421,21 @@ export async function startMcpBridge(): Promise<void> {
   }
 }
 
+/** Running calls, so the host can cancel one (`kind: 'cancel'`). */
+const runningCalls = new Map<string, AbortController>();
+
 async function handleCall(tools: McpToolDefinition[], extras: McpExtrasHandlers, call: McpBridgeCall): Promise<void> {
+  if (call.kind === 'cancel') {
+    // The host stopped waiting (client cancel or timeout); nobody reads an answer.
+    runningCalls.get(call.call_id)?.abort();
+    logger.info('mcp', `call ${call.tool} cancelled by the host`);
+    return;
+  }
+  const controller = new AbortController();
+  runningCalls.set(call.call_id, controller);
   const startedAt = performance.now();
-  const outcome = await dispatchMcpRequest(tools, extras, call);
+  const outcome = await dispatchMcpRequest(tools, extras, call, controller.signal).finally(() => runningCalls.delete(call.call_id));
+  if (controller.signal.aborted) return;
   logger.info('mcp', `${call.kind ?? 'tool'} ${call.tool} ${outcome.status}`, {
     elapsed_ms: Math.round(performance.now() - startedAt),
   });

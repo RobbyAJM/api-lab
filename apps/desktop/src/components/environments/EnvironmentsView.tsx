@@ -282,9 +282,15 @@ export const EnvironmentsView: React.FC = () => {
       const currentVars =
         queryClient.getQueryData<VariableResponse[]>(['variables', env.id]) ||
         (await apiRequest<VariableResponse[]>(`/environments/${env.id}/variables`));
-      return duplicateEnvironment(env, currentVars, activeWorkspaceId!, {
+      const result = await duplicateEnvironment(env, currentVars, activeWorkspaceId!, {
         post: (path, body) => apiRequest(path, { method: 'POST', body: JSON.stringify(body) }),
       });
+      if (result.failedKeys.length > 0) {
+        // The copy exists; show it, then report what is missing as before.
+        invalidateEnvs();
+        throw new Error(`Copied the environment, but ${result.failedKeys.length} variable(s) failed: ${result.failedKeys.join(', ')}`);
+      }
+      return result;
     },
     onSuccess: (result) => {
       invalidateEnvs();

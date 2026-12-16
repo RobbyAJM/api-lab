@@ -89,6 +89,11 @@ mod commands {
     }
 
     #[tauri::command]
+    pub fn finish_grpc_stream_input(stream_id: String) -> bool {
+        grpc_runner::finish_stream_input(&stream_id)
+    }
+
+    #[tauri::command]
     pub async fn send_grpc_stream_message(
         stream_id: String,
         payload: serde_json::Value,
@@ -393,6 +398,10 @@ mod commands {
         grpc_runner::cancel_stream(&stream_id)
     }
 
+    pub fn finish_grpc_stream_input(stream_id: String) -> bool {
+        grpc_runner::finish_stream_input(&stream_id)
+    }
+
     pub async fn send_grpc_stream_message(
         stream_id: String,
         payload: serde_json::Value,
@@ -462,6 +471,7 @@ pub fn run() {
             generate_grpc_sample_payload,
             execute_grpc_stream,
             cancel_grpc_stream,
+            finish_grpc_stream_input,
             send_grpc_stream_message,
             connect_fix_session,
             send_fix_session_message,

@@ -27,7 +27,8 @@ import type {
   VariableResponse,
 } from '@api-lab/api-types';
 import { buildCurlCommand } from './curlExport.ts';
-import { syncEnvironmentVariables, type EnvSyncApi } from './envSync.ts';
+import { partiallySyncedKeys, syncEnvironmentVariables, type EnvSyncApi } from './envSync.ts';
+import { shouldAutoDetectTls } from './grpcReflectionGenerator.ts';
 import { buildAuthHeader, mergeFolderSettings } from './folderSettings.ts';
 import type { HookTestResult } from './hookRunner.ts';
 import { parseUrlQueryParams, type HttpBodyType, type QueryParamRow } from './httpRequest.ts';
@@ -54,6 +55,7 @@ import {
   type GrpcDraft,
   type HttpDraft,
   type KeyValueRow,
+  type MultipartField,
   type PipelineProtocol,
   type RequestScripts,
 } from './requestPipeline.ts';
@@ -86,6 +88,11 @@ export interface ExecToolDeps {
     grpcResponse: (endpointId: string, response: GrpcExecutionResponse) => void;
   };
   getLastResponse: (endpointId: string) => LastResponse;
+  /**
+   * Sensitive values of every environment this app session has loaded (UI and MCP), so a
+   * response cached under one environment stays masked after switching to another.
+   */
+  knownSecrets?: () => string[];
   /** Variables of this environment changed (refresh caches). */
   onEnvironmentChanged: (environmentId: string) => void;
 }
@@ -118,17 +125,25 @@ export function environmentFromVariables(id: string | null, vars: VariableRespon
   return { id, variables, maskedKeys };
 }
 
-/** Values to hide: masked keys and secret-named keys, longest first. */
+/**
+ * Values to hide, longest first. Values of variables flagged sensitive (or secret-named in the
+ * environment) are hidden whatever their length; secret-named keys only scripts set need
+ * {@link MIN_SECRET_LENGTH} characters, so a script's `token = "1"` does not blank every "1".
+ */
 export function secretValues(maskedKeys: Set<string>, ...maps: Record<string, string>[]): string[] {
   const out = new Set<string>();
   for (const map of maps) {
     for (const [key, value] of Object.entries(map)) {
-      if ((maskedKeys.has(key) || isSensitiveName(key)) && typeof value === 'string' && value.length >= MIN_SECRET_LENGTH) {
-        out.add(value);
-      }
+      if (typeof value !== 'string' || !value) continue;
+      if (maskedKeys.has(key) || (isSensitiveName(key) && value.length >= MIN_SECRET_LENGTH)) out.add(value);
     }
   }
   return [...out].sort((a, b) => b.length - a.length);
+}
+
+/** Merges secret lists, longest first (so a longer secret is replaced before its prefix). */
+export function mergeSecrets(...lists: readonly string[][]): string[] {
+  return [...new Set(lists.flat().filter(Boolean))].sort((a, b) => b.length - a.length);
 }
 
 /** Replaces every occurrence of a secret value in strings, deeply. */
@@ -157,7 +172,8 @@ export function previewVariables(env: LoadedEnvironment): Record<string, string>
   return out;
 }
 
-const VAR_RE = /\{\{\s*([\w.-]+)\s*\}\}/g;
+/** Any `{{ name }}` left in text, spaced or not (`substituteDeep` resolves only `{{NAME}}`). */
+const VAR_RE = /\{\{\s*([A-Za-z0-9_]+)\s*\}\}/g;
 const AUTH_SCHEME_RE = /^(Bearer|Basic|Token|Digest)\s+/i;
 
 /**
@@ -240,15 +256,18 @@ export function applyHttpOverrides(draft: HttpDraft, o: HttpOverrides = {}): Htt
     (row, v) => [row[0], v, row[2] ?? '', true],
     false
   );
+  if (o.body_type) next.bodyType = o.body_type;
   if (o.body !== undefined) {
-    if (typeof o.body === 'string') {
+    if (next.bodyType === 'multipart' && o.body_type === 'multipart') {
+      next.multipartFields = multipartFieldsFrom(o.body);
+      next.body = JSON.stringify(next.multipartFields);
+    } else if (typeof o.body === 'string') {
       next.body = o.body;
     } else {
       next.body = JSON.stringify(o.body, null, 2);
       if (!o.body_type) next.bodyType = 'json';
     }
   }
-  if (o.body_type) next.bodyType = o.body_type;
   if (o.path_variables) {
     next = {
       ...next,
@@ -258,6 +277,82 @@ export function applyHttpOverrides(draft: HttpDraft, o: HttpOverrides = {}): Htt
     };
   }
   return next;
+}
+
+/**
+ * Multipart parts from an override: `{ name: value }` text fields, or
+ * `[{ name, value, filename?, data?, content_type? }]` (files as base64 `data`).
+ */
+export function multipartFieldsFrom(body: unknown): MultipartField[] {
+  if (typeof body === 'string') {
+    try {
+      return multipartFieldsFrom(JSON.parse(body));
+    } catch {
+      throw new Error('A multipart body must be an object of text fields or an array of parts.');
+    }
+  }
+  if (Array.isArray(body)) {
+    return body.map((part, i) => {
+      if (!part || typeof part !== 'object' || typeof (part as any).name !== 'string' || !(part as any).name.trim()) {
+        throw new Error(`Multipart part ${i + 1} needs a name.`);
+      }
+      const p = part as Record<string, unknown>;
+      const str = (key: string) => (p[key] === undefined || p[key] === null ? undefined : String(p[key]));
+      return {
+        name: String(p.name),
+        value: str('value') ?? '',
+        enabled: p.enabled !== false,
+        ...(str('filename') !== undefined ? { filename: str('filename') } : {}),
+        ...(str('data') !== undefined ? { data: str('data') } : {}),
+        ...(str('content_type') !== undefined ? { content_type: str('content_type') } : {}),
+      };
+    });
+  }
+  if (body && typeof body === 'object') {
+    return Object.entries(body as Record<string, unknown>).map(([name, value]) => ({
+      name,
+      value: typeof value === 'string' ? value : JSON.stringify(value),
+      enabled: true,
+    }));
+  }
+  throw new Error('A multipart body must be an object of text fields or an array of parts.');
+}
+
+// ------------------------------------------------------------------------------- destinations
+
+/** `scheme://host[:port]` of a URL after `{{variables}}` (http:// assumed without a scheme). */
+export function httpOrigin(url: string, variables: Record<string, string>): string | null {
+  const resolved = substituteDeep(url.trim(), variables);
+  if (!resolved) return null;
+  try {
+    const parsed = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(resolved) ? resolved : `http://${resolved}`);
+    return `${parsed.protocol}//${parsed.host}`.toLowerCase();
+  } catch {
+    return null;
+  }
+}
+
+/** `host:port` of a gRPC address after `{{variables}}`, without scheme or path. */
+export function grpcHost(address: string, variables: Record<string, string>): string {
+  return substituteDeep(address.trim(), variables)
+    .toLowerCase()
+    .replace(/^[a-z][a-z0-9+.-]*:\/\//, '')
+    .replace(/\/.*$/, '');
+}
+
+/**
+ * Saved and inherited credentials (auth, headers, scripts) go only where the user saved them.
+ * Throws when `requested` is not one of `allowed`.
+ */
+export function assertSameDestination(requested: string | null, allowed: Array<string | null>, what: string): void {
+  const ok = requested !== null && allowed.some((a) => a !== null && a === requested);
+  if (!ok) {
+    const saved = [...new Set(allowed.filter(Boolean))].slice(0, 3).join(', ') || 'none';
+    throw new Error(
+      `${what} would send saved credentials to ${requested ?? 'an unparseable address'}, which is not where they are saved (${saved}). ` +
+        'Change only the path, or call that host without the saved endpoint or inherit_from.'
+    );
+  }
 }
 
 /** Path variable rows matching the keys in `url`, keeping values (overrides applied again after). */
@@ -328,12 +423,23 @@ export function shapeHttpResponse(r: HttpExecutionResponse, maxBytes: number) {
   };
 }
 
+/** A JSON value within `maxBytes` UTF-8 bytes: itself when it fits, else a text prefix. */
+export function shapeJsonValue(value: unknown, maxBytes: number): ShapedBody {
+  const raw = value === null || value === undefined ? '' : JSON.stringify(value);
+  const bytes = new TextEncoder().encode(raw);
+  return bytes.length > maxBytes
+    ? {
+        content_type: 'application/json',
+        total_bytes: bytes.length,
+        truncated: true,
+        // A cut inside a character decodes to U+FFFD; drop it.
+        text: new TextDecoder().decode(bytes.slice(0, maxBytes)).replace(/\uFFFD$/, ''),
+      }
+    : { content_type: 'application/json', total_bytes: bytes.length, truncated: false, json: value ?? null };
+}
+
 export function shapeGrpcResponse(r: GrpcExecutionResponse, maxBytes: number) {
-  const raw = r.body === null || r.body === undefined ? '' : JSON.stringify(r.body);
-  const body: ShapedBody =
-    raw.length > maxBytes
-      ? { content_type: 'application/json', total_bytes: raw.length, truncated: true, text: raw.slice(0, maxBytes) }
-      : { content_type: 'application/json', total_bytes: raw.length, truncated: false, json: r.body ?? null };
+  const body = shapeJsonValue(r.body, maxBytes);
   return {
     status_code: r.status_code,
     status_message: r.status_message,
@@ -369,7 +475,7 @@ export function shapeExecuted(meta: ExecutedRequestMeta | null, maxBytes: number
       service: g.service,
       method: g.method,
       metadata: redactHeaders(g.metadata),
-      payload: redactForMcp(g.payload ?? null),
+      payload: shapeJsonValue(redactForMcp(g.payload ?? null), maxBytes),
     };
   }
   return null;
@@ -426,7 +532,10 @@ async function runAndShape<TReq extends object, TRes extends object>(
   let executed: ExecutedRequestMeta | null = binding.describeDraft(ctx.request);
   let finalVariables = ctx.env.variables;
   const base = { endpoint: ctx.endpoint, environment_id: ctx.env.id };
-  const finish = <T,>(value: T) => maskSecrets(value, secretValues(ctx.env.maskedKeys, ctx.env.variables, finalVariables));
+  const secrets = () => secretValues(ctx.env.maskedKeys, ctx.env.variables, finalVariables);
+  // Mask before shaping: truncation could cut a secret so the final pass no longer matches it.
+  const hide = <T,>(value: T) => maskSecrets(value, secrets());
+  const finish = hide;
 
   if (id) {
     deps.sink.executing(id, true);
@@ -461,9 +570,9 @@ async function runAndShape<TReq extends object, TRes extends object>(
         ...base,
         outcome: 'blocked',
         error: preRequestBlockedMessage(result.error),
-        request: shapeExecuted(executed, ctx.maxBytes),
+        request: shapeExecuted(hide(executed), ctx.maxBytes),
         tests: shapeTests(result.tests),
-        logs: shapeLogs(result.logs),
+        logs: shapeLogs(hide(result.logs)),
       });
     }
 
@@ -480,24 +589,27 @@ async function runAndShape<TReq extends object, TRes extends object>(
         if (sync.syncedCount > 0) deps.onEnvironmentChanged(ctx.env.id);
       } catch (err) {
         environment.sync_error = err instanceof Error ? err.message : String(err);
+        // Writes before the failure are stored: report them and refresh.
+        environment.synced_keys = partiallySyncedKeys(err);
+        if (partiallySyncedKeys(err).length > 0) deps.onEnvironmentChanged(ctx.env.id);
       }
     }
     const tests = shapeTests(result.tests);
     return finish({
       ...base,
       outcome: 'sent',
-      request: shapeExecuted(result.executed, ctx.maxBytes),
-      response: binding.shape(result.response, ctx.maxBytes),
+      request: shapeExecuted(hide(result.executed), ctx.maxBytes),
+      response: binding.shape(hide(result.response), ctx.maxBytes),
       tests,
       tests_failed: tests.filter((t) => t.status === 'fail').length,
       script_error: result.scriptError,
-      logs: shapeLogs(result.logs),
+      logs: shapeLogs(hide(result.logs)),
       environment,
     });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     if (id) binding.record(id, binding.failed(message));
-    return finish({ ...base, outcome: 'failed', error: message, request: shapeExecuted(executed, ctx.maxBytes) });
+    return finish({ ...base, outcome: 'failed', error: message, request: shapeExecuted(hide(executed), ctx.maxBytes) });
   } finally {
     if (id) deps.sink.executing(id, false);
   }
@@ -513,8 +625,17 @@ function httpBinding(deps: ExecToolDeps): ProtocolBinding<HttpExecutionRequest, 
     body: '',
     error,
   });
+  const protocol = httpProtocol(deps.executeHttp);
   return {
-    protocol: httpProtocol(deps.executeHttp),
+    protocol: {
+      ...protocol,
+      // After inherited settings: the collection timeout applies, capped for the bridge, and
+      // redirects to another origin are not followed (they would carry custom auth headers).
+      applySettings: (req, settings, vars) => {
+        const applied = protocol.applySettings(req, settings, vars);
+        return { ...applied, timeout_ms: finalTimeout(applied.timeout_ms), same_origin_redirects: true };
+      },
+    },
     describeDraft: describeHttpDraftRequest,
     record: deps.sink.httpResponse,
     failed: (error) => empty('Execution Failed', error),
@@ -533,8 +654,15 @@ function grpcBinding(deps: ExecToolDeps, auth: HttpAuth | undefined): ProtocolBi
     body: null,
     error,
   });
+  const protocol = grpcProtocol(deps.executeGrpc, auth);
   return {
-    protocol: grpcProtocol(deps.executeGrpc, auth),
+    protocol: {
+      ...protocol,
+      applySettings: (req, settings, vars) => {
+        const applied = protocol.applySettings(req, settings, vars);
+        return { ...applied, timeout_ms: finalTimeout(applied.timeout_ms) };
+      },
+    },
     describeDraft: describeGrpcDraftRequest,
     record: deps.sink.grpcResponse,
     failed: (error) => empty(14, 'Execution Failed', error),
@@ -545,6 +673,16 @@ function grpcBinding(deps: ExecToolDeps, auth: HttpAuth | undefined): ProtocolBi
 
 function clampTimeout(value: number | undefined): number {
   return Math.max(1000, Math.min(value ?? 30_000, MAX_TIMEOUT_MS));
+}
+
+/** The caller's timeout, or 0 so inherited collection/folder settings may supply one. */
+function requestTimeout(value: number | undefined): number {
+  return value === undefined ? 0 : clampTimeout(value);
+}
+
+/** The timeout sent: explicit, else inherited, else 30 s; never past what the bridge waits. */
+export function finalTimeout(value: number | undefined): number {
+  return clampTimeout(value && value > 0 ? value : undefined);
 }
 
 function clampBodyBytes(value: number | undefined): number {
@@ -607,6 +745,25 @@ export function createExecTools(deps: ExecToolDeps): McpToolDefinition[] {
       deps.get<CollectionFolder[]>(`/collections/${enc(collectionId)}/folders`),
     ]);
     return { collection, folders };
+  };
+
+  /** Where a collection's saved requests go: their origins (HTTP) or hosts (gRPC). */
+  const savedDestinations = async (
+    scope: { collection: Collection; folders: CollectionFolder[] },
+    protocol: 'http' | 'grpc',
+    variables: Record<string, string>
+  ): Promise<Array<string | null>> => {
+    const endpoints = await deps.get<Endpoint[]>(`/collections/${enc(scope.collection.id)}/endpoints`);
+    return endpoints
+      .filter((ep) => ep.protocol === protocol)
+      .map((ep) => {
+        const config = (ep.config ?? {}) as Record<string, any>;
+        if (protocol === 'http') {
+          return httpOrigin(effectiveHttpUrl(httpDraftFromConfig(config).url, ep, scope.folders, scope.collection.settings), variables);
+        }
+        const target = effectiveGrpcTarget(grpcDraftFromConfig(config), ep, scope.folders, scope.collection.settings, variables);
+        return grpcHost(target.serverAddress, variables);
+      });
   };
 
   return [
@@ -680,18 +837,25 @@ export function createExecTools(deps: ExecToolDeps): McpToolDefinition[] {
               metadata: upsertRows<KeyValueRow>(draft.metadata, o.metadata, (k, v) => [k, v, '', true], (r, v) => [r[0], v, r[2], true], true),
             };
           }
-          const target = o.server_address
-            ? { serverAddress: o.server_address, useTls: draft.useTls }
-            : effectiveGrpcTarget(draft, ep, scope.folders, scope.collection.settings, env.variables);
-          const built = buildGrpcExecutionRequest(draft, target, clampTimeout(args.timeout_ms));
+          const saved = effectiveGrpcTarget(draft, ep, scope.folders, scope.collection.settings, env.variables);
+          if (o.server_address) {
+            assertSameDestination(grpcHost(o.server_address, env.variables), [grpcHost(saved.serverAddress, env.variables)], 'overrides.server_address');
+          }
+          const target = o.server_address ? { serverAddress: o.server_address, useTls: saved.useTls } : saved;
+          const built = buildGrpcExecutionRequest(draft, target, requestTimeout(args.timeout_ms));
           if (!built.ok) throw new Error(built.error);
           return runAndShape(deps, { ...common, request: built.request }, grpcBinding(deps, draft.auth));
         }
 
-        let draft = applyHttpOverrides(httpDraftFromConfig(config), o);
+        const savedDraft = httpDraftFromConfig(config);
+        let draft = applyHttpOverrides(savedDraft, o);
         const url = o.url !== undefined ? draft.url : effectiveHttpUrl(draft.url, ep, scope.folders, scope.collection.settings);
+        if (o.url !== undefined) {
+          const savedUrl = effectiveHttpUrl(savedDraft.url, ep, scope.folders, scope.collection.settings);
+          assertSameDestination(httpOrigin(url, env.variables), [httpOrigin(savedUrl, env.variables)], 'overrides.url');
+        }
         draft = syncPathRows(draft, url, o.path_variables);
-        const request = buildHttpExecutionRequest(draft, url, clampTimeout(args.timeout_ms));
+        const request = buildHttpExecutionRequest(draft, url, requestTimeout(args.timeout_ms));
         return runAndShape(deps, { ...common, request }, httpBinding(deps));
       },
     }),
@@ -749,9 +913,13 @@ export function createExecTools(deps: ExecToolDeps): McpToolDefinition[] {
           body_type: args.body_type ?? (hasBody ? (typeof args.body === 'string' ? 'text' : 'json') : 'none'),
           auth: args.auth ?? { auth_type: scope ? 'inherit' : 'none' },
         });
-        let draft = applyHttpOverrides(base, { headers: args.headers, query: args.query, body: args.body });
+        let draft = applyHttpOverrides(base, { headers: args.headers, query: args.query, body: args.body, body_type: args.body_type });
         draft = syncPathRows(draft, draft.url, undefined);
-        const request = buildHttpExecutionRequest(draft, draft.url, clampTimeout(args.timeout_ms));
+        if (scope) {
+          // The collection's auth, headers and scripts go only to hosts its requests use.
+          assertSameDestination(httpOrigin(draft.url, env.variables), await savedDestinations(scope, 'http', env.variables), 'inherit_from');
+        }
+        const request = buildHttpExecutionRequest(draft, draft.url, requestTimeout(args.timeout_ms));
         return runAndShape(
           deps,
           {
@@ -818,11 +986,12 @@ export function createExecTools(deps: ExecToolDeps): McpToolDefinition[] {
           payload: args.payload ?? {},
           auth: args.auth ?? { auth_type: scope ? 'inherit' : 'none' },
         });
-        const built = buildGrpcExecutionRequest(
-          draft,
-          { serverAddress: draft.serverAddress, useTls: draft.useTls },
-          clampTimeout(args.timeout_ms)
-        );
+        if (scope) {
+          assertSameDestination(grpcHost(draft.serverAddress, env.variables), await savedDestinations(scope, 'grpc', env.variables), 'inherit_from');
+        }
+        // TLS from the resolved address when not given ({{TARGET}} may be https://…).
+        const useTls = args.use_tls ?? shouldAutoDetectTls(draft.serverAddress, env.variables);
+        const built = buildGrpcExecutionRequest(draft, { serverAddress: draft.serverAddress, useTls }, requestTimeout(args.timeout_ms));
         if (!built.ok) throw new Error(built.error);
         return runAndShape(
           deps,
@@ -854,20 +1023,29 @@ export function createExecTools(deps: ExecToolDeps): McpToolDefinition[] {
         additionalProperties: false,
       },
       handler: async ({ endpoint_id, max_body_bytes }) => {
+        requireSignIn();
         const last = deps.getLastResponse(endpoint_id);
         const maxBytes = clampBodyBytes(max_body_bytes);
         if (!last.http && !last.grpc) {
           return { endpoint_id, response: null, note: 'No response yet in this session. Use send_endpoint.' };
         }
-        // Mask values of the active environment's secrets, which the UI showed unmasked.
-        const env = deps.isSignedIn() ? await loadEnvironment(undefined).catch(() => null) : null;
-        const shaped = {
-          endpoint_id,
-          sent_at: last.executed?.timestamp ?? null,
-          request: shapeExecuted(last.executed, maxBytes),
-          response: last.http ? shapeHttpResponse(last.http, maxBytes) : shapeGrpcResponse(last.grpc!, maxBytes),
-        };
-        return env ? maskSecrets(shaped, secretValues(env.maskedKeys, env.variables)) : shaped;
+        // The UI showed these unmasked. Mask the secrets of every environment loaded this session
+        // (the response may come from another one than the active), before truncating.
+        const env = await loadEnvironment(undefined).catch(() => null);
+        const secrets = mergeSecrets(env ? secretValues(env.maskedKeys, env.variables) : [], deps.knownSecrets?.() ?? []);
+        if (!env && secrets.length === 0) {
+          throw new Error('Could not load the environment to mask secrets in the response; retry.');
+        }
+        const raw = maskSecrets(last, secrets);
+        return maskSecrets(
+          {
+            endpoint_id,
+            sent_at: raw.executed?.timestamp ?? null,
+            request: shapeExecuted(raw.executed, maxBytes),
+            response: raw.http ? shapeHttpResponse(raw.http, maxBytes) : shapeGrpcResponse(raw.grpc!, maxBytes),
+          },
+          secrets
+        );
       },
     }),
 
@@ -888,12 +1066,15 @@ export function createExecTools(deps: ExecToolDeps): McpToolDefinition[] {
         const env = await loadEnvironment(environment_id);
         const resolved = substituteDeep(text, previewVariables(env));
         const left = unresolvedVariables(resolved);
-        const masked = left.filter((k) => k in env.variables);
+        // Masked: a sensitive value deliberately left as its exact `{{NAME}}` placeholder.
+        // Anything else left (unknown names, `{{ NAME }}` spellings that never resolve) is unresolved.
+        const isMasked = (k: string) =>
+          k in env.variables && (env.maskedKeys.has(k) || isSensitiveName(k)) && resolved.includes(`{{${k}}}`);
         return {
           environment_id: env.id,
           resolved,
-          masked,
-          unresolved: left.filter((k) => !(k in env.variables)),
+          masked: left.filter(isMasked),
+          unresolved: left.filter((k) => !isMasked(k)),
         };
       },
     }),
@@ -1038,16 +1219,25 @@ async function grpcTarget(
     if (ep.protocol !== 'grpc') throw new Error(`${ep.name} is not a gRPC endpoint.`);
     const draft = grpcDraftFromConfig(ep.config ?? {});
     const scope = await loadScope(ep.collection_id);
-    const target = args.server_address
-      ? { serverAddress: args.server_address, useTls: args.use_tls ?? draft.useTls }
-      : effectiveGrpcTarget(draft, ep, scope.folders, scope.collection.settings, env.variables);
+    const saved = effectiveGrpcTarget(draft, ep, scope.folders, scope.collection.settings, env.variables);
+    const elsewhere =
+      args.server_address !== undefined && grpcHost(args.server_address, env.variables) !== grpcHost(saved.serverAddress, env.variables);
+    const base = { service: draft.service, method: draft.method };
+    if (elsewhere) {
+      // Another server than the saved one: the endpoint's credentials stay home.
+      const useTls = args.use_tls ?? shouldAutoDetectTls(args.server_address!, env.variables);
+      return { ...base, serverAddress: args.server_address!, useTls, metadata: {} };
+    }
     const settings = mergeFolderSettings(scope.collection.settings, scope.folders, ep.folder_id);
     const own = applyGrpcRequestAuth(enabledRowMap(draft.metadata), draft.auth);
     const inheritedAuth = draft.auth.auth_type === 'inherit' && settings?.auth ? buildAuthHeader(settings.auth, 'grpc', env.variables) : null;
     const metadata = substituteDeep({ ...(inheritedAuth ? { [inheritedAuth.key]: inheritedAuth.value } : {}), ...own }, env.variables);
-    return { ...target, useTls: args.use_tls ?? target.useTls, metadata, service: draft.service, method: draft.method };
+    if (args.use_tls === false && saved.useTls && Object.keys(metadata).length > 0) {
+      throw new Error(`${ep.name} uses TLS and sends credentials; use_tls: false would send them in plaintext.`);
+    }
+    return { ...base, serverAddress: saved.serverAddress, useTls: args.use_tls ?? saved.useTls, metadata };
   }
   if (!args.server_address) throw new Error('Pass endpoint_id or server_address.');
-  const draft = grpcDraftFromConfig({ server_address: args.server_address, use_tls: args.use_tls });
-  return { serverAddress: draft.serverAddress, useTls: draft.useTls, metadata: {}, service: '', method: '' };
+  const useTls = args.use_tls ?? shouldAutoDetectTls(args.server_address, env.variables);
+  return { serverAddress: args.server_address, useTls, metadata: {}, service: '', method: '' };
 }

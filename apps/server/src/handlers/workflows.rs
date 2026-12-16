@@ -633,12 +633,26 @@ pub async fn update_workflow(
     );
     let next_version = next_workflow_version(current.version, content_changed);
 
+    // Taken last, right before the write: refused while the live room holds unsaved edits; edits
+    // the room accepts from here on are replayed onto the saved definition by `finish`.
+    let guard = if dto.collab_guard {
+        Some(
+            state
+                .collab
+                .begin_guarded_save(id, current.version)
+                .map_err(|refusal| ApiError::Conflict(refusal.to_string()))?,
+        )
+    } else {
+        None
+    };
+
+    // `version = $8` makes the read-check-write atomic against a concurrent save.
     let updated: WorkflowRow = sqlx::query_as(
         r#"
         UPDATE workflows
         SET name = $1, description = $2, definition = $3, sort_order = $4, version = $5,
             updated_at = CASE WHEN $7 THEN NOW() ELSE updated_at END
-        WHERE id = $6
+        WHERE id = $6 AND version = $8
         RETURNING id, workspace_id, name, description, definition, sort_order, version, created_by, created_at, updated_at
         "#,
     )
@@ -649,9 +663,16 @@ pub async fn update_workflow(
     .bind(next_version)
     .bind(id)
     .bind(content_changed)
-    .fetch_one(&state.pool)
+    .bind(current.version)
+    .fetch_optional(&state.pool)
     .await
-    .map_err(ApiError::Database)?;
+    .map_err(ApiError::Database)?
+    .ok_or_else(|| {
+        ApiError::Conflict(format!(
+            "workflow version mismatch: expected {}, but it changed while saving",
+            current.version
+        ))
+    })?;
 
     let file_rows: Vec<WorkflowFileMetaRow> = sqlx::query_as(
         r#"
@@ -677,7 +698,10 @@ pub async fn update_workflow(
     }
     // Live collab rooms only need to rebase when the persisted content (and version) moved
     if content_changed {
-        state.collab.notify_saved(id, updated.version, &updated.definition);
+        match guard {
+            Some(guard) => guard.finish(updated.version, &updated.definition),
+            None => state.collab.notify_saved(id, updated.version, &updated.definition),
+        }
     }
 
     Ok(Json(WorkflowDetailResponse {

@@ -366,3 +366,59 @@ async fn last_leave_persists_multi_user_edits_through_save_path() {
     assert_eq!(body["definition"]["settings"]["animate_edges"], json!(false));
     assert_eq!(server.state.collab.room_count(), 0);
 }
+
+#[tokio::test]
+async fn guarded_rest_save_is_refused_over_acknowledged_room_edits() {
+    let server = start_server().await;
+    let (token, ws_id) = register(&server.app, "Alice").await;
+    let (workflow_id, version) = create_workflow(&server.app, &token, &ws_id).await;
+    let mut alice = connect(&server, &workflow_id, &token).await;
+    next_msg(&mut alice).await;
+
+    // An edit the room acknowledged; nothing pending on the client, nothing saved yet.
+    send(&mut alice, json!({"type": "ops", "batch_id": "a1", "ops": [{"op": "node_set", "id": "login", "path": ["data", "label"], "value": "Kept"}]})).await;
+    next_matching(&mut alice, |m| matches!(m, CollabServerMessage::Ops { .. })).await;
+
+    // An automated writer based on the persisted version must not replace it.
+    let replacement = json!({
+        "schema_version": 1,
+        "nodes": [{"id": "start", "type": "start", "position": {"x": 0, "y": 0}, "data": {"label": "Start"}}],
+        "edges": [], "variables": [], "settings": {}
+    });
+    let uri = format!("/api/v1/workflows/{workflow_id}");
+    let (status, body) = call(
+        &server.app,
+        "PATCH",
+        &uri,
+        Some(&token),
+        json!({"version": version, "definition": replacement, "collab_guard": true}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(body.to_string().contains("unsaved collaborative edits"), "{body}");
+    let (_, saved) = call(&server.app, "GET", &uri, Some(&token), Value::Null).await;
+    assert_eq!(saved["version"].as_i64(), Some(version));
+    assert_eq!(saved["definition"]["nodes"].as_array().map(Vec::len), Some(2));
+    assert_eq!(server.state.collab.room(workflow_id.parse().expect("uuid")).expect("room").definition()["nodes"][1]["data"]["label"], json!("Kept"));
+
+    // Once the editor saved the room state, the guarded write goes through and the room follows.
+    let room_def = server.state.collab.room(workflow_id.parse().expect("uuid")).expect("room").definition();
+    let (status, body) = call(&server.app, "PATCH", &uri, Some(&token), json!({"version": version, "definition": room_def})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let saved_version = body["version"].as_i64().expect("version");
+    next_matching(&mut alice, |m| matches!(m, CollabServerMessage::Saved { .. })).await;
+    let (status, body) = call(
+        &server.app,
+        "PATCH",
+        &uri,
+        Some(&token),
+        json!({"version": saved_version, "definition": replacement, "collab_guard": true}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let msg = next_matching(&mut alice, |m| matches!(m, CollabServerMessage::Snapshot { .. })).await;
+    assert!(
+        matches!(&msg, CollabServerMessage::Snapshot { reason, version, .. } if reason == "saved" && i64::from(*version) == saved_version + 1),
+        "{msg:?}"
+    );
+}

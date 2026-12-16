@@ -137,7 +137,10 @@ function harness() {
   const running = new Map<string, { runId: string; abort: AbortController }>();
   const httpCalls: any[] = [];
   let conflict = false;
+  /** The live collaboration room holds acknowledged edits that are not saved yet. */
+  let roomUnsaved = false;
   let gate: Promise<void> | null = null;
+  const identity = { user: 'u1' as string | null, listeners: [] as Array<() => void> };
 
   const route = async (method: string, path: string, body?: any): Promise<any> => {
     calls.push({ method, path, body });
@@ -157,6 +160,10 @@ function harness() {
       if (method === 'GET') return w;
       if (method === 'PATCH') {
         if (conflict) throw new Error('workflow version mismatch: expected 4, but server has 5');
+        // Mirrors the server's collab guard (apps/server/src/collab.rs begin_guarded_save).
+        if (body.collab_guard && roomUnsaved) {
+          throw new Error('conflict: workflow has unsaved collaborative edits; save or discard them in the editor first');
+        }
         Object.assign(w, body.name ? { name: body.name } : {}, body.definition ? { definition: body.definition } : {}, { version: w.version + 1 });
         return w;
       }
@@ -228,6 +235,8 @@ function harness() {
       },
       finished: (id) => finished.push(id),
     },
+    currentUserId: () => identity.user,
+    onIdentityChange: (listener) => identity.listeners.push(listener),
     sleep: () => new Promise((resolve) => setTimeout(resolve, 5)),
     newRunId: (() => {
       let n = 0;
@@ -247,7 +256,13 @@ function harness() {
   };
   return {
     state, calls, changed, removed, invalidated, finished, dirty, httpCalls, tools, call, callError,
+    aborted: (id: string) => running.get(id)?.abort.signal.aborted ?? false,
+    switchUser: (user: string | null) => {
+      identity.user = user;
+      for (const l of identity.listeners) l();
+    },
     setConflict: (v: boolean) => (conflict = v),
+    setRoomUnsaved: (v: boolean) => (roomUnsaved = v),
     hold: () => {
       let release!: () => void;
       gate = new Promise((resolve) => (release = resolve));
@@ -330,6 +345,27 @@ test('validate: the canvas rules, endpoint references and filled-in defaults', (
   assert.equal(validateWorkflowDefinition({ nodes: {} }, null).valid, false);
 });
 
+test('validate: edge handles, loop parent cycles, endpoint id type', () => {
+  const start = { id: 's', type: 'start', position: { x: 0, y: 0 }, data: { label: 'Start' } };
+  const http = { id: 'h', type: 'http_request', position: { x: 300, y: 0 }, data: { label: 'Call' } };
+  const handles = validateWorkflowDefinition(
+    { nodes: [start, http], edges: [{ id: 'e1', source: 's', target: 'h', sourceHandle: 'missing', targetHandle: 'in' }] },
+    null
+  );
+  assert.match(handles.errors.join('\n'), /sourceHandle "missing" is not a port of start \(one of: next\)/);
+  const okDefault = validateWorkflowDefinition({ nodes: [start, http], edges: [{ id: 'e1', source: 's', target: 'h' }] }, null);
+  assert.equal(okDefault.valid, true, 'omitted handles follow the default port');
+
+  const loop = (id: string, parentId?: string) => ({ id, type: 'loop', position: { x: 0, y: 0 }, data: { label: id }, ...(parentId ? { parentId } : {}) });
+  assert.match(validateWorkflowDefinition({ nodes: [loop('L', 'L')] }, null).errors.join(), /loops back on itself/);
+  assert.match(validateWorkflowDefinition({ nodes: [loop('A', 'B'), loop('B', 'A')] }, null).errors.join(), /loops back on itself/);
+  assert.equal(validateWorkflowDefinition({ nodes: [loop('A'), loop('B', 'A')] }, null).errors.length, 0);
+
+  const numeric = validateWorkflowDefinition({ nodes: [{ ...http, data: { label: 'Call', endpoint_id: 42 } }] }, [{ id: 'ep1' }]);
+  assert.equal(numeric.valid, false);
+  assert.match(numeric.errors.join(), /endpoint_id must be a string/);
+});
+
 test('list, get and validate', async () => {
   const h = harness();
   const list = await h.call('list_workflows');
@@ -364,7 +400,7 @@ test('create and update: validated, versioned, refused over unsaved edits', asyn
 
   await h.call('update_workflow', { workflow_id: 'wf1', name: 'Renamed' });
   const patch = h.calls.find((c) => c.method === 'PATCH')!;
-  assert.deepEqual(patch.body, { version: 4, name: 'Renamed' });
+  assert.deepEqual(patch.body, { version: 4, collab_guard: true, name: 'Renamed' });
   assert.ok(h.changed.includes('wf1'));
 
   assert.match(await h.callError('update_workflow', { workflow_id: 'wf1' }), /Nothing to change/);
@@ -376,6 +412,24 @@ test('create and update: validated, versioned, refused over unsaved edits', asyn
 
   const dup = await h.call('duplicate_workflow', { workflow_id: 'wf1' });
   assert.equal(dup.workflow.name, 'Copy');
+});
+
+test('update: an edit the collaboration room acknowledged after the tab check is not overwritten', async () => {
+  const h = harness();
+  const before = structuredClone(h.state.workflows.find((w) => w.id === 'wf1')!);
+  // The tab is clean at both client checks: the edit is no longer pending on the client, it was
+  // acknowledged by the room (which saves it only later). Every PATCH asks the server to guard it.
+  h.setRoomUnsaved(true);
+  const err = await h.callError('update_workflow', { workflow_id: 'wf1', definition: definition() });
+  assert.match(err, /changed while saving \(unsaved edits in the open editor; nothing was changed\).*retry/);
+  const patch = h.calls.find((c) => c.method === 'PATCH')!;
+  assert.equal(patch.body.collab_guard, true);
+  assert.deepEqual(h.state.workflows.find((w) => w.id === 'wf1'), before);
+  assert.deepEqual(h.changed, []);
+
+  h.setRoomUnsaved(false);
+  await h.call('update_workflow', { workflow_id: 'wf1', name: 'Saved' });
+  assert.deepEqual(h.changed, ['wf1']);
 });
 
 test('run: same result as the editor path, secrets masked, run saved to history', async () => {
@@ -447,9 +501,36 @@ test('run: background runs, polling, refusing a second run, stop', async () => {
   const release2 = h.hold();
   await h.call('run_workflow', { workflow_id: 'wf1', wait: false });
   const stopping = h.call('stop_workflow_run', { workflow_id: 'wf1' });
+  // The stop must reach the run before it is allowed to go on.
+  for (let i = 0; i < 50 && !h.aborted('wf1'); i++) await new Promise((r) => setTimeout(r, 1));
+  assert.equal(h.aborted('wf1'), true, 'stop_workflow_run aborts the run');
   release2();
   const stopped = await stopping;
-  assert.equal(stopped.run_id, 'run_2');
+  assert.deepEqual([stopped.run_id, stopped.status], ['run_2', 'stopped']);
+  assert.equal(stopped.after_run.saved_to_history, true);
+  assert.equal(h.state.runs.wf1[0].status, 'stopped', 'the saved record is the stopped run');
+});
+
+test('run: tracked runs belong to the account that started them', async () => {
+  const h = harness();
+  await h.call('run_workflow', { workflow_id: 'wf1' });
+  assert.equal((await h.call('get_workflow_run', { run_id: 'run_1' })).run_id, 'run_1');
+  h.switchUser('u2');
+  assert.match(await h.callError('get_workflow_run', { run_id: 'run_1' }), /Unknown run/);
+});
+
+test('history: saved diagnostics are masked when read', async () => {
+  const h = harness();
+  h.state.runs.wf1.unshift(
+    savedRun('h-leak', {
+      environment_id: 'env1',
+      summary: { steps: [{ nodeId: 'n', nodeLabel: 'Call', status: 'failed', durationMs: 1, error: `401 for token ${SECRET}` }], meta: { firstErrorMessage: `bad token ${SECRET}` } },
+    } as any)
+  );
+  const list = await h.call('list_workflow_runs', { workflow_id: 'wf1' });
+  const one = await h.call('get_workflow_run', { workflow_id: 'wf1', run_id: 'h-leak' });
+  for (const out of [list, one]) assert.equal(JSON.stringify(out).includes(SECRET), false);
+  assert.match(one.first_error.message, /bad token/);
 });
 
 test('run: a short wait returns the live state', async () => {

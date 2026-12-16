@@ -25,7 +25,7 @@ import type {
   WorkflowSummary,
 } from '@api-lab/api-types';
 import type { EnvSyncApi } from './envSync.ts';
-import { environmentFromVariables, maskSecrets, redactHeaders, secretValues, shapeBody } from './mcpExecTools.ts';
+import { environmentFromVariables, maskSecrets, mergeSecrets, redactHeaders, secretValues, shapeBody } from './mcpExecTools.ts';
 import { redactForMcp } from './mcpRedact.ts';
 import { defineTool, type McpToolDefinition } from './mcpTools.ts';
 import type { WriteApi } from './mcpWriteTools.ts';
@@ -36,6 +36,7 @@ import type { WorkflowExecutorAdapter, WorkflowRunResult, WorkflowStepTrace } fr
 import {
   createDefaultWorkflowDefinition,
   findMissingEndpointNodeIds,
+  getNodePortLayout,
   validateWorkflowConnection,
   WORKFLOW_NODE_SIZE_BOUNDS,
 } from './workflowSchema.ts';
@@ -85,8 +86,14 @@ export interface WorkflowToolDeps {
     isRunning: (workflowId: string) => boolean;
     snapshot: (workflowId: string) => LiveRunSnapshot | undefined;
     /** Shows the finish (environment sync) in the run's console, as the editor does. */
-    finished: (workflowId: string, environmentId: string | null, outcome: WorkflowRunFinishOutcome) => void;
+    finished: (workflowId: string, runId: string, environmentId: string | null, outcome: WorkflowRunFinishOutcome) => void;
   };
+  /** The signed-in account; tracked runs belong to the account that started them. */
+  currentUserId?: () => string | null;
+  /** Registers a callback for sign-in/sign-out and account switches. */
+  onIdentityChange?: (listener: () => void) => void;
+  /** Masked values the app knows (all environments), for saved run diagnostics. */
+  knownSecrets?: () => string[];
   /** Clock and timers, replaceable in tests. */
   sleep?: (ms: number) => Promise<void>;
   newRunId?: () => string;
@@ -163,6 +170,19 @@ export function validateWorkflowDefinition(input: unknown, endpoints: Pick<Endpo
     if (!parent) errors.push(`node ${node.id}: parentId "${node.parentId}" is not a node`);
     else if (parent.type !== 'loop') errors.push(`node ${node.id}: parentId must be a loop node, "${parent.id}" is ${parent.type}`);
   }
+  // A loop inside itself (directly or through other loops) can never run.
+  for (const node of nodes) {
+    const seen = new Set<string>([node.id]);
+    let current = node.parentId !== undefined ? byId.get(node.parentId) : undefined;
+    while (current) {
+      if (seen.has(current.id)) {
+        errors.push(`node ${node.id}: its parentId chain loops back on itself (through "${current.id}")`);
+        break;
+      }
+      seen.add(current.id);
+      current = current.parentId !== undefined ? byId.get(current.parentId) : undefined;
+    }
+  }
 
   const edges: WorkflowEdge[] = [];
   const edgeIds = new Set<string>();
@@ -179,6 +199,9 @@ export function validateWorkflowDefinition(input: unknown, endpoints: Pick<Endpo
     }
     if (edgeIds.has(id)) return errors.push(`${where}: duplicate edge id "${id}"`);
     const edge: WorkflowEdge = { ...(raw as unknown as WorkflowEdge), id };
+    // The runner follows only the ports a node has; an unknown handle would be skipped silently.
+    const handleError = edgeHandleError(edge, byId);
+    if (handleError) return errors.push(`edge ${id} (${edge.source} -> ${edge.target}): ${handleError}`);
     const check = validateWorkflowConnection(nodes, edges, edge);
     if (!check.valid) return errors.push(`edge ${id} (${edge.source} -> ${edge.target}): ${check.reason}`);
     edgeIds.add(id);
@@ -193,13 +216,20 @@ export function validateWorkflowDefinition(input: unknown, endpoints: Pick<Endpo
     const known = new Set(endpoints.map((e) => e.id));
     const badRef = new Set<string>();
     for (const node of nodes) {
-      const ref = node.data.endpoint_id?.trim();
+      const raw = (node.data as { endpoint_id?: unknown }).endpoint_id;
+      if (raw !== undefined && raw !== null && typeof raw !== 'string') {
+        badRef.add(node.id);
+        errors.push(`node ${node.id}: data.endpoint_id must be a string`);
+        continue;
+      }
+      const ref = raw?.trim();
       if (ENDPOINT_NODE_TYPES.has(node.type) && ref && !known.has(ref)) {
         badRef.add(node.id);
         errors.push(`node ${node.id}: endpoint ${ref} is not in this workspace`);
       }
     }
-    for (const id of findMissingEndpointNodeIds({ schema_version: 1, nodes, edges }, endpoints as Endpoint[])) {
+    const checkable = nodes.filter((n) => !badRef.has(n.id));
+    for (const id of findMissingEndpointNodeIds({ schema_version: 1, nodes: checkable, edges }, endpoints as Endpoint[])) {
       if (!badRef.has(id)) warnings.push(`node ${id}: no endpoint (or URL) bound; it fails when run`);
     }
   }
@@ -209,6 +239,31 @@ export function validateWorkflowDefinition(input: unknown, endpoints: Pick<Endpo
     createDefaultWorkflowDefinition
   );
   return { valid: errors.length === 0, errors, warnings, definition };
+}
+
+/** Why an edge's handles do not exist on its nodes (null when they do or are omitted). */
+export function edgeHandleError(
+  edge: Pick<WorkflowEdge, 'source' | 'target' | 'sourceHandle' | 'targetHandle'>,
+  byId: ReadonlyMap<string, Pick<WorkflowNode, 'type'>>
+): string | null {
+  const source = byId.get(edge.source);
+  const target = byId.get(edge.target);
+  if (!source || !target) return null; // The connection check reports missing nodes.
+  for (const [handle, node, side] of [
+    [edge.sourceHandle, source, 'outputs'],
+    [edge.targetHandle, target, 'inputs'],
+  ] as const) {
+    if (handle === undefined || handle === null || handle === '') continue;
+    const label = side === 'outputs' ? 'sourceHandle' : 'targetHandle';
+    if (typeof handle !== 'string') return `${label} must be a string`;
+    const ports = getNodePortLayout(node.type)[side].map((p) => p.id);
+    if (!ports.includes(handle)) {
+      return ports.length
+        ? `${label} "${handle}" is not a port of ${node.type} (one of: ${ports.join(', ')})`
+        : `${node.type} has no ${side === 'outputs' ? 'output' : 'input'} ports`;
+    }
+  }
+  return null;
 }
 
 export function validationError(v: WorkflowValidation): Error {
@@ -414,6 +469,7 @@ export function finishResult(outcome: WorkflowRunFinishOutcome | undefined) {
 
 interface TrackedRun {
   runId: string;
+  userId: string | null;
   workflowId: string;
   secrets: string[];
   notes: string[];
@@ -433,6 +489,27 @@ export function createWorkflowTools(deps: WorkflowToolDeps): McpToolDefinition[]
   const sleep = deps.sleep ?? defaultSleep;
   const newRunId = deps.newRunId ?? defaultRunId;
   const tracked = new Map<string, TrackedRun>();
+  const userId = () => deps.currentUserId?.() ?? null;
+  /** A run this account started here; runs of a previous account are not visible. */
+  const trackedRun = (id: string | undefined) => {
+    const run = id ? tracked.get(id) : undefined;
+    return run && run.userId === userId() ? run : undefined;
+  };
+  deps.onIdentityChange?.(() => tracked.clear());
+  /** Saved diagnostics (errors, step targets) can quote resolved values: mask what is known. */
+  const savedRunSecrets = async (environmentId: string | null | undefined) => {
+    let fromEnv: string[] = [];
+    if (environmentId) {
+      try {
+        const vars = await api.get<VariableResponse[]>(`/environments/${enc(environmentId)}/variables`);
+        const env = environmentFromVariables(environmentId, vars);
+        fromEnv = secretValues(env.maskedKeys, env.variables);
+      } catch {
+        // The environment may be gone; mask with what the app knows.
+      }
+    }
+    return mergeSecrets(fromEnv, deps.knownSecrets?.() ?? []);
+  };
 
   const requireSignIn = () => {
     if (!deps.isSignedIn()) throw new Error('Not signed in. Sign in to API Lab, then retry.');
@@ -622,7 +699,9 @@ export function createWorkflowTools(deps: WorkflowToolDeps): McpToolDefinition[]
             `Workflow "${current.name}" has unsaved edits in API Lab. Ask the user to save or discard them first; nothing was changed.`
           );
         }
-        const body: Record<string, unknown> = { version: current.version };
+        // collab_guard: the server refuses while the collaboration room holds acknowledged but
+        // unsaved edits (ours or another user's), and keeps edits that land mid-save.
+        const body: Record<string, unknown> = { version: current.version, collab_guard: true };
         if (name !== undefined) {
           if (!name.trim()) throw new Error('name must not be empty');
           body.name = name.trim();
@@ -635,6 +714,10 @@ export function createWorkflowTools(deps: WorkflowToolDeps): McpToolDefinition[]
           body.definition = v.definition;
           warnings = v.warnings;
         }
+        // Validation awaited: the user may have started editing meanwhile.
+        if (deps.isWorkflowDirty(current.id)) {
+          throw new Error(`Workflow "${current.name}" was edited in API Lab meanwhile; nothing was changed.`);
+        }
         let updated: Workflow;
         try {
           updated = await api.patch<Workflow>(`/workflows/${enc(current.id)}`, body);
@@ -642,6 +725,11 @@ export function createWorkflowTools(deps: WorkflowToolDeps): McpToolDefinition[]
           const message = (err as Error)?.message ?? String(err);
           if (/version mismatch/i.test(message)) {
             throw new Error(`Workflow "${current.name}" changed while saving (version conflict). Read it again with get_workflow and retry.`);
+          }
+          if (/unsaved collaborative edits/i.test(message)) {
+            throw new Error(
+              `Workflow "${current.name}" changed while saving (unsaved edits in the open editor; nothing was changed). Ask the user to save or discard them, read it again with get_workflow and retry.`
+            );
           }
           throw err;
         }
@@ -737,6 +825,11 @@ export function createWorkflowTools(deps: WorkflowToolDeps): McpToolDefinition[]
         if (deps.isWorkflowDirty(wf.id)) notes.push('The workflow tab has unsaved edits; this run used the saved version.');
         if (!envId) notes.push('No environment: {{variables}} come only from the workflow and the variables argument.');
 
+        // The environment fetch above awaited: someone may have started the workflow meanwhile.
+        // From here to runs.start nothing awaits, so this check holds.
+        if (deps.runs.isRunning(wf.id)) {
+          throw new Error(`Workflow "${wf.name}" started running meanwhile (from API Lab or another call); nothing was started.`);
+        }
         const runId = newRunId();
         const snapshot: WorkflowRunContextSnapshot = {
           workflowVersion: wf.version,
@@ -748,6 +841,7 @@ export function createWorkflowTools(deps: WorkflowToolDeps): McpToolDefinition[]
         };
         const run: TrackedRun = {
           runId,
+          userId: userId(),
           workflowId: wf.id,
           secrets: secretValues(env.maskedKeys, env.variables),
           notes,
@@ -771,7 +865,7 @@ export function createWorkflowTools(deps: WorkflowToolDeps): McpToolDefinition[]
               result,
               { envApi: deps.envApi, saveRun: (id, payload) => api.post<WorkflowRun>(`/workflows/${enc(id)}/runs`, payload) }
             );
-            deps.runs.finished(wf.id, envId, run.finish);
+            deps.runs.finished(wf.id, runId, envId, run.finish);
             runsChanged(wf.id, wf.workspace_id);
             if (result.persistentUpdates?.length) {
               notes.push(
@@ -811,7 +905,7 @@ export function createWorkflowTools(deps: WorkflowToolDeps): McpToolDefinition[]
       handler: async ({ workflow_id, run_id }) => {
         requireSignIn();
         if (!workflow_id && !run_id) throw new Error('Pass run_id and/or workflow_id.');
-        const mine = run_id ? tracked.get(run_id) : undefined;
+        const mine = trackedRun(run_id);
         if (mine) return trackedResult(mine);
         if (!workflow_id) throw new Error(`Unknown run ${run_id}. Pass workflow_id too to look in the saved run history.`);
         const live = deps.runs.snapshot(workflow_id);
@@ -819,11 +913,11 @@ export function createWorkflowTools(deps: WorkflowToolDeps): McpToolDefinition[]
         if (!run_id) {
           const [last] = await api.get<WorkflowRun[]>(`/workflows/${enc(workflow_id)}/runs`);
           if (!last) throw new Error('This workflow has no runs yet.');
-          return { source: 'history', ...summarizeSavedRun(last, { includeSteps: true }) };
+          return maskSecrets({ source: 'history', ...summarizeSavedRun(last, { includeSteps: true }) }, await savedRunSecrets(last.environment_id));
         }
         const saved = (await api.get<WorkflowRun[]>(`/workflows/${enc(workflow_id)}/runs`)).find((r) => r.id === run_id);
         if (!saved) throw new Error(`Run ${run_id} is not in the history of workflow ${workflow_id}.`);
-        return { source: 'history', ...summarizeSavedRun(saved, { includeSteps: true }) };
+        return maskSecrets({ source: 'history', ...summarizeSavedRun(saved, { includeSteps: true }) }, await savedRunSecrets(saved.environment_id));
       },
     }),
 
@@ -842,14 +936,20 @@ export function createWorkflowTools(deps: WorkflowToolDeps): McpToolDefinition[]
         requireSignIn();
         const runs = await api.get<WorkflowRun[]>(`/workflows/${enc(workflow_id)}/runs`);
         const n = Math.max(1, Math.min(200, Math.floor(limit ?? 20)));
-        return { workflow_id, total: runs.length, runs: runs.slice(0, n).map((r) => summarizeSavedRun(r)) };
+        const page = runs.slice(0, n);
+        const envIds = [...new Set(page.map((r) => r.environment_id).filter((id): id is string => !!id))];
+        const secrets = envIds.length
+          ? mergeSecrets(...(await Promise.all(envIds.map(savedRunSecrets))))
+          : await savedRunSecrets(null);
+        return maskSecrets({ workflow_id, total: runs.length, runs: page.map((r) => summarizeSavedRun(r)) }, secrets);
       },
     }),
 
     defineTool<{ workflow_id: string }>({
       name: 'stop_workflow_run',
       title: 'Stop workflow run',
-      description: 'Stop the running workflow (started here or in API Lab). The stopped run is saved to history.',
+      description:
+        'Stop the running workflow (started here or in API Lab). For a run started with run_workflow, returns its final result, including whether it was saved to history; for a run started in API Lab, the app is asked to stop it and saves the record itself.',
       tier: 'execute',
       inputSchema: {
         type: 'object',
@@ -862,12 +962,13 @@ export function createWorkflowTools(deps: WorkflowToolDeps): McpToolDefinition[]
         if (!deps.runs.isRunning(workflow_id)) throw new Error('This workflow is not running.');
         const runId = deps.runs.snapshot(workflow_id)?.runId ?? null;
         deps.runs.stop(workflow_id);
-        const mine = runId ? tracked.get(runId) : undefined;
+        const mine = trackedRun(runId ?? undefined);
         if (mine) {
           await Promise.race([mine.done, sleep(5_000)]);
           return trackedResult(mine);
         }
-        return { workflow_id, run_id: runId, status: 'stopped' };
+        // Started in the app: its editor saves the record; this call only asked it to stop.
+        return { workflow_id, run_id: runId, status: 'stop_requested', note: 'API Lab saves this run to history itself; check list_workflow_runs.' };
       },
     }),
 

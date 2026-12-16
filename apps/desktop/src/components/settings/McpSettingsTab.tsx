@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Copy, Eye, EyeOff, RefreshCw, RotateCcw, Trash2 } from 'lucide-react';
 import { isTauriRuntime } from '../../utils/appVersion.ts';
 import { writeClipboard } from '../../utils/diagnosticsCollector.ts';
@@ -67,13 +67,17 @@ export const McpSettingsTab: React.FC = () => {
   const [activity, setActivity] = useState<McpActivityEntry[]>([]);
 
   const tools = useMemo(() => buildMcpTools(), []);
+  // Bumped by every change: a status poll that started before one must not restore old values.
+  const statusGeneration = useRef(0);
+  const busyRef = useRef(false);
 
   const refresh = useCallback(async () => {
     if (!desktop) return;
+    const generation = statusGeneration.current;
     try {
       const [next, calls] = await Promise.all([getMcpStatus(), getMcpActivity(50)]);
-      setStatus(next);
       setActivity(calls);
+      if (generation !== statusGeneration.current) return;
       setPortInput((current) => current || String(next.port));
     } catch (error) {
       setActionError(error instanceof Error ? error.message : String(error));
@@ -95,28 +99,39 @@ export const McpSettingsTab: React.FC = () => {
   const portError = portInput ? validatePort(portInput) : null;
 
   const apply = async (enabled: boolean, port?: number) => {
+    if (busyRef.current) return;
+    busyRef.current = true;
+    statusGeneration.current++;
     setBusy(true);
     setActionError(null);
     try {
       const next = await setMcpEnabled(enabled, port);
+      statusGeneration.current++;
       setStatus(next);
       setPortInput(String(next.port));
       if (enabled && !token) setToken(await getMcpToken());
     } catch (error) {
       setActionError(error instanceof Error ? error.message : String(error));
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   };
 
   const applyPermissions = async (allowWrite: boolean, allowDestructive: boolean) => {
+    if (busyRef.current) return;
+    busyRef.current = true;
+    statusGeneration.current++;
     setBusy(true);
     setActionError(null);
     try {
-      setStatus(await setMcpPermissions(allowWrite, allowDestructive));
+      const next = await setMcpPermissions(allowWrite, allowDestructive);
+      statusGeneration.current++;
+      setStatus(next);
     } catch (error) {
       setActionError(error instanceof Error ? error.message : String(error));
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   };
@@ -211,7 +226,7 @@ export const McpSettingsTab: React.FC = () => {
               value={portInput}
               onChange={(e) => setPortInput(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === 'Enter' && portChanged) void apply(!!status?.enabled, Number(portInput));
+                if (e.key === 'Enter' && portChanged && !busy) void apply(!!status?.enabled, Number(portInput));
               }}
               aria-invalid={!!portError}
               className="w-24 h-7 px-2 rounded-[3px] bg-zinc-950 border border-zinc-700 focus:border-blue-500 outline-none font-mono text-zinc-200 tabular-nums"

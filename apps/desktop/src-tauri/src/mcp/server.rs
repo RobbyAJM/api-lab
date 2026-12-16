@@ -199,16 +199,25 @@ impl ServerHandler for ApiLabMcp {
         // The gate checks the tier the app registered (and asks the user for deletes) before
         // the webview sees the call. A client cancellation stops either wait; dropping the
         // gate's wait closes its prompt, and the bridge drops the pending call.
+        // Only registered tools are admitted, and dispatch runs the entry admission classified:
+        // a name missing here never reaches the webview, even if the catalog arrives meanwhile.
         let tool = self.bridge.tool(&request.name);
         let run = async {
+            let Some(tool) = tool.as_ref() else {
+                return if self.bridge.is_ready() {
+                    Ok(BridgeOutcome::Error { message: format!("unknown tool: {}", request.name) })
+                } else {
+                    Err(crate::mcp::bridge::BridgeError::NotReady.to_string())
+                };
+            };
             if let Err(message) = self
                 .gate
-                .admit(tool.as_ref(), &request.name, &arguments, client.as_deref())
+                .admit(tool, &request.name, &arguments, client.as_deref())
                 .await
             {
                 return Ok(BridgeOutcome::Error { message });
             }
-            let timeout = tool.as_ref().and_then(tool_timeout);
+            let timeout = tool_timeout(tool);
             self.bridge
                 .call_with(&request.name, arguments.clone(), client.clone(), timeout)
                 .await

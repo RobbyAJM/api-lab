@@ -6,6 +6,7 @@ import {
   createSessionTools,
   EventBuffer,
   fixMessagesAfter,
+  pageFixMessages,
   shapeFixMessage,
   type SessionToolDeps,
 } from './mcpSessionTools.ts';
@@ -64,7 +65,7 @@ test('FIX helpers: masking, cursors, raw building', () => {
   assert.throws(() => buildFixRaw('D', { 35: 'D' }), /msg_type/);
 });
 
-function harness(opts: { preScript?: string } = {}) {
+function harness(opts: { preScript?: string; startError?: string } = {}) {
   const grpcEndpoint = {
     id: 'g1',
     collection_id: 'c1',
@@ -101,11 +102,14 @@ function harness(opts: { preScript?: string } = {}) {
   const streams: Array<{ req: GrpcExecutionRequest; vars: Record<string, string>; id: string; emit: (m: unknown) => void; end: (r: GrpcExecutionResponse) => void }> = [];
   const sentOnStream: unknown[] = [];
   const cancelled: string[] = [];
+  const finished: string[] = [];
+  const identity = { user: 'u1' as string | null, listeners: [] as Array<() => void> };
   const fixSessions: Record<string, FixSessionRuntimeState> = {};
   const fixActive = new Set<string>();
   const fixSent: Array<{ id: string; raw: string; vars: Record<string, string> }> = [];
   const fixStarts: any[] = [];
   let fixId = 0;
+  let streamCount = 0;
   const fixMessage = (endpointId: string, m: Partial<FixMessageEvent>) => {
     const st = fixSessions[endpointId];
     st.messages = [{ id: `m${++fixId}`, direction: 'in', raw: '', fields: [], message_type: '8', is_admin: false, timestamp: 't', ...m } as any, ...st.messages];
@@ -120,11 +124,17 @@ function harness(opts: { preScript?: string } = {}) {
     isSignedIn: () => true,
     getActiveEnvironmentId: () => 'env1',
     startGrpcStream: (req, vars, id, onMessage) =>
-      new Promise((resolve) => streams.push({ req, vars, id, emit: onMessage, end: resolve })),
+      opts.startError
+        ? Promise.resolve({ status_code: 14, status_message: 'Unavailable', response_time_ms: 1, response_size_bytes: 0, metadata: {}, body: null, error: opts.startError })
+        : new Promise((resolve) => streams.push({ req, vars, id, emit: onMessage, end: resolve })),
     sendGrpcStreamMessage: async (_id, payload) => (sentOnStream.push(payload), true),
+    finishGrpcStreamInput: async (id) => (finished.push(id), true),
+    currentUserId: () => identity.user,
+    onIdentityChange: (listener) => identity.listeners.push(listener),
     cancelGrpcStream: async (id) => {
       cancelled.push(id);
-      streams.find((s) => s.id === id)?.end({ status_code: 1, status_message: 'Cancelled', response_time_ms: 5, response_size_bytes: 0, metadata: {}, body: [] });
+      // Native streams report a cancel like a normal end.
+      streams.find((s) => s.id === id)?.end({ status_code: 0, status_message: 'Stream cancelled', response_time_ms: 5, response_size_bytes: 0, metadata: {}, body: [] });
       return true;
     },
     uiStream: () => ({ streamId: 'ui-1', endpointId: 'g9' }),
@@ -148,7 +158,8 @@ function harness(opts: { preScript?: string } = {}) {
     },
     onEnvironmentChanged: () => {},
     sleep: (ms) => new Promise((r) => setTimeout(r, Math.min(ms, 5))),
-    newStreamId: () => `s${streams.length + 1}`,
+    newStreamId: () => `s${++streamCount}`,
+    startupWaitMs: 10,
   };
   const tools = createSessionTools(deps);
   const call = async (tool: string, args: Record<string, unknown> = {}) => {
@@ -156,7 +167,11 @@ function harness(opts: { preScript?: string } = {}) {
     if (out.status === 'error') throw new Error(out.message);
     return out.value as any;
   };
-  return { streams, sentOnStream, cancelled, fixSessions, fixSent, fixStarts, fixMessage, call };
+  const switchUser = (user: string | null) => {
+    identity.user = user;
+    for (const l of identity.listeners) l();
+  };
+  return { streams, sentOnStream, cancelled, finished, fixSessions, fixSent, fixStarts, fixMessage, call, switchUser };
 }
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
@@ -187,7 +202,7 @@ test('gRPC stream: start with the endpoint pipeline, read, send, cancel', async 
   assert.deepEqual(waited.events.map((e: any) => e.message.price), [3]);
 
   const sent = await h.call('grpc_stream_send', { stream_id: 's1', payload: '{"symbol":"{{API_TOKEN}}"}' });
-  assert.equal(sent.sent, true);
+  assert.equal(sent.queued, true);
   assert.deepEqual(h.sentOnStream, [{ symbol: SECRET }], 'variables are substituted on the wire');
   const afterSend = await h.call('grpc_stream_read', { stream_id: 's1', cursor: 4 });
   assert.equal(afterSend.events[0].message.symbol, MASKED);
@@ -198,7 +213,7 @@ test('gRPC stream: start with the endpoint pipeline, read, send, cancel', async 
   const done = await h.call('grpc_stream_cancel', { stream_id: 's1' });
   assert.deepEqual(h.cancelled, ['s1']);
   assert.equal(done.open, false);
-  assert.equal(done.result.status_message, 'Cancelled');
+  assert.equal(done.result.outcome, 'cancelled');
   const last = await h.call('grpc_stream_read', { stream_id: 's1', cursor: 5 });
   assert.equal(last.closed, true);
   assert.equal(last.events.at(-1).type, 'closed');
@@ -250,4 +265,57 @@ test('FIX: connect, send, read new messages without admin noise, disconnect', as
   assert.equal(closed.status, 'disconnected');
   await assert.rejects(h.call('fix_send', { endpoint_id: 'f1', message: '35=D|55=X' }), /disconnected/);
   await tick();
+});
+
+test('gRPC stream: script variables, half-close, timeout, account change, early failure', async () => {
+  // Variables set by the pre-request script are used by follow-up sends.
+  const h = harness({ preScript: 'pm.environment.set("REQ_ID", "r-42");' });
+  await h.call('grpc_stream_start', { endpoint_id: 'g1' });
+  await h.call('grpc_stream_send', { stream_id: 's1', payload: { id: '{{REQ_ID}}' } });
+  assert.deepEqual(h.sentOnStream, [{ id: 'r-42' }]);
+
+  // end_input half-closes; later sends are refused.
+  const closed = await h.call('grpc_stream_send', { stream_id: 's1', end_input: true });
+  assert.deepEqual([closed.input_closed, closed.queued], [true, undefined]);
+  assert.deepEqual(h.finished, ['s1']);
+  await assert.rejects(h.call('grpc_stream_send', { stream_id: 's1', payload: {} }), /request side of this stream is closed/);
+  await assert.rejects(h.call('grpc_stream_send', { stream_id: 's1' }), /request side|Pass a payload/);
+
+  // timeout_ms cancels the stream and says so.
+  const t = harness();
+  await t.call('grpc_stream_start', { endpoint_id: 'g1', timeout_ms: 1000 });
+  await new Promise((r) => setTimeout(r, 1100));
+  const timedOut = await t.call('grpc_stream_read', { stream_id: 's1' });
+  assert.deepEqual([timedOut.closed, timedOut.result.outcome, t.cancelled], [true, 'timed_out', ['s1']]);
+
+  // Signing out retires the streams of the previous account.
+  const a = harness();
+  await a.call('grpc_stream_start', { endpoint_id: 'g1' });
+  a.switchUser('u2');
+  assert.deepEqual(a.cancelled, ['s1']);
+  await assert.rejects(a.call('grpc_stream_read', { stream_id: 's1' }), /Unknown stream/);
+  assert.deepEqual((await a.call('list_active_sessions')).grpc_streams.filter((x: any) => x.owner === 'mcp'), []);
+
+  // A call the server refuses at once is reported as a failure, masked.
+  const f = harness({ startError: `connect failed: token ${SECRET} rejected` });
+  await assert.rejects(
+    f.call('grpc_stream_start', { endpoint_id: 'g1' }),
+    (err: Error) => /closed right away|could not start/.test(err.message) && !err.message.includes(SECRET)
+  );
+});
+
+test('FIX reads page after the admin filter and accept ordered fields', async () => {
+  const msgs = [
+    { id: 'a', is_admin: true },
+    { id: 'b', is_admin: false },
+    { id: 'c', is_admin: true },
+    { id: 'd', is_admin: false },
+    { id: 'e', is_admin: false },
+  ];
+  assert.deepEqual(pageFixMessages(msgs, 2, false), { messages: [msgs[1], msgs[3]], lastSeen: 'd', more: true });
+  assert.deepEqual(pageFixMessages(msgs.slice(0, 3), 5, false), { messages: [msgs[1]], lastSeen: 'c', more: false });
+  const h = harness();
+  await h.call('fix_connect', { endpoint_id: 'f1' });
+  await h.call('fix_send', { endpoint_id: 'f1', msg_type: 'D', fields: [['55', 'AAPL'], ['453', '1'], ['448', 'X']] });
+  assert.equal(h.fixSent[0].raw, '35=D|55=AAPL|453=1|448=X');
 });

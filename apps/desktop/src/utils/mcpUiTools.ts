@@ -24,9 +24,12 @@ export function createUiTools(deps: UiToolDeps): McpToolDefinition[] {
   const requireSignIn = () => {
     if (!deps.isSignedIn()) throw new Error('Not signed in. Sign in to API Lab, then retry.');
   };
+  /** Opens only what is verifiably in the active workspace. */
   const sameWorkspace = (workspaceId: string | null, what: string) => {
     const active = deps.getActiveWorkspaceId();
-    if (workspaceId && active && workspaceId !== active) {
+    if (!active) throw new Error('No workspace is open in API Lab. Pick one with set_active_workspace first.');
+    if (!workspaceId) throw new Error(`Could not verify which workspace ${what} is in; nothing was opened.`);
+    if (workspaceId !== active) {
       throw new Error(`${what} is in another workspace. Switch with set_active_workspace first.`);
     }
   };

@@ -248,6 +248,14 @@ export async function cancelNativeGrpcStream(streamId: string): Promise<boolean>
   return false;
 }
 
+/** Half-closes a client/bidi stream: the server sees the end of input; responses keep coming. */
+export async function finishNativeGrpcStreamInput(streamId: string): Promise<boolean> {
+  if (await isTauri()) {
+    return invokeLogged<boolean>('finish_grpc_stream_input', { streamId });
+  }
+  return false;
+}
+
 export async function sendNativeGrpcStreamMessage(
   streamId: string,
   payload: any

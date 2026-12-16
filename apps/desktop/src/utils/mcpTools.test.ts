@@ -123,3 +123,18 @@ test('validateArguments accepts nullable types and enums', () => {
   assert.equal(validateArguments(schema, { request: null }), null);
   assert.equal(validateArguments(schema, { request: { uri: 'x' } }), 'request: unknown argument: uri');
 });
+
+test('validateArguments: only declared properties, typed maps', () => {
+  const schema = { type: 'object' as const, properties: { x: { type: 'string' } }, additionalProperties: false };
+  assert.equal(validateArguments(schema, { toString: 'x' }), 'unknown argument: toString');
+  assert.equal(validateArguments({ ...schema, required: ['toString'] }, {}), 'missing required argument: toString');
+  const map = {
+    type: 'object' as const,
+    properties: { variables: { type: 'object', additionalProperties: { type: 'string' } } },
+    additionalProperties: false,
+  };
+  assert.equal(validateArguments(map, { variables: { retries: '3' } }), null);
+  assert.equal(validateArguments(map, { variables: { retries: 3 } }), 'variables: retries must be string');
+  const open = { type: 'object' as const, properties: { meta: { type: 'object' } } };
+  assert.equal(validateArguments(open, { meta: { anything: 1 } }), null);
+});

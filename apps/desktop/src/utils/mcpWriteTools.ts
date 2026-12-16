@@ -46,7 +46,7 @@ import { generateSamplePayloadsBatch, shouldAutoDetectTls } from './grpcReflecti
 import { applyHttpOverrides, environmentFromVariables, syncPathRows, type HttpOverrides } from './mcpExecTools.ts';
 import { describeVariable, summarizeEndpoint } from './mcpReadTools.ts';
 import { redactForMcp } from './mcpRedact.ts';
-import { defineTool, type McpApprovalDescription, type McpCallContext, type McpToolDefinition } from './mcpTools.ts';
+import { defineTool, throwIfCancelled, type McpApprovalDescription, type McpCallContext, type McpToolDefinition } from './mcpTools.ts';
 import { convertSwaggerPathToApiPath, extractPathVariables, syncPathVariablesWithKeys } from './pathVariables.ts';
 import { httpConfigFromDraft, httpDraftFromConfig, type HttpDraft, type KeyValueRow } from './requestPipeline.ts';
 import {
@@ -395,6 +395,20 @@ export function createWriteTools(deps: WriteToolDeps): McpToolDefinition[] {
   const touchedCollection = (collectionId: string) =>
     deps.invalidate([['folders', collectionId], ['endpoints', collectionId], ['collection', collectionId], ['collections']]);
 
+  /** After the user approved (which can take a while): still wanted, and no tab edited since. */
+  const afterApproval = (tool: string, context: McpCallContext, endpoints: Endpoint[], touched: Set<string>) => {
+    throwIfCancelled(context, tool);
+    const dirty = endpoints.filter((e) => touched.has(e.id) && deps.isEndpointDirty(e.id));
+    if (dirty.length > 0) throw unsavedError(tool, dirty);
+  };
+
+  /** Sync writes that stop once the call is cancelled (writes already made stay). */
+  const guardedWrites = (tool: string, context: McpCallContext) => ({
+    post: (path: string, body: unknown) => (throwIfCancelled(context, tool), api.post(path, body)),
+    patch: (path: string, body: unknown) => (throwIfCancelled(context, tool), api.patch(path, body)),
+    delete: (path: string) => (throwIfCancelled(context, tool), api.delete(path)),
+  });
+
   /** A folder may hold manual endpoints (not inside a Swagger/reflection folder). */
   const assertManualFolder = (collection: Collection, folders: CollectionFolder[], folderId: string | null | undefined) => {
     if (!folderId) return;
@@ -598,6 +612,14 @@ export function createWriteTools(deps: WriteToolDeps): McpToolDefinition[] {
         if (!folder) throw new Error(`Unknown folder: ${args.folder_id} (not in collection ${args.collection_id}).`);
         if (args.parent_folder_id && getDescendantFolderIds(folders, folder.id).has(args.parent_folder_id)) {
           throw new Error('A folder cannot move into itself or one of its subfolders.');
+        }
+        // Sync finds Swagger/reflection sources on root folders only.
+        const finalParent = args.parent_folder_id !== undefined ? args.parent_folder_id : folder.parent_folder_id ?? null;
+        const keepsGrpc = args.grpc_url !== undefined ? !!args.grpc_url?.trim() : !!getFolderGrpcUrl(folder);
+        const keepsSwagger =
+          args.swagger_base_url !== undefined || args.swagger_path !== undefined || !!getFolderSwaggerConfig(folder)?.swaggerPath;
+        if (finalParent && (keepsGrpc || keepsSwagger)) {
+          throw new Error('Swagger and gRPC reflection folders stay at the root; clear the source first or keep parent_folder_id null.');
         }
         const body: Record<string, unknown> = {};
         if (args.name !== undefined) {
@@ -866,19 +888,29 @@ export function createWriteTools(deps: WriteToolDeps): McpToolDefinition[] {
         if (!trimmed) throw new Error('Environment name cannot be empty.');
         let environment: Environment;
         let copied = 0;
+        let failedKeys: string[] = [];
         if (duplicate_from) {
           const source = (await api.get<Environment[]>(`/workspaces/${enc(ws)}/environments`)).find((e) => e.id === duplicate_from);
           if (!source) throw new Error(`Unknown environment: ${duplicate_from} (not in this workspace).`);
-          const result = await duplicateEnvironment(source, await loadVariables(source.id), ws, {
-            post: (path, body) => api.post(path, body),
-          });
+          const result = await duplicateEnvironment(
+            source,
+            await loadVariables(source.id),
+            ws,
+            { post: (path, body) => api.post(path, body) },
+            { name: trimmed }
+          );
           copied = result.copiedVariablesCount;
-          environment = await api.patch<Environment>(`/environments/${enc(result.newEnvironment.id)}`, { name: trimmed });
+          environment = result.newEnvironment;
+          failedKeys = result.failedKeys;
         } else {
           environment = await api.post<Environment>(`/workspaces/${enc(ws)}/environments`, { name: trimmed });
         }
         deps.invalidate([['environments', ws], ['environments']]);
-        return { environment: { id: environment.id, name: environment.name }, copied_variables: copied };
+        return {
+          environment: { id: environment.id, name: environment.name },
+          copied_variables: copied,
+          ...(failedKeys.length > 0 ? { failed_variables: failedKeys } : {}),
+        };
       },
     }),
 
@@ -966,8 +998,12 @@ export function createWriteTools(deps: WriteToolDeps): McpToolDefinition[] {
       tier: 'destructive',
       inputSchema: {
         type: 'object',
-        properties: { key: { type: 'string' }, environment_id: envArg, scope: { type: 'string', enum: ['shared', 'local'] } },
-        required: ['key'],
+        properties: {
+          key: { type: 'string' },
+          environment_id: { type: 'string', description: 'Required, so the approval and the delete name the same environment (see list_environments).' },
+          scope: { type: 'string', enum: ['shared', 'local'] },
+        },
+        required: ['key', 'environment_id'],
         additionalProperties: false,
       },
       describe: async ({ key, environment_id, scope }) => {
@@ -1044,11 +1080,8 @@ export function createWriteTools(deps: WriteToolDeps): McpToolDefinition[] {
             details: [...summary.folders_to_delete.map((f) => `folder ${f}`), ...summary.endpoints_to_delete].slice(0, 12),
           });
         }
-        const result = await executeSwaggerSync(collection.id, root.id, plan, {
-          post: (path, body) => api.post(path, body),
-          patch: (path, body) => api.patch(path, body),
-          delete: (path) => api.delete(path),
-        });
+        afterApproval('sync_swagger_collection', context, endpoints, touched);
+        const result = await executeSwaggerSync(collection.id, root.id, plan, guardedWrites('sync_swagger_collection', context));
         deps.endpointsChanged(result.updatedEndpoints);
         deps.endpointsRemoved(removals);
         touchedCollection(collection.id);
@@ -1093,7 +1126,7 @@ export function createWriteTools(deps: WriteToolDeps): McpToolDefinition[] {
         if (!address) throw new Error(`Folder "${root.name}" has no server address. Set grpc_url with update_folder.`);
         const variables = await specVariables(args.environment_id);
         const savedTls = settings?.grpc_sources?.[root.id]?.use_tls;
-        const useTls = args.use_tls ?? (Boolean(savedTls) || shouldAutoDetectTls(address, variables));
+        const useTls = args.use_tls ?? (typeof savedTls === 'boolean' ? savedTls : shouldAutoDetectTls(address, variables));
         const form = specAuthFormFromSettings(getStoredSpecAuth(root, settings, 'grpc'));
         const metadata = buildSpecAuthHeaders(resolveSpecFetchAuth(form, collection, folders, root.id), variables);
         const res = await deps.discoverGrpc(
@@ -1128,30 +1161,34 @@ export function createWriteTools(deps: WriteToolDeps): McpToolDefinition[] {
             details: [...summary.services_to_delete.map((s) => `service ${s}`), ...summary.methods_to_delete].slice(0, 12),
           });
         }
+        afterApproval('sync_grpc_reflection_collection', context, endpoints, touched);
         const result = await executeReflectionSync(
           collection.id,
           root.id,
           address,
           plan,
           payloads,
-          {
-            post: (path, body) => api.post(path, body),
-            patch: (path, body) => api.patch(path, body),
-            delete: (path) => api.delete(path),
-          },
+          guardedWrites('sync_grpc_reflection_collection', context),
           folders
         );
-        // Updated method endpoints were rewritten on the server: reload them in open tabs.
-        const updatedIds = new Set(plan.methodsToUpdate.map((u) => u.endpoint.id));
-        if (updatedIds.size > 0) {
-          const fresh = await api.get<Endpoint[]>(`/collections/${enc(collection.id)}/endpoints`);
-          deps.endpointsChanged(fresh.filter((e) => updatedIds.has(e.id)));
-        }
+        // The sync is committed: close removed tabs and refresh lists even if reloading fails.
         deps.endpointsRemoved(removals);
         touchedCollection(collection.id);
+        // Updated method endpoints were rewritten on the server: reload them in open tabs.
+        const updatedIds = new Set(plan.methodsToUpdate.map((u) => u.endpoint.id));
+        let refreshError: string | undefined;
+        if (updatedIds.size > 0) {
+          try {
+            const fresh = await api.get<Endpoint[]>(`/collections/${enc(collection.id)}/endpoints`);
+            deps.endpointsChanged(fresh.filter((e) => updatedIds.has(e.id)));
+          } catch (err) {
+            refreshError = `Applied, but reloading open tabs failed: ${err instanceof Error ? err.message : String(err)}`;
+          }
+        }
         return {
           ...base,
           applied: true,
+          ...(refreshError ? { refresh_error: refreshError } : {}),
           result: {
             created: result.methodsCreated,
             updated: result.methodsUpdated,

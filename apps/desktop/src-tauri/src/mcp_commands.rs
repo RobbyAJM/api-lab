@@ -11,7 +11,7 @@ use crate::mcp::activity::{ActivityEntry, ActivityLog, MAX_ENTRIES};
 use crate::mcp::bridge::{Bridge, BridgeCall, BridgeOutcome, Extras, CALL_EVENT};
 use crate::mcp::clients::{Clients, ListChange};
 use crate::mcp::config::{self, McpPaths, McpSettings};
-use crate::mcp::gate::{ApprovalRequest, ApprovalUi, ConfirmRequest, Gate, Permissions};
+use crate::mcp::gate::{ApprovalRequest, ApprovalUi, ConfirmRequest, Gate};
 use crate::mcp::server::{self, ServerHandle, Services, SharedToken};
 
 pub struct McpState {
@@ -24,7 +24,19 @@ pub struct McpState {
     /// tokio mutex: held across `start`/`shutdown` awaits so toggles never interleave.
     server: tokio::sync::Mutex<Option<ServerHandle>>,
     last_error: Mutex<Option<String>>,
+    /// Serializes read-modify-write of the settings file (and the gate that mirrors it).
+    settings_lock: Mutex<()>,
     version: String,
+}
+
+/// Changes the saved settings under the settings lock and keeps the gate in step with what
+/// was written. The lock is released before the caller awaits anything.
+fn update_settings(state: &McpState, change: impl FnOnce(McpSettings) -> McpSettings) -> Result<McpSettings, String> {
+    let _guard = state.settings_lock.lock().unwrap_or_else(|e| e.into_inner());
+    let settings = change(config::read_settings(&state.paths.settings));
+    config::write_settings(&state.paths.settings, &settings).map_err(|e| e.to_string())?;
+    state.gate.set_permissions(settings.permissions());
+    Ok(settings)
 }
 
 #[derive(Debug, Serialize)]
@@ -89,6 +101,7 @@ pub fn setup_mcp(app: &tauri::App) -> Arc<McpState> {
         token: Arc::new(RwLock::new(String::new())),
         server: tokio::sync::Mutex::new(None),
         last_error: Mutex::new(None),
+        settings_lock: Mutex::new(()),
         version: app.package_info().version.to_string(),
     });
     // A discovery file left by a crash would point the sidecar at a dead port.
@@ -200,15 +213,13 @@ pub async fn mcp_set_enabled(
     enabled: bool,
     port: Option<u16>,
 ) -> Result<McpStatus, String> {
-    let current = config::read_settings(&state.paths.settings);
-    let settings = McpSettings {
+    let settings = update_settings(&state, |current| McpSettings {
         enabled,
         port: port.unwrap_or(current.port),
         ..current
-    };
-    config::write_settings(&state.paths.settings, &settings).map_err(|e| e.to_string())?;
+    })?;
     tracing::info!(target: "mcp", enabled, port = settings.port, "MCP setting changed");
-    apply(&state, &config::read_settings(&state.paths.settings)).await;
+    apply(&state, &settings).await;
     Ok(status(&state).await)
 }
 
@@ -219,10 +230,7 @@ pub async fn mcp_set_permissions(
     allow_write: bool,
     allow_destructive: bool,
 ) -> Result<McpStatus, String> {
-    let current = config::read_settings(&state.paths.settings);
-    let settings = McpSettings { allow_write, allow_destructive, ..current };
-    config::write_settings(&state.paths.settings, &settings).map_err(|e| e.to_string())?;
-    state.gate.set_permissions(Permissions { allow_write, allow_destructive });
+    update_settings(&state, |current| McpSettings { allow_write, allow_destructive, ..current })?;
     tracing::info!(target: "mcp", allow_write, allow_destructive, "MCP permissions changed");
     // Write/delete tools appear or disappear from tools/list.
     announce(&state, ListChange::Tools);
@@ -245,10 +253,18 @@ pub async fn mcp_confirm(
     call_id: String,
     request: ConfirmRequest,
 ) -> Result<(), String> {
-    if !state.bridge.is_pending(&call_id) {
-        return Err(format!("{}: the call is no longer running", request.tool));
+    let tool = request.tool.clone();
+    let Some(ended) = state.bridge.ended(&call_id) else {
+        return Err(format!("{tool}: the call is no longer running"));
+    };
+    // If the client cancels or the call times out while the prompt is open, the prompt closes
+    // (dropping the gate's wait) and the tool is told no.
+    tokio::select! {
+        answer = state.gate.confirm(request) => answer,
+        () = ended => Err(format!(
+            "{tool}: the call ended (cancelled or timed out) before it was approved; nothing was changed."
+        )),
     }
-    state.gate.confirm(request).await
 }
 
 #[tauri::command]

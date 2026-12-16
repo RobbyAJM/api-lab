@@ -85,6 +85,8 @@ interface TreeFolderOut {
   name: string;
   folders: TreeFolderOut[];
   endpoints: Omit<EndpointSummary, 'collection_id' | 'folder_id'>[];
+  truncated?: true;
+  subfolders_omitted?: number;
 }
 
 function shortEndpoint(ep: Endpoint): Omit<EndpointSummary, 'collection_id' | 'folder_id'> {
@@ -93,11 +95,14 @@ function shortEndpoint(ep: Endpoint): Omit<EndpointSummary, 'collection_id' | 'f
 }
 
 function treeFolder(node: FolderTreeNode, depthLeft: number): TreeFolderOut {
+  const cut = depthLeft <= 0 && node.children.length > 0;
   return {
     id: node.folder.id,
     name: node.folder.name,
     folders: depthLeft > 0 ? node.children.map((child) => treeFolder(child, depthLeft - 1)) : [],
     endpoints: depthLeft >= 0 ? node.endpoints.map(shortEndpoint) : [],
+    // Deeper folders exist: read them with get_collection_tree and a larger depth.
+    ...(cut ? { truncated: true, subfolders_omitted: node.children.length } : {}),
   };
 }
 
@@ -433,6 +438,11 @@ export function createReadTools(deps: ReadToolDeps): McpToolDefinition[] {
         const envs = await deps.get<Environment[]>(`/workspaces/${enc(ws)}/environments`);
         const env = envs.find((e) => e.id === environment_id);
         if (!env) throw new Error(`Environment ${environment_id} is not in the active workspace. See list_environments.`);
+        // The user may have switched workspaces during the lookup: never store this
+        // environment as another workspace's selection.
+        if (deps.getActiveWorkspaceId() !== ws) {
+          throw new Error('The active workspace changed meanwhile; nothing was selected. Retry in the current workspace.');
+        }
         deps.setActiveEnvironment(env.id);
         return { active_environment: { id: env.id, name: env.name } };
       },
@@ -508,12 +518,18 @@ export function describeVariable(v: VariableResponse) {
   };
 }
 
-const LEVEL_RE = { warn: /\b(WARN|ERROR)\b/, error: /\bERROR\b/ } as const;
+/** The severity field of a native log record: `<timestamp> <LEVEL> <target>: <message>`. */
+const RECORD_LEVEL_RE = /^\S+\s+(TRACE|DEBUG|INFO|WARN|ERROR)\s/;
+const MIN_LEVEL = { warn: new Set(['WARN', 'ERROR']), error: new Set(['ERROR']) } as const;
 
+/** Filters by the record's own severity (not words in its message) and an optional substring. */
 export function filterLogLines(lines: string[], level: 'all' | 'warn' | 'error', contains?: string): string[] {
   const needle = contains?.toLowerCase();
-  return lines.filter(
-    (line) =>
-      (level === 'all' || LEVEL_RE[level].test(line)) && (!needle || line.toLowerCase().includes(needle))
-  );
+  return lines.filter((line) => {
+    if (level !== 'all') {
+      const severity = RECORD_LEVEL_RE.exec(line)?.[1];
+      if (!severity || !MIN_LEVEL[level].has(severity)) return false;
+    }
+    return !needle || line.toLowerCase().includes(needle);
+  });
 }

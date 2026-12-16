@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use rmcp::model::{Prompt, ResourceTemplate, Tool};
 use serde::{Deserialize, Serialize};
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 
 /// Tauri event the webview listens on for tool calls.
 pub const CALL_EVENT: &str = "mcp://call";
@@ -40,6 +40,9 @@ pub enum CallKind {
     ResourcesList,
     ResourceRead,
     PromptGet,
+    /// Sent (never answered) when a call ended without an answer: the client cancelled it or
+    /// it timed out. The webview stops the call's work where it still can.
+    Cancel,
 }
 
 /// One call sent to the webview.
@@ -86,8 +89,14 @@ pub struct Extras {
     pub resource_templates: Vec<ResourceTemplate>,
 }
 
+/// A call waiting for its answer. Dropping it (answered or not) closes `ended`.
+struct PendingCall {
+    tx: oneshot::Sender<BridgeOutcome>,
+    ended: watch::Sender<()>,
+}
+
 pub struct Bridge {
-    pending: Mutex<HashMap<String, oneshot::Sender<BridgeOutcome>>>,
+    pending: Mutex<HashMap<String, PendingCall>>,
     catalog: RwLock<Option<Vec<Tool>>>,
     extras: RwLock<Extras>,
     dispatcher: Dispatcher,
@@ -198,9 +207,11 @@ impl Bridge {
         }
         let call_id = uuid::Uuid::new_v4().to_string();
         let (tx, rx) = oneshot::channel();
-        self.lock_pending().insert(call_id.clone(), tx);
-        // Removes the entry on every exit path, including cancellation of this future.
-        let _guard = PendingGuard { bridge: self, call_id: &call_id };
+        let (ended, _) = watch::channel(());
+        self.lock_pending().insert(call_id.clone(), PendingCall { tx, ended });
+        // Removes the entry on every exit path, including cancellation of this future, and
+        // tells the webview when the call ended unanswered.
+        let _guard = PendingGuard { bridge: self, call_id: &call_id, tool };
 
         let call = BridgeCall {
             call_id: call_id.clone(),
@@ -227,13 +238,25 @@ impl Bridge {
         self.lock_pending().contains_key(call_id)
     }
 
-    /// Delivers the webview's answer. Returns `false` for unknown or already finished calls.
-    pub fn resolve(&self, call_id: &str, outcome: BridgeOutcome) -> bool {
-        let sender = self.lock_pending().remove(call_id);
-        sender.is_some_and(|tx| tx.send(outcome).is_ok())
+    /// Resolves when the call stops waiting (answered, timed out or cancelled). `None` when it
+    /// is not pending any more. Work the call started in Rust, such as an approval prompt,
+    /// waits on this so it cannot outlive the call.
+    #[must_use]
+    pub fn ended(&self, call_id: &str) -> Option<impl std::future::Future<Output = ()> + Send + 'static> {
+        let mut rx = self.lock_pending().get(call_id)?.ended.subscribe();
+        Some(async move {
+            // The sender never sends: this returns once the entry (and its sender) is dropped.
+            while rx.changed().await.is_ok() {}
+        })
     }
 
-    fn lock_pending(&self) -> MutexGuard<'_, HashMap<String, oneshot::Sender<BridgeOutcome>>> {
+    /// Delivers the webview's answer. Returns `false` for unknown or already finished calls.
+    pub fn resolve(&self, call_id: &str, outcome: BridgeOutcome) -> bool {
+        let entry = self.lock_pending().remove(call_id);
+        entry.is_some_and(|call| call.tx.send(outcome).is_ok())
+    }
+
+    fn lock_pending(&self) -> MutexGuard<'_, HashMap<String, PendingCall>> {
         self.pending.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
@@ -241,11 +264,23 @@ impl Bridge {
 struct PendingGuard<'a> {
     bridge: &'a Bridge,
     call_id: &'a str,
+    tool: &'a str,
 }
 
 impl Drop for PendingGuard<'_> {
     fn drop(&mut self) {
-        self.bridge.lock_pending().remove(self.call_id);
+        let unanswered = self.bridge.lock_pending().remove(self.call_id).is_some();
+        if unanswered {
+            let cancel = BridgeCall {
+                call_id: self.call_id.to_owned(),
+                kind: CallKind::Cancel,
+                tool: self.tool.to_owned(),
+                arguments: serde_json::json!({}),
+                client: None,
+            };
+            // Best effort: a webview that is gone has nothing left to stop.
+            let _ = (self.bridge.dispatcher)(&cancel);
+        }
     }
 }
 
@@ -315,6 +350,38 @@ mod tests {
         let call = seen.lock().unwrap()[0].clone();
         assert_eq!(call.client.as_deref(), Some("cursor"));
         assert!(!bridge.is_pending(&call.call_id));
+        // The unanswered call is cancelled in the webview too.
+        let cancel = seen.lock().unwrap()[1].clone();
+        assert_eq!((cancel.kind, cancel.call_id.as_str(), cancel.tool.as_str()), (CallKind::Cancel, call.call_id.as_str(), "slow"));
+    }
+
+    #[tokio::test]
+    async fn work_tied_to_a_call_ends_with_it() {
+        let seen: Arc<Mutex<Vec<BridgeCall>>> = Arc::default();
+        let seen_in_dispatch = Arc::clone(&seen);
+        let bridge = Arc::new(Bridge::new(Arc::new(move |call: &BridgeCall| {
+            seen_in_dispatch.lock().unwrap().push(call.clone());
+            Ok(())
+        })));
+        bridge.register_catalog(vec![tool("sync")]);
+        let running = {
+            let bridge = Arc::clone(&bridge);
+            tokio::spawn(async move { bridge.call("sync", serde_json::json!({})).await })
+        };
+        while seen.lock().unwrap().is_empty() {
+            tokio::task::yield_now().await;
+        }
+        let call_id = seen.lock().unwrap()[0].call_id.clone();
+        let ended = bridge.ended(&call_id).expect("pending");
+        running.abort();
+        tokio::time::timeout(Duration::from_secs(1), ended).await.expect("ended with the call");
+        assert!(bridge.ended(&call_id).is_none());
+        assert_eq!(seen.lock().unwrap()[1].kind, CallKind::Cancel);
+
+        // An answered call sends no cancel.
+        let answered = echo_bridge();
+        answered.register_catalog(vec![tool("ping")]);
+        assert!(answered.call("ping", serde_json::json!({})).await.is_ok());
     }
 
     #[tokio::test]

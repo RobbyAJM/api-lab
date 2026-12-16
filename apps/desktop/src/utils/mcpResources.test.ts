@@ -29,6 +29,7 @@ function deps(signedIn = true): ResourceDeps & { calls: string[] } {
         case 'list_collections':
           return { collections: [{ id: 'c1' }, { id: 'c2' }] };
         case 'get_collection_tree':
+          assert.equal(args.depth, 50);
           return { collection: { id: args.collection_id } };
         case 'get_endpoint':
           if (args.endpoint_id === 'missing') throw new Error('Not found');
@@ -109,12 +110,13 @@ test('UI tools open items of the active workspace and focus the window', async (
     get: async (path) => {
       if (path === '/endpoints/e1') return { id: 'e1', name: 'Create order', protocol: 'http', collection_id: 'c1' } as any;
       if (path === '/endpoints/e2') return { id: 'e2', name: 'Elsewhere', protocol: 'http', collection_id: 'c2' } as any;
+      if (path === '/endpoints/e3') return { id: 'e3', name: 'Unknown home', protocol: 'http', collection_id: 'c9' } as any;
       if (path === '/workflows/wf1') return { id: 'wf1', name: 'Checkout', workspace_id: 'w1' } as any;
       throw new Error('Not found');
     },
     isSignedIn: () => true,
     getActiveWorkspaceId: () => 'w1',
-    collectionWorkspaceId: async (id) => (id === 'c1' ? 'w1' : 'w2'),
+    collectionWorkspaceId: async (id) => (id === 'c1' ? 'w1' : id === 'c2' ? 'w2' : null),
     openEndpoint: (ep) => opened.push(`endpoint ${ep.id}`),
     openWorkflow: (wf) => opened.push(`workflow ${wf.id}`),
     focusWindow: () => focused++,
@@ -128,6 +130,8 @@ test('UI tools open items of the active workspace and focus the window', async (
   const other = await call('open_endpoint', { endpoint_id: 'e2' });
   assert.equal(other.status, 'error');
   assert.match((other as any).message, /another workspace/);
+  const unverified = await call('open_endpoint', { endpoint_id: 'e3' });
+  assert.match((unverified as any).message, /Could not verify/);
   assert.deepEqual(opened, ['endpoint e1', 'workflow wf1']);
   assert.equal(focused, 2);
   assert.ok(tools.every((t) => t.tier === 'ui'));

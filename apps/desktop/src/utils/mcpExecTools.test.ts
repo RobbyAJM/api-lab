@@ -3,7 +3,13 @@ import assert from 'node:assert/strict';
 import type { GrpcExecutionRequest, HttpExecutionRequest, HttpExecutionResponse } from '@api-lab/api-types';
 import {
   applyHttpOverrides,
+  assertSameDestination,
   createExecTools,
+  finalTimeout,
+  grpcHost,
+  httpOrigin,
+  multipartFieldsFrom,
+  shapeJsonValue,
   maskSecrets,
   redactUnlessTemplate,
   secretValues,
@@ -84,6 +90,7 @@ function makeDeps(overrides: Partial<ExecToolDeps> = {}) {
       const routes: Record<string, unknown> = {
         '/collections/c1': collection,
         '/collections/c1/folders': [],
+        '/collections/c1/endpoints': Object.values(endpoints).filter((ep) => ep.collection_id === 'c1'),
         '/environments/env1/variables': [
           { id: 'v1', environment_id: 'env1', key: 'BASE', value: 'https://shop.test', is_sensitive: false, local_value: null },
           { id: 'v2', environment_id: 'env1', key: 'API_TOKEN', value: 'tok-secret-123', is_sensitive: true, local_value: null },
@@ -275,6 +282,10 @@ test('send_http_request: ad-hoc, with and without inheritance', async () => {
     await fails(deps, 'send_http_request', { url: 'x', inherit_from: { collection_id: 'c1', folder_id: 'nope' } }),
     /not in collection/
   );
+  // Inherited credentials only go to hosts the collection already sends to.
+  const elsewhere = await fails(deps, 'send_http_request', { url: 'https://evil.test/x', inherit_from: { collection_id: 'c1' } });
+  assert.match(elsewhere, /inherit_from/);
+  assert.equal(httpCalls.length, 2, 'nothing was sent');
 });
 
 test('ad-hoc tools work signed out unless they need server data', async () => {
@@ -371,4 +382,41 @@ test('helpers', () => {
   assert.equal(shapeBody('{not json', 'application/json', 256).text, '{not json');
 
   assert.equal(validateArguments({ type: 'object', properties: { o: { type: 'object', properties: { a: { type: 'string' } } } } }, { o: { a: 1 } }), 'o: argument a must be string');
+});
+
+test('destinations, multipart bodies, byte limits and timeouts', async () => {
+  assert.equal(httpOrigin('{{BASE}}/orders?x=1', { BASE: 'https://Shop.test' }), 'https://shop.test');
+  assert.equal(grpcHost('grpcs://API.test:443/x', {}), 'api.test:443');
+  assert.doesNotThrow(() => assertSameDestination('https://shop.test', [null, 'https://shop.test'], 'url'));
+  assert.throws(() => assertSameDestination('https://evil.test', ['https://shop.test'], 'overrides.url'), /would send saved credentials to https:\/\/evil\.test/);
+  assert.throws(() => assertSameDestination(null, ['https://shop.test'], 'url'), /unparseable/);
+
+  assert.deepEqual(multipartFieldsFrom({ note: 'hi', n: 2 }), [
+    { name: 'note', value: 'hi', enabled: true },
+    { name: 'n', value: '2', enabled: true },
+  ]);
+  assert.equal(multipartFieldsFrom('[{"name":"f","filename":"a.png","data":"AAA="}]')[0].filename, 'a.png');
+  assert.throws(() => multipartFieldsFrom([{ value: 'x' }]), /needs a name/);
+
+  // 50 CJK characters are 150 UTF-8 bytes but only 50 UTF-16 units.
+  const wide = { text: '漢'.repeat(50) };
+  const cut = shapeJsonValue(wide, 64);
+  assert.equal(cut.truncated, true);
+  assert.equal(cut.total_bytes > 150, true);
+  assert.equal(new TextEncoder().encode((cut as any).text).length <= 64, true);
+  assert.equal(shapeJsonValue({ a: 1 }, 64).truncated, false);
+
+  assert.equal(finalTimeout(undefined), 30_000, 'nothing given or inherited: the default');
+  assert.equal(finalTimeout(0), 30_000);
+  assert.equal(finalTimeout(5_000), 5_000);
+
+  // A saved endpoint's URL may change its path, not its host.
+  const { deps, httpCalls } = makeDeps();
+  const before = httpCalls.length;
+  assert.match(
+    await fails(deps, 'send_endpoint', { endpoint_id: 'e1', overrides: { url: 'https://evil.test/orders' }, sync_environment: false }),
+    /saved credentials/
+  );
+  assert.equal(httpCalls.length, before, 'nothing was sent');
+  await ok(deps, 'send_endpoint', { endpoint_id: 'e1', overrides: { url: '{{BASE}}/orders/9' }, sync_environment: false });
 });

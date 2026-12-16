@@ -49,6 +49,8 @@ export function filterVariables(variables: VariableResponse[], query: string): V
 export interface DuplicateResult {
   newEnvironment: Environment;
   copiedVariablesCount: number;
+  /** Variables that could not be copied (the environment was still created). */
+  failedKeys: string[];
 }
 
 /**
@@ -64,9 +66,10 @@ export async function duplicateEnvironment(
     local_value?: string | null;
   }>,
   workspaceId: string,
-  api: EnvironmentApi
+  api: EnvironmentApi,
+  options: { name?: string } = {}
 ): Promise<DuplicateResult> {
-  const newName = getDuplicateEnvironmentName(sourceEnv.name);
+  const newName = options.name ?? getDuplicateEnvironmentName(sourceEnv.name);
 
   // 1. Create duplicate environment
   const newEnvironment = await api.post<Environment>(
@@ -76,17 +79,23 @@ export async function duplicateEnvironment(
 
   // 2. Clone variables sequentially or in parallel
   let copiedCount = 0;
+  const failedKeys: string[] = [];
   if (Array.isArray(sourceVariables) && sourceVariables.length > 0) {
+    // The environment exists now: a failed copy is reported with it, not thrown away.
     await Promise.all(
       sourceVariables.map(async (v) => {
-        // Only the caller's own local value is known (and copied); teammates' never are.
-        await api.post(`/environments/${newEnvironment.id}/variables`, {
-          key: v.key,
-          value: v.value,
-          is_sensitive: v.is_sensitive,
-          ...(hasLocalValue(v) ? { local_value: v.local_value } : {}),
-        });
-        copiedCount++;
+        try {
+          // Only the caller's own local value is known (and copied); teammates' never are.
+          await api.post(`/environments/${newEnvironment.id}/variables`, {
+            key: v.key,
+            value: v.value,
+            is_sensitive: v.is_sensitive,
+            ...(hasLocalValue(v) ? { local_value: v.local_value } : {}),
+          });
+          copiedCount++;
+        } catch {
+          failedKeys.push(v.key);
+        }
       })
     );
   }
@@ -94,6 +103,7 @@ export async function duplicateEnvironment(
   return {
     newEnvironment,
     copiedVariablesCount: copiedCount,
+    failedKeys,
   };
 }
 

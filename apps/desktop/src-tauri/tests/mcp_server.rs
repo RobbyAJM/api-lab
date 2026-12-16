@@ -74,6 +74,7 @@ async fn harness() -> Harness {
                         value: json!({ "description": "Greets", "messages": [{ "role": "user", "content": { "type": "text", "text": format!("hello {}", call.arguments["who"].as_str().unwrap_or("?")) } }] }),
                     },
                     (CallKind::PromptGet, _) => BridgeOutcome::Error { message: "unknown prompt".into() },
+                    (CallKind::Cancel, _) => return,
                     (CallKind::Tool, _) => match call.tool.as_str() {
                     "echo" | "save" | "remove" => {
                         BridgeOutcome::Ok { value: json!({ "echo": call.arguments }) }
@@ -277,6 +278,16 @@ async fn calls_before_the_webview_registers_report_not_ready() {
     let call = h.rpc(&session, 2, "tools/call", json!({ "name": "echo", "arguments": {} })).await;
     assert_eq!(call["result"]["isError"], true);
     assert!(call["result"]["content"][0]["text"].as_str().unwrap().contains("still starting"));
+    h.handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn unregistered_tools_never_reach_the_webview() {
+    let h = harness().await;
+    let session = h.initialize().await;
+    let call = h.rpc(&session, 2, "tools/call", json!({ "name": "nope", "arguments": {} })).await;
+    assert_eq!(call["result"]["isError"], true);
+    assert_eq!(call["result"]["content"][0]["text"], "unknown tool: nope");
     h.handle.shutdown().await;
 }
 

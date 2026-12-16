@@ -180,7 +180,22 @@ fn write_text(path: &Path, text: &str) -> io::Result<()> {
         std::fs::create_dir_all(parent)?;
     }
     let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, text)?;
+    // A stale temp file may have broader permissions; never reuse it.
+    match std::fs::remove_file(&tmp) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    // Owner-only from the first byte on Unix: the token file grants MCP access. (On Windows
+    // the per-user config directory's ACL already keeps other users out.)
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options.open(&tmp)?;
+    io::Write::write_all(&mut file, text.as_bytes())?;
+    file.sync_all()?;
+    drop(file);
     std::fs::rename(&tmp, path)
 }
 
@@ -267,5 +282,27 @@ mod tests {
     #[test]
     fn url_shape() {
         assert_eq!(mcp_url(47321), "http://127.0.0.1:47321/mcp");
+    }
+
+    #[test]
+    fn stale_temp_files_are_not_reused() {
+        let dir = temp_dir("stale-tmp");
+        let path = dir.join("token");
+        std::fs::write(path.with_extension("tmp"), "junk").unwrap();
+        let token = load_or_create_token(&path).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap().trim(), token);
+        assert!(!path.with_extension("tmp").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn token_file_is_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = temp_dir("token-mode");
+        let path = dir.join("token");
+        load_or_create_token(&path).unwrap();
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        rotate_token(&path).unwrap();
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
     }
 }

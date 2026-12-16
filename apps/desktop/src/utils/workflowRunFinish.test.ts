@@ -71,10 +71,11 @@ test('finish: no environment, sync off, and failures are reported, never thrown'
   assert.deepEqual(await syncRunEnvironment(result({ A: '1' }), { environmentId: null }, env.api), {
     keys: ['A'],
     syncedKeys: [],
+    confirmedKeys: [],
     skipped: 'no_environment',
   });
   assert.equal((await syncRunEnvironment(result({ A: '1' }), { environmentId: 'env1', syncEnvironment: false }, env.api)).skipped, 'disabled');
-  assert.deepEqual(await syncRunEnvironment(result(), { environmentId: 'env1' }, env.api), { keys: [], syncedKeys: [] });
+  assert.deepEqual(await syncRunEnvironment(result(), { environmentId: 'env1' }, env.api), { keys: [], syncedKeys: [], confirmedKeys: [] });
   assert.equal(env.calls.length, 0);
 
   const failing = {
@@ -93,6 +94,23 @@ test('finish: no environment, sync off, and failures are reported, never thrown'
   assert.equal(outcome.environment.error, 'offline');
   assert.equal(outcome.saved, false);
   assert.equal(outcome.saveError, 'server down');
+});
+
+test('finish: history lists only environment writes that happened', async () => {
+  const saveTo = (sink: any[]) => async (_id: string, payload: any) => (sink.push(payload), { id: 'h' });
+  const off: any[] = [];
+  await finishWorkflowRun({ workflowId: 'wf1', snapshot, environmentId: 'env1', syncEnvironment: false }, result({ K: '1' }), {
+    envApi: envApi().api,
+    saveRun: saveTo(off),
+  });
+  assert.equal(off[0].summary.meta.envSyncedKeys, undefined, 'sync_environment: false records no writes');
+
+  const done: any[] = [];
+  await finishWorkflowRun({ workflowId: 'wf1', snapshot, environmentId: 'env1' }, result({ K: '1' }), {
+    envApi: envApi().api,
+    saveRun: saveTo(done),
+  });
+  assert.deepEqual(done[0].summary.meta.envSyncedKeys, ['K']);
 });
 
 test('finish: console lines match the editor', () => {

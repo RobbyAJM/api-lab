@@ -13,7 +13,7 @@ export interface McpJsonSchema {
   type: 'object';
   properties?: Record<string, unknown>;
   required?: string[];
-  additionalProperties?: boolean;
+  additionalProperties?: boolean | Record<string, unknown>;
 }
 
 export interface McpToolDefinition<TArgs = Record<string, unknown>> {
@@ -49,12 +49,19 @@ export const MCP_TIMEOUT_META_KEY = 'api-lab/timeout_ms';
 export interface McpCallContext {
   callId: string;
   client: string | null;
+  /** Aborted when the call ended without an answer (client cancel, timeout). */
+  signal?: AbortSignal;
+}
+
+/** Throws when the call was cancelled, so a tool starts no further writes. */
+export function throwIfCancelled(context: McpCallContext, what: string): void {
+  if (context.signal?.aborted) throw new Error(`${what}: the call was cancelled or timed out; stopped before changing anything more.`);
 }
 
 const NO_CONTEXT: McpCallContext = { callId: '', client: null };
 
 /** What the host asks for (`CallKind` in `mcp/bridge.rs`); absent means a tool call. */
-export type McpCallKind = 'tool' | 'resources_list' | 'resource_read' | 'prompt_get';
+export type McpCallKind = 'tool' | 'resources_list' | 'resource_read' | 'prompt_get' | 'cancel';
 
 export interface McpBridgeCall {
   call_id: string;
@@ -128,15 +135,23 @@ export function validateArguments(schema: McpJsonSchema, args: unknown): string 
     return 'arguments must be an object';
   }
   const record = args as Record<string, unknown>;
+  const own = (obj: object | undefined, key: string) => !!obj && Object.prototype.hasOwnProperty.call(obj, key);
   for (const key of schema.required ?? []) {
-    if (record[key] === undefined) return `missing required argument: ${key}`;
+    if (!own(record, key) || record[key] === undefined) return `missing required argument: ${key}`;
   }
+  // Maps such as `variables: { type: 'object', additionalProperties: { type: 'string' } }`.
+  const extra = schema.additionalProperties;
   for (const [key, value] of Object.entries(record)) {
-    const prop = schema.properties?.[key] as
+    // Only declared properties count: `toString` is not an argument.
+    const prop = (own(schema.properties, key) ? schema.properties![key] : undefined) as
       | (Omit<McpJsonSchema, 'type'> & { type?: string | string[]; enum?: unknown[] })
       | undefined;
     if (!prop) {
-      if (schema.additionalProperties === false) return `unknown argument: ${key}`;
+      if (extra === false) return `unknown argument: ${key}`;
+      if (extra && typeof extra === 'object' && (extra as { type?: unknown }).type !== undefined) {
+        const types = ([] as string[]).concat((extra as { type: string | string[] }).type);
+        if (value !== undefined && !types.some((t) => matchesType(t, value))) return `${key} must be ${types.join(' or ')}`;
+      }
       continue;
     }
     const types = prop.type === undefined ? [] : Array.isArray(prop.type) ? prop.type : [prop.type];
@@ -146,8 +161,9 @@ export function validateArguments(schema: McpJsonSchema, args: unknown): string 
     if (prop.enum && value !== undefined && !prop.enum.includes(value)) {
       return `argument ${key} must be one of: ${prop.enum.map(String).join(', ')}`;
     }
-    // Nested objects with their own properties (e.g. `overrides`) are checked the same way.
-    if (types.includes('object') && prop.properties && value !== null && typeof value === 'object' && !Array.isArray(value)) {
+    // Nested objects with their own properties (e.g. `overrides`) or typed maps are checked the same way.
+    const typedMap = !!prop.additionalProperties && typeof prop.additionalProperties === 'object';
+    if (types.includes('object') && (prop.properties || typedMap) && value !== null && typeof value === 'object' && !Array.isArray(value)) {
       const nested = validateArguments(prop as McpJsonSchema, value);
       if (nested) return `${key}: ${nested}`;
     }
@@ -179,7 +195,8 @@ function matchesType(type: string, value: unknown): boolean {
 /** Runs one call. Never throws: every failure becomes an error outcome the model can read. */
 export async function dispatchMcpCall(
   tools: readonly McpToolDefinition[],
-  call: Pick<McpBridgeCall, 'tool' | 'arguments'> & Partial<Pick<McpBridgeCall, 'call_id' | 'client'>>
+  call: Pick<McpBridgeCall, 'tool' | 'arguments'> & Partial<Pick<McpBridgeCall, 'call_id' | 'client'>>,
+  signal?: AbortSignal
 ): Promise<McpBridgeOutcome> {
   const tool = tools.find((t) => t.name === call.tool);
   if (!tool) return { status: 'error', message: `unknown tool: ${call.tool}` };
@@ -187,7 +204,7 @@ export async function dispatchMcpCall(
   const invalid = validateArguments(tool.inputSchema, args);
   if (invalid) return { status: 'error', message: `${tool.name}: ${invalid}` };
   try {
-    const context = call.call_id ? { callId: call.call_id, client: call.client ?? null } : NO_CONTEXT;
+    const context = call.call_id ? { callId: call.call_id, client: call.client ?? null, signal } : NO_CONTEXT;
     const value = await tool.handler(args as Record<string, unknown>, context);
     return { status: 'ok', value: value === undefined ? null : value };
   } catch (error) {
@@ -206,10 +223,11 @@ export interface McpExtrasHandlers {
 export async function dispatchMcpRequest(
   tools: readonly McpToolDefinition[],
   extras: McpExtrasHandlers,
-  call: McpBridgeCall
+  call: McpBridgeCall,
+  signal?: AbortSignal
 ): Promise<McpBridgeOutcome> {
   const kind = call.kind ?? 'tool';
-  if (kind === 'tool') return dispatchMcpCall(tools, call);
+  if (kind === 'tool') return dispatchMcpCall(tools, call, signal);
   const args = (call.arguments && typeof call.arguments === 'object' ? call.arguments : {}) as Record<string, unknown>;
   try {
     let value: unknown;

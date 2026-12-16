@@ -158,6 +158,8 @@ interface AppState {
   httpResponses: Record<string, HttpExecutionResponse>;
   grpcResponses: Record<string, GrpcExecutionResponse>;
   executedRequests: Record<string, ExecutedRequestMeta>;
+  /** The request that produced each endpoint's last response (a newer send may be running). */
+  respondedRequests: Record<string, ExecutedRequestMeta>;
   executingEndpoints: Record<string, { startTime: number }>;
   setEndpointExecuting: (endpointId: string, executing: boolean) => void;
   setExecutedRequest: (endpointId: string, meta: ExecutedRequestMeta) => void;
@@ -379,6 +381,17 @@ function confirmFixDisconnects(endpointIds: string[], action: string): boolean {
   );
 }
 
+/** Records which request a new response answers (the request is set when the send starts). */
+export function pairResponse(
+  paired: Record<string, ExecutedRequestMeta>,
+  executed: Record<string, ExecutedRequestMeta>,
+  endpointId: string,
+  response: unknown
+): Record<string, ExecutedRequestMeta> {
+  if (!endpointId || !response || !executed[endpointId]) return paired;
+  return { ...paired, [endpointId]: executed[endpointId] };
+}
+
 export const useAppStore = create<AppState>((set, get) => ({
   token: getAuthToken(),
   user: null,
@@ -566,6 +579,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   httpResponses: {},
   grpcResponses: {},
   executedRequests: {},
+  respondedRequests: {},
   setExecutedRequest: (endpointId, meta) =>
     set((state) => ({
       executedRequests: {
@@ -710,6 +724,11 @@ export const useAppStore = create<AppState>((set, get) => ({
       endpointResponses: {},
       lastHttpResponse: null,
       lastGrpcResponse: null,
+      // Responses belong to the account that sent them.
+      httpResponses: {},
+      grpcResponses: {},
+      executedRequests: {},
+      respondedRequests: {},
       isStreaming: false,
       activeStreamId: null,
       streamMessages: [],
@@ -923,6 +942,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         ...tabState,
         httpResponses: moved(state.httpResponses),
         executedRequests: moved(state.executedRequests),
+        respondedRequests: moved(state.respondedRequests),
       };
     });
   },
@@ -1339,10 +1359,12 @@ export const useAppStore = create<AppState>((set, get) => ({
   setLastHttpResponse: (res, endpointId = get().activeEndpointId || '') => set((state) => ({
     lastHttpResponse: res,
     httpResponses: endpointId ? { ...state.httpResponses, ...(res ? { [endpointId]: res } : {}) } : state.httpResponses,
+    respondedRequests: pairResponse(state.respondedRequests, state.executedRequests, endpointId, res),
   })),
   setLastGrpcResponse: (res, endpointId = get().activeEndpointId || '') => set((state) => ({
     lastGrpcResponse: res,
     grpcResponses: endpointId ? { ...state.grpcResponses, ...(res ? { [endpointId]: res } : {}) } : state.grpcResponses,
+    respondedRequests: pairResponse(state.respondedRequests, state.executedRequests, endpointId, res),
   })),
   getHttpResponse: (endpointId) => get().httpResponses[endpointId] || null,
   getGrpcResponse: (endpointId) => get().grpcResponses[endpointId] || null,

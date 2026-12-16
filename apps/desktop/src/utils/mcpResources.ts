@@ -30,7 +30,7 @@ export const MCP_RESOURCE_TEMPLATES: McpResourceTemplate[] = [
     uriTemplate: 'apilab://workspace/{workspace_id}/tree',
     name: 'workspace-tree',
     title: 'Workspace tree',
-    description: 'Every collection of a workspace with its folders and endpoints.',
+    description: 'Every collection of a workspace with its folders and endpoints (folders nested past 50 levels are marked truncated).',
     mimeType: RESOURCE_MIME,
   },
   {
@@ -131,7 +131,7 @@ export async function readResource(
     case 'tree': {
       const { collections } = await deps.callTool('list_collections', { workspace_id: parsed.workspaceId });
       const trees = [];
-      for (const c of collections ?? []) trees.push(await deps.callTool('get_collection_tree', { collection_id: c.id }));
+      for (const c of collections ?? []) trees.push(await deps.callTool('get_collection_tree', { collection_id: c.id, depth: 50 }));
       value = { workspace_id: parsed.workspaceId, collections: trees };
       break;
     }
@@ -192,6 +192,8 @@ export function debugPromptText(endpointId: string, symptom?: string): string {
   return [
     `Find out why the API Lab endpoint ${endpointId} fails${symptom ? ` (reported: ${symptom})` : ''}, then propose a fix.`,
     '',
+    'These steps send HTTP and unary gRPC endpoints. For a FIX endpoint use fix_connect, fix_send and fix_read_events; for a streaming gRPC method use grpc_stream_start and grpc_stream_read instead of send_endpoint.',
+    '',
     '1. Read the endpoint (attached, or get_endpoint) and get_collection_settings for the auth, headers and scripts it inherits.',
     '2. Reproduce with send_endpoint. Look at the status, body, script tests, logs and the resolved request.',
     '3. Check {{variables}} with resolve_template: an unresolved or wrong variable is a common cause. get_environment_variables shows what the environment holds (secrets stay masked).',
@@ -204,6 +206,8 @@ export function debugPromptText(endpointId: string, symptom?: string): string {
 export function testsPromptText(endpointId: string, focus?: string): string {
   return [
     `Write post-response tests for the API Lab endpoint ${endpointId}${focus ? `, focusing on: ${focus}` : ''}.`,
+    '',
+    'Post-response tests run after send_endpoint, so this is for HTTP and unary gRPC endpoints. If the endpoint is FIX or a streaming gRPC method, say that tests cannot be written for it this way and stop.',
     '',
     '1. Read the endpoint (attached, or get_endpoint), including any post-response script it already has.',
     '2. Send it with send_endpoint to see a real response.',

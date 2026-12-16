@@ -33,6 +33,81 @@ pub enum BridgeError {
     Token(String),
     #[error("API Lab MCP request failed: {0}")]
     Http(String),
+    /// The server no longer knows this session (the app restarted). Carries the stale id.
+    #[error("the API Lab MCP session ended (the app restarted)")]
+    SessionExpired(String),
+}
+
+/// True when a process with this id runs. The discovery file names the app's pid: if that
+/// process is gone the file is stale (a crash), and whatever now listens on the recorded port
+/// must not receive the token.
+#[must_use]
+pub fn process_alive(pid: u32) -> bool {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
+        use windows_sys::Win32::System::Threading::{GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+        // SAFETY: plain Win32 calls on a handle we open and close here.
+        unsafe {
+            let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if handle.is_null() {
+                return false;
+            }
+            let mut code = 0u32;
+            let ok = GetExitCodeProcess(handle, &mut code) != 0;
+            CloseHandle(handle);
+            ok && code == STILL_ACTIVE as u32
+        }
+    }
+    #[cfg(unix)]
+    {
+        let Ok(pid) = libc::pid_t::try_from(pid) else { return false };
+        if pid <= 0 {
+            return false;
+        }
+        // SAFETY: signal 0 only checks that the process exists.
+        let rc = unsafe { libc::kill(pid, 0) };
+        rc == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        let _ = pid;
+        true
+    }
+}
+
+/// Incremental `text/event-stream` reader for the long-lived GET stream: feed it chunks as
+/// they arrive (split anywhere, even inside a UTF-8 character) and get the complete messages.
+#[derive(Debug, Default)]
+pub struct SseStream {
+    buf: Vec<u8>,
+}
+
+impl SseStream {
+    pub fn push(&mut self, chunk: &[u8]) -> Vec<Value> {
+        self.buf.extend_from_slice(chunk);
+        let mut messages = Vec::new();
+        while let Some((end, sep)) = find_event_end(&self.buf) {
+            let event: Vec<u8> = self.buf.drain(..end + sep).collect();
+            let text = String::from_utf8_lossy(&event[..end]).replace("\r\n", "\n");
+            messages.extend(
+                parse_sse_data(&format!("{text}\n\n"))
+                    .iter()
+                    .filter_map(|data| serde_json::from_str::<Value>(data).ok()),
+            );
+        }
+        messages
+    }
+}
+
+/// Position and length of the first blank-line event separator.
+fn find_event_end(buf: &[u8]) -> Option<(usize, usize)> {
+    let lf = buf.windows(2).position(|w| w == b"\n\n").map(|i| (i, 2));
+    let crlf = buf.windows(4).position(|w| w == b"\r\n\r\n").map(|i| (i, 4));
+    match (lf, crlf) {
+        (Some(a), Some(b)) => Some(if a.0 <= b.0 { a } else { b }),
+        (a, b) => a.or(b),
+    }
 }
 
 /// Same directory Tauri's `app_config_dir()` resolves to on each platform.
@@ -173,6 +248,26 @@ mod tests {
         let e = error_response(json!(9), "down");
         assert_eq!(e["id"], 9);
         assert_eq!(e["error"]["message"], "down");
+    }
+
+    #[test]
+    fn sse_stream_handles_split_chunks() {
+        let mut sse = SseStream::default();
+        let text = "data: {\"method\":\"notifications/tools/list_changed\",\"p\":\"\u{e9}\"}\n\n: ping\n\n";
+        let bytes = text.as_bytes();
+        // Split inside the two-byte character and inside the separator.
+        let cut = text.find('\u{e9}').unwrap() + 1;
+        assert!(sse.push(&bytes[..cut]).is_empty());
+        let messages = sse.push(&bytes[cut..]);
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0]["p"], "\u{e9}");
+        assert!(sse.push(b"data: {\"id\":2}\r\n\r\n").iter().any(|m| m["id"] == 2));
+    }
+
+    #[test]
+    fn liveness_of_processes() {
+        assert!(process_alive(std::process::id()));
+        assert!(!process_alive(u32::MAX - 1));
     }
 
     #[test]

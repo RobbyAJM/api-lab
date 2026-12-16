@@ -244,12 +244,32 @@ test('set_active_environment checks membership and allows null', async () => {
   assert.equal(deps.state.env, null);
 });
 
+test('set_active_environment does not apply after a workspace switch', async () => {
+  const deps = makeDeps();
+  const get = deps.get;
+  deps.get = async <T,>(path: string) => {
+    const value = await get<T>(path);
+    deps.state.ws = 'w2'; // The user switches while the lookup is pending.
+    return value;
+  };
+  const before = deps.state.env;
+  const stale = await call(deps, 'set_active_environment', { environment_id: 'env2' });
+  assert.equal(stale.status, 'error');
+  assert.match((stale as any).message, /workspace changed/);
+  assert.equal(deps.state.env, before);
+});
+
 test('read_app_logs filters by level and text', async () => {
   const deps = makeDeps();
   assert.equal((await ok(deps, 'read_app_logs')).lines.length, 3);
   assert.equal((await ok(deps, 'read_app_logs', { level: 'warn' })).lines.length, 2);
   assert.deepEqual((await ok(deps, 'read_app_logs', { level: 'error', contains: 'ORDERS' })).lines.length, 1);
-  assert.deepEqual(filterLogLines(['a ERROR b'], 'error'), ['a ERROR b']);
+  const info = '2026-12-15T07:03:07.120Z  INFO api_lab::sync: retry after ERROR from server';
+  const error = '2026-12-15T07:03:08.000Z ERROR api_lab::sync: gave up';
+  const warn = '2026-12-15T07:03:09.000Z  WARN api_lab: slow';
+  assert.deepEqual(filterLogLines([info, error, warn], 'error'), [error]);
+  assert.deepEqual(filterLogLines([info, error, warn], 'warn'), [error, warn]);
+  assert.deepEqual(filterLogLines([info, error], 'all', 'gave'), [error]);
 });
 
 test('helpers', () => {

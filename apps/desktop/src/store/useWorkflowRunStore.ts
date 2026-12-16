@@ -122,19 +122,28 @@ interface WorkflowRunStore {
   stopRun: (workflowId: string) => void;
   stopAllRuns: () => void;
   clearRun: (workflowId: string) => void;
+  /** With `runId`, only applies while that run is still the workflow's current run. */
   appendLog: (
     workflowId: string,
     level: 'info' | 'warn' | 'error',
     message: string,
-    nodeId?: string
+    nodeId?: string,
+    runId?: string
   ) => void;
+  /** With `runId`, only applies while that run is still the workflow's current run. */
   markEnvironmentVarsSynced: (
     workflowId: string,
     keys: string[],
     syncedKeys: string[],
-    envName?: string | null
+    envName?: string | null,
+    runId?: string
   ) => void;
   isWorkflowRunning: (workflowId: string) => boolean;
+}
+
+/** Whether run-scoped feedback for `runId` belongs to the snapshot (no id: always). */
+export function isCurrentRun(snapshot: { runId: string | null }, runId: string | undefined): boolean {
+  return runId === undefined || snapshot.runId === runId;
 }
 
 export const useWorkflowRunStore = create<WorkflowRunStore>((set, get) => ({
@@ -189,10 +198,10 @@ export const useWorkflowRunStore = create<WorkflowRunStore>((set, get) => ({
     });
   },
 
-  appendLog: (workflowId, level, message, nodeId) => {
+  appendLog: (workflowId, level, message, nodeId, runId) => {
     set((state) => {
       const curr = state.runs[workflowId];
-      if (!curr) return state;
+      if (!curr || !isCurrentRun(curr, runId)) return state;
       const entry: WorkflowLogEntry = {
         id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         timestamp: new Date().toISOString(),
@@ -212,10 +221,11 @@ export const useWorkflowRunStore = create<WorkflowRunStore>((set, get) => ({
     });
   },
 
-  markEnvironmentVarsSynced: (workflowId, keys, syncedKeys, envName) => {
+  markEnvironmentVarsSynced: (workflowId, keys, syncedKeys, envName, runId) => {
     set((state) => {
       const curr = state.runs[workflowId];
-      if (!curr) return state;
+      // A late finish of an earlier run must not mark the next run's variables.
+      if (!curr || !isCurrentRun(curr, runId)) return state;
 
       const nextEntries = { ...curr.variableEntries };
       for (const k of keys) {

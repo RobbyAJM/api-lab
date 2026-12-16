@@ -152,6 +152,30 @@ export function fixMessagesAfter<T extends { id: string }>(
   return { messages: newestFirst.slice(0, index).reverse(), gap: false };
 }
 
+/**
+ * Up to `limit` messages to return (admin ones skipped unless asked), and the id of the last
+ * message examined, so the next read resumes after skipped heartbeats too.
+ */
+export function pageFixMessages<T extends { id: string; is_admin: boolean }>(
+  oldestFirst: readonly T[],
+  limit: number,
+  includeAdmin: boolean
+): { messages: T[]; lastSeen: string | null; more: boolean } {
+  const messages: T[] = [];
+  let examined = 0;
+  for (const m of oldestFirst) {
+    if (messages.length >= limit) break;
+    examined++;
+    if (includeAdmin || !m.is_admin) messages.push(m);
+  }
+  const rest = oldestFirst.slice(examined);
+  return {
+    messages,
+    lastSeen: examined > 0 ? oldestFirst[examined - 1].id : null,
+    more: rest.some((m) => includeAdmin || !m.is_admin),
+  };
+}
+
 /** `35=D|55=AAPL|…` from a message type and fields, for agents that do not write raw FIX. */
 export function buildFixRaw(msgType: string, fields: Record<string, string | number> | Array<[string, string | number]>): string {
   const pairs = Array.isArray(fields) ? fields : Object.entries(fields);
@@ -187,21 +211,33 @@ export interface SessionToolDeps {
     onMessage: (msg: unknown) => void
   ) => Promise<GrpcExecutionResponse>;
   sendGrpcStreamMessage: (streamId: string, payload: unknown) => Promise<boolean>;
+  /** Half-closes the request side of a client/bidi stream. */
+  finishGrpcStreamInput: (streamId: string) => Promise<boolean>;
   cancelGrpcStream: (streamId: string) => Promise<boolean>;
+  /** The signed-in account; streams belong to the account that started them. */
+  currentUserId: () => string | null;
+  /** Registers a callback for sign-in/sign-out and account switches. */
+  onIdentityChange?: (listener: () => void) => void;
   /** A stream the user runs in a gRPC tab, if any. */
   uiStream: () => { streamId: string; endpointId: string } | null;
   fix: FixSessionsPort;
   onEnvironmentChanged: (environmentId: string) => void;
   sleep?: (ms: number) => Promise<void>;
   newStreamId?: () => string;
+  /** Overrides STREAM_STARTUP_WAIT_MS (tests). */
+  startupWaitMs?: number;
 }
 
 export const STREAM_BUFFER_LIMIT = 1000;
+/** Native `status_message` of a stream ended by a cancel (packages/grpc-client). */
+export const STREAM_CANCELLED_MESSAGE = 'Stream cancelled';
 export const MAX_WAIT_MS = 50_000;
 export const DEFAULT_STREAM_TIMEOUT_MS = 60_000;
 const MAX_STREAM_TIMEOUT_MS = 3_600_000;
 const MAX_KEPT_STREAMS = 20;
 const DEFAULT_READ_MAX = 100;
+/** How long grpc_stream_start waits for the first reply (or an early close) before returning. */
+export const STREAM_STARTUP_WAIT_MS = 1_500;
 
 const enc = encodeURIComponent;
 const defaultSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -214,6 +250,11 @@ type StreamEvent =
 
 interface StreamSession {
   id: string;
+  userId: string | null;
+  /** The request side was half-closed: no more sends. */
+  inputClosed: boolean;
+  cancelRequested: boolean;
+  timedOut: boolean;
   endpoint: { id: string; name: string; service: string; method: string };
   startedAt: string;
   env: LoadedEnvironment;
@@ -249,9 +290,22 @@ export function createSessionTools(deps: SessionToolDeps): McpToolDefinition[] {
     maskSecrets(value, secretValues(env.maskedKeys, env.variables, ...more));
   const stream = (id: string) => {
     const s = streams.get(id);
-    if (!s) throw new Error(`Unknown stream ${id}. Streams are listed by list_active_sessions.`);
+    // Streams started by another account (before a sign-out or switch) are not visible.
+    if (!s || s.userId !== deps.currentUserId()) throw new Error(`Unknown stream ${id}. Streams are listed by list_active_sessions.`);
     return s;
   };
+  const mine = () => [...streams.values()].filter((s) => s.userId === deps.currentUserId());
+  /** Ends every stream of the previous account: its results stay out of reach of the next one. */
+  const retireStreams = () => {
+    for (const s of streams.values()) {
+      if (s.open) {
+        s.cancelRequested = true;
+        void deps.cancelGrpcStream(s.id).catch(() => false);
+      }
+    }
+    streams.clear();
+  };
+  deps.onIdentityChange?.(retireStreams);
   const forget = () => {
     if (streams.size <= MAX_KEPT_STREAMS) return;
     for (const [id, s] of streams) {
@@ -263,6 +317,7 @@ export function createSessionTools(deps: SessionToolDeps): McpToolDefinition[] {
     stream_id: s.id,
     endpoint: s.endpoint,
     open: s.open,
+    ...(s.open && s.inputClosed ? { input_closed: true } : {}),
     started_at: s.startedAt,
     events: s.buffer.lastSeq,
     ...(s.final ? { result: s.final } : {}),
@@ -314,7 +369,7 @@ export function createSessionTools(deps: SessionToolDeps): McpToolDefinition[] {
           environment_id: { type: ['string', 'null'], description: 'Defaults to the active environment; null for none.' },
           run_scripts: { type: 'boolean', description: 'Default true.' },
           sync_environment: { type: 'boolean', description: 'Default true: write script variable changes to the environment when the stream ends.' },
-          timeout_ms: { type: 'number', description: `Stream deadline (default ${DEFAULT_STREAM_TIMEOUT_MS}, max ${MAX_STREAM_TIMEOUT_MS}).` },
+          timeout_ms: { type: 'number', description: `Cancel the stream after this long (default ${DEFAULT_STREAM_TIMEOUT_MS}, max ${MAX_STREAM_TIMEOUT_MS}).` },
         },
         required: ['endpoint_id'],
         additionalProperties: false,
@@ -339,6 +394,10 @@ export function createSessionTools(deps: SessionToolDeps): McpToolDefinition[] {
         const id = newStreamId();
         const session: StreamSession = {
           id,
+          userId: deps.currentUserId(),
+          inputClosed: false,
+          cancelRequested: false,
+          timedOut: false,
           endpoint: { id: ep.id, name: ep.name, service: draft.service, method: draft.method },
           startedAt: new Date().toISOString(),
           env,
@@ -349,12 +408,17 @@ export function createSessionTools(deps: SessionToolDeps): McpToolDefinition[] {
         };
         let opened!: (error?: string) => void;
         const openedOrBlocked = new Promise<string | undefined>((resolve) => (opened = resolve));
+        // Native streams carry no deadline: timeout_ms is enforced here by cancelling.
+        let deadline: ReturnType<typeof setTimeout> | undefined;
         const close = (event: Extract<StreamEvent, { type: 'closed' }>, final: Record<string, unknown>) => {
+          if (deadline !== undefined) clearTimeout(deadline);
           session.open = false;
-          session.final = final;
+          session.final = session.timedOut ? { ...final, outcome: 'timed_out', timeout_ms: timeout } : final;
           session.buffer.push(event);
           session.buffer.wake();
         };
+        // Errors can quote resolved values (a URL with a token, a script message): mask them.
+        const hide = (text: string) => maskSecrets(text, secretValues(env.maskedKeys, env.variables, session.variables));
 
         session.done = runRequestPipeline(
           {
@@ -367,15 +431,22 @@ export function createSessionTools(deps: SessionToolDeps): McpToolDefinition[] {
             loadScope: { collection: async () => collection, folders: async () => folders },
           },
           grpcProtocol(
-            (req, vars) =>
-              deps.startGrpcStream(req, vars, id, (msg) =>
+            (req, vars) => {
+              // The variables after pre-request scripts: follow-up sends substitute these.
+              session.variables = { ...vars };
+              deadline = setTimeout(() => {
+                if (!session.open) return;
+                session.timedOut = true;
+                void deps.cancelGrpcStream(id).catch(() => false);
+              }, timeout);
+              return deps.startGrpcStream(req, vars, id, (msg) =>
                 session.buffer.push({ type: 'received', at: new Date().toISOString(), message: msg })
-              ),
+              );
+            },
             draft.auth
           ),
           {
             onExecuted: (meta) => {
-              session.variables = { ...env.variables };
               session.buffer.push({ type: 'sent', at: meta.timestamp, message: meta.grpc?.payload ?? request.payload });
               opened();
             },
@@ -383,20 +454,22 @@ export function createSessionTools(deps: SessionToolDeps): McpToolDefinition[] {
         ).then(
           async (result) => {
             if (result.outcome === 'blocked') {
-              opened(result.error);
+              const error = hide(result.error ?? '');
+              opened(error);
               close(
-                { type: 'closed', at: new Date().toISOString(), status_code: 2, status_message: 'Pre-request Script Error', error: result.error },
-                { outcome: 'blocked', error: result.error, tests: shapeTests(result.tests), logs: result.logs.slice(-50) }
+                { type: 'closed', at: new Date().toISOString(), status_code: 2, status_message: 'Pre-request Script Error', error },
+                { outcome: 'blocked', error, tests: shapeTests(result.tests), logs: result.logs.slice(-50) }
               );
               return;
             }
             session.variables = result.variables;
             const resp = result.response;
             const final: Record<string, unknown> = {
-              outcome: resp.error ? 'failed' : 'closed',
+              // Native streams end with status 0 either way; the message says whether a cancel ended it.
+              outcome: resp.error ? 'failed' : resp.status_message === STREAM_CANCELLED_MESSAGE ? 'cancelled' : 'closed',
               status_code: resp.status_code,
               status_message: resp.status_message,
-              ...(resp.error ? { error: resp.error } : {}),
+              ...(resp.error ? { error: hide(resp.error) } : {}),
               time_ms: resp.response_time_ms,
               trailers: redactHeaders(resp.metadata),
               tests: shapeTests(result.tests),
@@ -414,12 +487,12 @@ export function createSessionTools(deps: SessionToolDeps): McpToolDefinition[] {
               }
             }
             close(
-              { type: 'closed', at: new Date().toISOString(), status_code: resp.status_code, status_message: resp.status_message, ...(resp.error ? { error: resp.error } : {}) },
+              { type: 'closed', at: new Date().toISOString(), status_code: resp.status_code, status_message: resp.status_message, ...(resp.error ? { error: hide(resp.error) } : {}) },
               final
             );
           },
           (err) => {
-            const message = (err as Error)?.message ?? String(err);
+            const message = hide((err as Error)?.message ?? String(err));
             opened(message);
             close({ type: 'closed', at: new Date().toISOString(), status_code: 14, status_message: 'Stream Failed', error: message }, { outcome: 'failed', error: message });
           }
@@ -435,36 +508,80 @@ export function createSessionTools(deps: SessionToolDeps): McpToolDefinition[] {
               : `The stream could not start: ${blocked}`
           );
         }
-        return masked({ ...streamState(session), cursor: 0, next: 'Read with grpc_stream_read { stream_id, cursor: 0, wait_ms }.' }, env);
+        // Let a refused call (bad address, unknown method, auth) close before calling it open.
+        const sentSeq = session.buffer.lastSeq;
+        if (session.open) await Promise.race([session.buffer.waitAfter(sentSeq, deps.startupWaitMs ?? STREAM_STARTUP_WAIT_MS), session.done]);
+        if (!session.open && session.final?.outcome === 'failed') {
+          throw new Error(`The stream closed right away: ${String(session.final.error ?? session.final.status_message ?? 'unknown error')}`);
+        }
+        return masked(
+          { ...streamState(session), cursor: 0, next: 'Read with grpc_stream_read { stream_id, cursor: 0, wait_ms }.' },
+          env,
+          session.variables
+        );
       },
     }),
 
-    defineTool<{ stream_id: string; payload: unknown }>({
+    defineTool<{ stream_id: string; payload?: unknown; end_input?: boolean }>({
       name: 'grpc_stream_send',
       title: 'Send on gRPC stream',
-      description: 'Send one more request message on an open client or bidirectional stream. {{variables}} are substituted.',
+      description:
+        'Queue one more request message on an open client or bidirectional stream ({{variables}} are substituted), and/or pass end_input: true to half-close: ' +
+        'the server sees the end of input (client streams usually reply then) and replies keep arriving. Server-streaming calls take no further messages.',
       tier: 'execute',
       inputSchema: {
         type: 'object',
-        properties: { stream_id: streamIdProp, payload: { description: 'Request message (JSON object or string).' } },
-        required: ['stream_id', 'payload'],
+        properties: {
+          stream_id: streamIdProp,
+          payload: { description: 'Request message (JSON object or string).' },
+          end_input: { type: 'boolean', description: 'Half-close the request side after this message (or without one).' },
+        },
+        required: ['stream_id'],
         additionalProperties: false,
       },
-      handler: async ({ stream_id, payload }) => {
+      handler: async ({ stream_id, payload, end_input }) => {
         const s = stream(stream_id);
         if (!s.open) throw new Error('This stream is closed.');
-        let message = payload;
-        if (typeof message === 'string') {
-          try {
-            message = JSON.parse(message);
-          } catch {
-            throw new Error('payload is not valid JSON.');
+        if (payload === undefined && !end_input) throw new Error('Pass a payload, end_input: true, or both.');
+        if (s.inputClosed) throw new Error('The request side of this stream is closed (end_input was sent); read the replies with grpc_stream_read.');
+        let seq: number | undefined;
+        let resolved: unknown;
+        if (payload !== undefined) {
+          let message = payload;
+          if (typeof message === 'string') {
+            try {
+              message = JSON.parse(message);
+            } catch {
+              throw new Error('payload is not valid JSON.');
+            }
           }
+          resolved = substituteDeep(message, s.variables);
+          try {
+            await deps.sendGrpcStreamMessage(s.id, resolved);
+          } catch (err) {
+            const text = (err as Error)?.message ?? String(err);
+            throw new Error(
+              /closed|not found/i.test(text)
+                ? 'This stream takes no more messages: it is server-streaming, its input was closed, or it ended.'
+                : maskSecrets(text, secretValues(s.env.maskedKeys, s.env.variables, s.variables))
+            );
+          }
+          seq = s.buffer.push({ type: 'sent', at: new Date().toISOString(), message: resolved });
         }
-        const resolved = substituteDeep(message, s.variables);
-        await deps.sendGrpcStreamMessage(s.id, resolved);
-        const seq = s.buffer.push({ type: 'sent', at: new Date().toISOString(), message: resolved });
-        return masked({ stream_id: s.id, sent: true, seq }, s.env, s.variables);
+        if (end_input) {
+          await deps.finishGrpcStreamInput(s.id);
+          s.inputClosed = true;
+        }
+        // The app hands the message to the stream's queue; the server may still reject it.
+        return masked(
+          {
+            stream_id: s.id,
+            ...(seq !== undefined ? { queued: true, seq } : {}),
+            ...(end_input ? { input_closed: true } : {}),
+          },
+          s.env,
+          s.variables
+        );
       },
     }),
 
@@ -521,10 +638,12 @@ export function createSessionTools(deps: SessionToolDeps): McpToolDefinition[] {
       handler: async ({ stream_id }) => {
         const s = stream(stream_id);
         if (s.open) {
+          s.cancelRequested = true;
           await deps.cancelGrpcStream(s.id);
           await Promise.race([s.done, sleep(5_000)]);
         }
-        return masked(streamState(s), s.env, s.variables);
+        // Still open: the cancel was asked for but the stream has not reported its end yet.
+        return masked({ ...streamState(s), ...(s.open ? { cancel_requested: true } : {}) }, s.env, s.variables);
       },
     }),
 
@@ -564,7 +683,7 @@ export function createSessionTools(deps: SessionToolDeps): McpToolDefinition[] {
       endpoint_id: string;
       message?: string;
       msg_type?: string;
-      fields?: Record<string, string | number>;
+      fields?: Record<string, string | number> | Array<[string, string | number]>;
       environment_id?: string | null;
     }>({
       name: 'fix_send',
@@ -579,7 +698,10 @@ export function createSessionTools(deps: SessionToolDeps): McpToolDefinition[] {
           endpoint_id: { type: 'string' },
           message: { type: 'string' },
           msg_type: { type: 'string', description: 'MsgType (tag 35), e.g. D for NewOrderSingle.' },
-          fields: { type: 'object', description: 'Tag → value, in order.' },
+          fields: {
+            type: ['object', 'array'],
+            description: 'Tag → value ({ "55": "AAPL" }), or ordered [tag, value] pairs ([["55","AAPL"],["453","2"],["448","A"]]) for repeating groups.',
+          },
           environment_id: { type: ['string', 'null'] },
         },
         required: ['endpoint_id'],
@@ -628,13 +750,13 @@ export function createSessionTools(deps: SessionToolDeps): McpToolDefinition[] {
         if (!st) throw new Error('No FIX session for this endpoint in API Lab. Start one with fix_connect.');
         const after = fixMessagesAfter(st.messages, cursor);
         const limit = Math.max(1, Math.min(1000, Math.floor(max ?? DEFAULT_READ_MAX)));
-        const page = after.messages.slice(0, limit);
-        const newest = page.length ? page[page.length - 1].id : cursor ?? st.messages[0]?.id ?? null;
+        const page = pageFixMessages(after.messages, limit, !!include_admin);
+        const newest = page.lastSeen ?? cursor ?? st.messages[0]?.id ?? null;
         return {
           ...fixState(endpoint_id),
-          messages: page.filter((m) => include_admin || !m.is_admin).map((m) => ({ id: m.id, ...shapeFixMessage(m) })),
+          messages: page.messages.map((m) => ({ id: m.id, ...shapeFixMessage(m) })),
           cursor: newest,
-          more: after.messages.length > page.length,
+          more: page.more,
           ...(after.gap ? { gap: true } : {}),
           transport: st.transportLogs.slice(-10).map((l) => `${l.timestamp} ${l.level} ${l.detail}`),
         };
@@ -671,10 +793,10 @@ export function createSessionTools(deps: SessionToolDeps): McpToolDefinition[] {
         const ui = deps.uiStream();
         return {
           grpc_streams: [
-            ...[...streams.values()].filter((s) => s.open).map((s) => ({ ...streamState(s), owner: 'mcp' })),
+            ...mine().filter((s) => s.open).map((s) => ({ ...streamState(s), owner: 'mcp' })),
             ...(ui ? [{ stream_id: ui.streamId, endpoint: { id: ui.endpointId }, open: true, owner: 'app' }] : []),
           ],
-          closed_mcp_streams: [...streams.values()].filter((s) => !s.open).map((s) => s.id),
+          closed_mcp_streams: mine().filter((s) => !s.open).map((s) => s.id),
           fix_sessions: deps.fix
             .endpointIds()
             .map(fixState)

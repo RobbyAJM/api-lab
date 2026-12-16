@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildCurlCommand, curlUrl, shellQuote } from './curlExport.ts';
+import { buildCurlCommand, curlUrl, mergeHeaders, shellQuote } from './curlExport.ts';
 import { parseCurlCommand } from './curlImport.ts';
 
 test('shell quoting', () => {
@@ -51,7 +51,7 @@ test('multipart and binary reference files', () => {
       { name: 'off', value: 'x', enabled: false },
     ]),
   });
-  assert.match(multipart, /-F 'note=hi'/);
+  assert.match(multipart, /--form-string 'note=hi'/);
   assert.match(multipart, /-F 'file=@a\.png;type=image\/png'/);
   assert.ok(!multipart.includes('AAAA'));
   assert.ok(!multipart.includes('off='));
@@ -64,4 +64,17 @@ test('multipart and binary reference files', () => {
     body: JSON.stringify({ filename: 'dump.bin', data: 'QUJD' }),
   });
   assert.match(binary, /--data-binary '@dump\.bin'$/);
+});
+
+test('query before fragment, case-insensitive header merge, method check, literal form values', () => {
+  assert.equal(curlUrl('https://example.test/items?old=1#details', [['page', '2']]), 'https://example.test/items?page=2#details');
+  assert.deepEqual(mergeHeaders({ 'X-Team': 'extra', Accept: '*/*' }, { 'x-team': 'request' }), { 'x-team': 'request', Accept: '*/*' });
+  const cmd = buildCurlCommand(
+    { method: 'POST', url: 'https://x.test', headers: { 'x-team': 'req' }, query_params: [], body: JSON.stringify([{ name: 'p', value: '@/etc/passwd' }]), body_type: 'multipart' },
+    { 'X-Team': 'extra' }
+  );
+  assert.equal((cmd.match(/x-team/gi) ?? []).length, 1);
+  assert.match(cmd, /--form-string 'p=@\/etc\/passwd'/);
+  assert.throws(() => buildCurlCommand({ method: 'GET; rm -rf ~', url: 'https://x.test', headers: {}, query_params: [] }), /not a valid HTTP method/);
+  assert.match(buildCurlCommand({ method: 'M-SEARCH', url: 'https://x.test', headers: {}, query_params: [] }), /-X 'M-SEARCH'/);
 });

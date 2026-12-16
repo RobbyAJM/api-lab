@@ -1497,10 +1497,10 @@ const WorkflowEditorInner: React.FC<{ workflow: Workflow }> = ({ workflow }) => 
             const env = outcome.environment;
             if (env.keys.length > 0 && !env.error && !env.skipped) {
               queryClient.invalidateQueries({ queryKey: ['variables', activeEnvironmentId] });
-              markEnvironmentVarsSynced(workflow.id, env.keys, env.syncedKeys, activeEnvironmentName);
+              markEnvironmentVarsSynced(workflow.id, env.keys, env.syncedKeys, activeEnvironmentName, result.runId);
             }
             const line = environmentSyncLogLine(env);
-            if (line) appendLog(workflow.id, line.level, line.message);
+            if (line) appendLog(workflow.id, line.level, line.message, undefined, result.runId);
             if (outcome.saved) {
               void refetchRuns();
               queryClient.invalidateQueries({ queryKey: ['workflows', activeWorkspaceId] });
