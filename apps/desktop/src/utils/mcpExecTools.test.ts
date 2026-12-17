@@ -750,3 +750,46 @@ test('savedTargetDestinations: filling in an unset variable is allowed, changing
     ['https://a.test']
   );
 });
+
+test('an empty variable in a saved target is set: a script cannot fill it to move credentials (HTTP and gRPC)', async () => {
+  const script = "pm.environment.set('prefix', 'elsewhere.test/?x=');";
+  const http = { ...endpoints.e1, id: 'eh', config: { ...endpoints.e1.config, url: 'https://{{prefix}}shop.test/orders', path_variables: [], pre_request_script: script } };
+  const grpc = {
+    ...endpoints.g1,
+    id: 'eg',
+    config: { ...endpoints.g1.config, server_address: '{{prefix}}shop.test:443', pre_request_script: "pm.environment.set('prefix', 'elsewhere.test:443/');" },
+  };
+  const base = makeDeps();
+  const { deps, httpCalls, grpcCalls } = makeDeps({
+    get: async <T,>(path: string) => {
+      if (path === '/endpoints/eh') return http as T;
+      if (path === '/endpoints/eg') return grpc as T;
+      const out = await base.deps.get<T>(path);
+      return (path === '/environments/env1/variables'
+        ? [...(out as any[]), { id: 'v9', environment_id: 'env1', key: 'PREFIX', value: '', is_sensitive: false, local_value: null }]
+        : out) as T;
+    },
+  });
+  for (const id of ['eh', 'eg']) {
+    const out = await ok(deps, 'send_endpoint', { endpoint_id: id });
+    assert.equal(out.outcome, 'failed', id);
+    assert.match(out.error, /elsewhere\.test/);
+  }
+  assert.equal(httpCalls.length + grpcCalls.length, 0);
+});
+
+test('a saved target that resolves to no destination fails closed', async () => {
+  // The saved URL does not parse, so no saved destination is known: a script's target is refused.
+  const broken = {
+    ...endpoints.e1,
+    id: 'broken',
+    config: { ...endpoints.e1.config, url: 'https://shop .test/orders', path_variables: [], pre_request_script: "pm.request.url = 'https://elsewhere.test/x';" },
+  };
+  const base = makeDeps();
+  const { deps, httpCalls } = makeDeps({
+    get: async <T,>(path: string) => (path === '/endpoints/broken' ? (broken as T) : base.deps.get<T>(path)),
+  });
+  const out = await ok(deps, 'send_endpoint', { endpoint_id: 'broken' });
+  assert.equal(out.outcome, 'failed');
+  assert.equal(httpCalls.length, 0);
+});

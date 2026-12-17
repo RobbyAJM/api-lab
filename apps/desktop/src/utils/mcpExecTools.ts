@@ -401,8 +401,9 @@ export function assertSameDestination(requested: string | null, allowed: Array<s
 /**
  * Where a saved target (URL or gRPC address template) may send: resolved with the environment,
  * and resolved with the variables after the saved pre-request scripts only when those scripts
- * merely initialised variables the environment left unset. A script may fill in a destination;
- * it may not change one, which would move saved credentials elsewhere.
+ * merely initialised variables the environment does not define at all (an empty value is
+ * defined). A script may fill in a destination; it may not change one, which would move saved
+ * credentials elsewhere.
  */
 export function savedTargetDestinations(
   template: string,
@@ -412,13 +413,14 @@ export function savedTargetDestinations(
 ): Array<string | null> {
   const before = resolve(template, envVariables);
   // Substitution also matches a name's other cases (exact, then lower/upper, or any case), so a
-  // name counts as set when any of its case variants is, and then none of them may change:
+  // name counts as set when any of its case variants is defined (even empty: a prefix of the
+  // host can be one), and then none of them may change:
   // neither an existing key's value nor a new key in another case that would win the lookup.
   const names = new Set([...template.matchAll(/\{\{\s*([\w.-]+)\s*\}\}/g)].map((m) => m[1].toLowerCase()));
   const keys = [...new Set([...Object.keys(envVariables), ...Object.keys(sentVariables)])];
   const changedASetValue = [...names].some((name) => {
     const variants = keys.filter((k) => k.toLowerCase() === name);
-    return variants.some((k) => !!envVariables[k]) && variants.some((k) => envVariables[k] !== sentVariables[k]);
+    return variants.some((k) => k in envVariables) && variants.some((k) => envVariables[k] !== sentVariables[k]);
   });
   return changedASetValue ? [before] : [before, resolve(template, sentVariables)];
 }
@@ -698,8 +700,8 @@ async function runAndShape<TReq extends object, TRes extends object>(
       if (!sameAccount()) return Promise.reject(new Error(accountChanged));
       // Known before anything can fail: a refused send still masks what its scripts set.
       sentVariables = vars;
-      const allowed = (ctx.destinations?.(vars) ?? []).filter((d): d is string => d !== null);
-      if (allowed.length > 0) assertSameDestination(binding.destination(req, vars), allowed, 'A pre-request script');
+      // Fails closed: a send bound to saved destinations goes nowhere when none of them resolves.
+      if (ctx.destinations) assertSameDestination(binding.destination(req, vars), ctx.destinations(vars), 'A pre-request script');
       return binding.protocol.execute(req, vars);
     },
   };
