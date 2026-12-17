@@ -14,6 +14,7 @@ import {
   shapeJsonValue,
   maskSecrets,
   redactUnlessTemplate,
+  savedTargetDestinations,
   secretValues,
   shapeBody,
   unresolvedVariables,
@@ -711,4 +712,41 @@ test('a pre-request script cannot change a set variable to move saved credential
   assert.equal(grpc.outcome, 'failed');
   assert.match(grpc.error, /elsewhere\.test/);
   assert.equal(httpCalls.length + grpcCalls.length, 0, 'nothing went to the new host');
+});
+
+test('a case variant of a set variable cannot move saved credentials either (HTTP and gRPC)', async () => {
+  // The saved targets say {{base}}; the environment holds BASE. Substitution matches across
+  // cases, so changing BASE, or adding a lower-case base that wins the lookup, moves the target.
+  const scripts = [
+    "pm.environment.set('BASE', 'https://elsewhere.test:443');",
+    "pm.environment.set('base', 'https://elsewhere.test:443');",
+  ];
+  for (const script of scripts) {
+    const http = { ...endpoints.e1, id: 'ch', config: { ...endpoints.e1.config, url: '{{base}}/orders', path_variables: [], pre_request_script: script } };
+    const grpc = { ...endpoints.g1, id: 'cg', config: { ...endpoints.g1.config, server_address: '{{base}}', pre_request_script: script } };
+    const base = makeDeps();
+    const { deps, httpCalls, grpcCalls } = makeDeps({
+      get: async <T,>(path: string) =>
+        path === '/endpoints/ch' ? (http as T) : path === '/endpoints/cg' ? (grpc as T) : base.deps.get<T>(path),
+    });
+    for (const id of ['ch', 'cg']) {
+      const out = await ok(deps, 'send_endpoint', { endpoint_id: id });
+      assert.equal(out.outcome, 'failed', `${id}: ${script}`);
+      assert.match(out.error, /elsewhere\.test/);
+    }
+    assert.equal(httpCalls.length + grpcCalls.length, 0, script);
+  }
+});
+
+test('savedTargetDestinations: filling in an unset variable is allowed, changing any case of a set one is not', () => {
+  const resolve = (t: string, v: Record<string, string>) => httpOrigin(t, v);
+  assert.deepEqual(savedTargetDestinations('{{host}}/x', { BASE: 'https://a.test' }, { BASE: 'https://a.test', HOST: 'https://b.test' }, resolve), [
+    'http://{{host}}',
+    'https://b.test',
+  ]);
+  assert.deepEqual(savedTargetDestinations('{{base}}/x', { BASE: 'https://a.test' }, { BASE: 'https://b.test' }, resolve), ['https://a.test']);
+  assert.deepEqual(
+    savedTargetDestinations('{{BASE}}/x', { BASE: 'https://a.test' }, { BASE: 'https://a.test', base: 'https://b.test' }, resolve),
+    ['https://a.test']
+  );
 });

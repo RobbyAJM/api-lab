@@ -411,7 +411,15 @@ export function savedTargetDestinations(
   resolve: (template: string, variables: Record<string, string>) => string | null
 ): Array<string | null> {
   const before = resolve(template, envVariables);
-  const changedASetValue = unresolvedVariables(template).some((n) => !!envVariables[n] && envVariables[n] !== sentVariables[n]);
+  // Substitution also matches a name's other cases (exact, then lower/upper, or any case), so a
+  // name counts as set when any of its case variants is, and then none of them may change:
+  // neither an existing key's value nor a new key in another case that would win the lookup.
+  const names = new Set([...template.matchAll(/\{\{\s*([\w.-]+)\s*\}\}/g)].map((m) => m[1].toLowerCase()));
+  const keys = [...new Set([...Object.keys(envVariables), ...Object.keys(sentVariables)])];
+  const changedASetValue = [...names].some((name) => {
+    const variants = keys.filter((k) => k.toLowerCase() === name);
+    return variants.some((k) => !!envVariables[k]) && variants.some((k) => envVariables[k] !== sentVariables[k]);
+  });
   return changedASetValue ? [before] : [before, resolve(template, sentVariables)];
 }
 
