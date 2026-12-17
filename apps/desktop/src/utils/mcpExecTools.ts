@@ -398,6 +398,23 @@ export function assertSameDestination(requested: string | null, allowed: Array<s
   }
 }
 
+/**
+ * Where a saved target (URL or gRPC address template) may send: resolved with the environment,
+ * and resolved with the variables after the saved pre-request scripts only when those scripts
+ * merely initialised variables the environment left unset. A script may fill in a destination;
+ * it may not change one, which would move saved credentials elsewhere.
+ */
+export function savedTargetDestinations(
+  template: string,
+  envVariables: Record<string, string>,
+  sentVariables: Record<string, string>,
+  resolve: (template: string, variables: Record<string, string>) => string | null
+): Array<string | null> {
+  const before = resolve(template, envVariables);
+  const changedASetValue = unresolvedVariables(template).some((n) => !!envVariables[n] && envVariables[n] !== sentVariables[n]);
+  return changedASetValue ? [before] : [before, resolve(template, sentVariables)];
+}
+
 export interface SavedDestination {
   dest: string | null;
   tls: boolean;
@@ -1020,11 +1037,9 @@ export function createExecTools(deps: ExecToolDeps): McpToolDefinition[] {
           const target = o.server_address ? { serverAddress: o.server_address, useTls: saved.useTls } : saved;
           const built = buildGrpcExecutionRequest(draft, target, requestTimeout(args.timeout_ms));
           if (!built.ok) throw new Error(built.error);
-          // The saved address, resolved before and after the saved pre-request scripts.
-          const destinations = (vars: Record<string, string>) => [
-            grpcHost(saved.serverAddress, env.variables),
-            grpcHost(effectiveGrpcTarget(grpcDraftFromConfig(config), ep, scope.folders, scope.collection.settings, vars).serverAddress, vars),
-          ];
+          // The saved address, or one its scripts only filled in.
+          const destinations = (vars: Record<string, string>) =>
+            savedTargetDestinations(saved.serverAddress, env.variables, vars, grpcHost);
           return runAndShape(deps, { ...common, request: built.request, destinations }, grpcBinding(deps, draft.auth), responseSecrets);
         }
 
@@ -1038,8 +1053,8 @@ export function createExecTools(deps: ExecToolDeps): McpToolDefinition[] {
         draft = syncPathRows(draft, url, o.path_variables);
         const request = buildHttpExecutionRequest(draft, url, requestTimeout(args.timeout_ms));
         const savedUrl = effectiveHttpUrl(savedDraft.url, ep, scope.folders, scope.collection.settings);
-        // The saved URL, resolved before and after the saved pre-request scripts.
-        const destinations = (vars: Record<string, string>) => [httpOrigin(savedUrl, env.variables), httpOrigin(savedUrl, vars)];
+        // The saved URL, or one its scripts only filled in.
+        const destinations = (vars: Record<string, string>) => savedTargetDestinations(savedUrl, env.variables, vars, httpOrigin);
         return runAndShape(deps, { ...common, request, destinations }, httpBinding(deps), responseSecrets);
       },
     }),

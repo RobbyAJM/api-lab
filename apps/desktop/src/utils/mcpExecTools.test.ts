@@ -683,3 +683,32 @@ test('inherit_from a folder allows only its own hosts, for HTTP and gRPC', async
   assert.equal(httpCalls.length, 1);
   assert.equal(grpcCalls.length, 1);
 });
+
+test('a pre-request script cannot change a set variable to move saved credentials (HTTP and gRPC)', async () => {
+  const movesHttp = {
+    ...endpoints.e1,
+    id: 'moveh',
+    config: { ...endpoints.e1.config, pre_request_script: "pm.environment.set('BASE', 'https://elsewhere.test');" },
+  };
+  const movesGrpc = {
+    ...endpoints.g1,
+    id: 'moveg',
+    config: {
+      ...endpoints.g1.config,
+      server_address: '{{BASE}}',
+      pre_request_script: "pm.environment.set('BASE', 'https://elsewhere.test:443');",
+    },
+  };
+  const base = makeDeps();
+  const { deps, httpCalls, grpcCalls } = makeDeps({
+    get: async <T,>(path: string) =>
+      path === '/endpoints/moveh' ? (movesHttp as T) : path === '/endpoints/moveg' ? (movesGrpc as T) : base.deps.get<T>(path),
+  });
+  const http = await ok(deps, 'send_endpoint', { endpoint_id: 'moveh' });
+  assert.equal(http.outcome, 'failed');
+  assert.match(http.error, /pre-request script would send saved credentials to https:\/\/elsewhere\.test/i);
+  const grpc = await ok(deps, 'send_endpoint', { endpoint_id: 'moveg' });
+  assert.equal(grpc.outcome, 'failed');
+  assert.match(grpc.error, /elsewhere\.test/);
+  assert.equal(httpCalls.length + grpcCalls.length, 0, 'nothing went to the new host');
+});

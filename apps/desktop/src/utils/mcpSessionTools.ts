@@ -316,7 +316,19 @@ export function createSessionTools(deps: SessionToolDeps): McpToolDefinition[] {
     }
     streams.clear();
   };
-  deps.onIdentityChange?.(retireStreams);
+  // Counts sign-ins, sign-outs and switches: an account that left and came back (A → B → A)
+  // during a call still invalidates it, which comparing user ids alone would miss.
+  let identityGen = 0;
+  deps.onIdentityChange?.(() => {
+    identityGen++;
+    retireStreams();
+  });
+  /** The calling account, captured before a handler's first await; `same()` is false after any change. */
+  const callerIdentity = () => {
+    const userId = deps.currentUserId();
+    const gen = identityGen;
+    return { userId, same: () => gen === identityGen && deps.currentUserId() === userId };
+  };
   const forget = () => {
     if (streams.size <= MAX_KEPT_STREAMS) return;
     for (const [id, s] of streams) {
@@ -387,9 +399,9 @@ export function createSessionTools(deps: SessionToolDeps): McpToolDefinition[] {
       },
       handler: async (args) => {
         // The account that asked: nothing is sent for it once another one signs in.
-        const userId = deps.currentUserId();
+        const { userId, same } = callerIdentity();
         const sameAccount = () => {
-          if (deps.currentUserId() !== userId) throw new Error('The signed-in account changed; the stream was not started.');
+          if (!same()) throw new Error('The signed-in account changed; the stream was not started.');
         };
         const ep = await loadEndpoint(args.endpoint_id, 'grpc');
         const [env, collection, folders] = await Promise.all([
@@ -517,7 +529,7 @@ export function createSessionTools(deps: SessionToolDeps): McpToolDefinition[] {
             const changed = Object.keys(result.variables).filter((k) => env.variables[k] !== result.variables[k]);
             // Only for the account that started the stream, checked before each environment call:
             // a stream retired by a sign-out or switch writes nothing for the next account.
-            const stillOwned = () => !session.retired && deps.currentUserId() === userId;
+            const stillOwned = () => !session.retired && same();
             if (args.sync_environment !== false && env.id && changed.length > 0 && stillOwned()) {
               try {
                 const envApi = guardedEnvSyncApi(deps.envApi, stillOwned, 'The signed-in account changed; the stream\'s variables were not saved.');
@@ -712,9 +724,9 @@ export function createSessionTools(deps: SessionToolDeps): McpToolDefinition[] {
       handler: async ({ endpoint_id, environment_id, wait_ms }) => {
         // The account that asked, before the loads: its endpoint and credentials never start a
         // session once another account has signed in.
-        const userId = deps.currentUserId();
+        const { same } = callerIdentity();
         const sameAccount = () => {
-          if (deps.currentUserId() !== userId) throw new Error('The signed-in account changed; the FIX session was not started.');
+          if (!same()) throw new Error('The signed-in account changed; the FIX session was not started.');
         };
         const ep = await loadEndpoint(endpoint_id, 'fix');
         sameAccount();
@@ -762,7 +774,7 @@ export function createSessionTools(deps: SessionToolDeps): McpToolDefinition[] {
       handler: async ({ endpoint_id, message, msg_type, fields, environment_id }) => {
         // The account that asked: a message built from its environment never goes out on a
         // session another account (re)connected meanwhile.
-        const userId = deps.currentUserId();
+        const { same } = callerIdentity();
         requireSignIn();
         if ((message === undefined) === (msg_type === undefined)) throw new Error('Pass either message or msg_type (with fields).');
         const raw = message ?? buildFixRaw(msg_type!, fields ?? {});
@@ -773,7 +785,7 @@ export function createSessionTools(deps: SessionToolDeps): McpToolDefinition[] {
           throw new Error(`The FIX session is ${st?.status ?? 'not started'}; connect with fix_connect and wait for logged_on.`);
         }
         const env = await loadEnvironment(environment_id);
-        if (deps.currentUserId() !== userId) throw new Error('The signed-in account changed; the FIX message was not sent.');
+        if (!same()) throw new Error('The signed-in account changed; the FIX message was not sent.');
         if (deps.fix.state(endpoint_id)?.status !== 'logged_on') {
           throw new Error('The FIX session is no longer logged on; nothing was sent.');
         }

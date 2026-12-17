@@ -410,5 +410,23 @@ test('gRPC stream: a normal end saves its script variables', async () => {
   h.streams[0].end({ status_code: 0, status_message: 'OK', response_time_ms: 5, response_size_bytes: 0, metadata: {}, body: [] });
   await tick();
   await tick();
-  assert.ok(h.envCalls.length > 0, 'synced');
+  // The variable is new to the environment: read the rows, then create it.
+  assert.deepEqual(h.envCalls.map((c) => c.split(' ')[0]), ['GET', 'POST']);
+  const read = await h.call('grpc_stream_read', { stream_id: 's1', cursor: 0 });
+  assert.deepEqual(read.result.synced_keys, ['REQ_ID']);
+  assert.equal(read.result.sync_error, undefined);
+});
+
+test('gRPC stream: a switch away and back while it loads starts nothing', async () => {
+  let switchTo: ((u: string | null) => void) | null = null;
+  const h = harness({
+    onGet: (path) => {
+      if (!path.endsWith('/folders')) return;
+      switchTo?.('u2');
+      switchTo?.('u1');
+    },
+  });
+  switchTo = h.switchUser;
+  await assert.rejects(h.call('grpc_stream_start', { endpoint_id: 'g1' }), /account changed/);
+  assert.equal(h.streams.length, 0);
 });
