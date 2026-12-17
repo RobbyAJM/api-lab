@@ -402,6 +402,9 @@ export const SyncSwaggerModal: React.FC<SyncSwaggerModalProps> = ({
       const keptWarning = swaggerKeptFoldersWarning(result.keptServiceFolderIds, folders);
       if (keptWarning) {
         setErrorMessage(`Sync partly applied. ${keptWarning}`);
+        // The plan is partly applied: applying it again would create its endpoints twice. A
+        // retry starts from a fresh Scan & Compare Diff of the current tree.
+        setPlan(null);
         return;
       }
 

@@ -284,8 +284,9 @@ const PERSIST_ATTEMPTS: u32 = 3;
 ///
 /// Until it settles the workflow counts as closing (guarded saves are refused, joins wait), so
 /// nothing can move its version under the write. A database error is retried with a short
-/// backoff; after the last attempt (or a validation error) the edits are dropped with an error
-/// log, and the workflow is released either way so it never stays locked.
+/// backoff. After the last attempt (or a validation error) the edits are kept for recovery: the
+/// next room of the workflow opens with them as unsaved edits. The workflow is released either
+/// way so it never stays locked.
 pub fn spawn_persist(state: &SharedState, job: crate::collab::PersistJob) {
     let state = state.clone();
     tokio::spawn(async move {
@@ -307,9 +308,13 @@ pub fn spawn_persist(state: &SharedState, job: crate::collab::PersistJob) {
                     attempt += 1;
                     continue;
                 }
-                Err(err) => tracing::error!(
-                    "collaborative edits of {workflow_id} were not persisted: {err}"
-                ),
+                Err(err) => {
+                    tracing::error!(
+                        "collaborative edits of {workflow_id} were not persisted: {err}; kept for the next room"
+                    );
+                    state.collab.persist_failed(job);
+                    return;
+                }
             }
             break;
         }

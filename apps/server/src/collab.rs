@@ -45,6 +45,8 @@ pub struct PersistJob {
     pub workspace_id: Uuid,
     pub expected_version: i32,
     pub definition: Value,
+    /// The users whose unsaved edits the definition holds (a recovered room keeps them).
+    pub editors: Vec<Uuid>,
 }
 
 /// An op batch the room sequenced while a guarded save was in flight, kept so it can be
@@ -317,7 +319,18 @@ impl Room {
         if version < st.version {
             return;
         }
-        self.apply_save_locked(&mut st, version, saved_definition, Vec::new());
+        // While a guarded save is in flight, the room's only edits are the batches it logged
+        // (the guard refused unsaved ones). A newer save that does not hold them must not drop
+        // them: they are replayed onto it, and the guard (now on an older version) skips its own
+        // replay when it finishes.
+        let replay = if st.guard_holds > 0 {
+            let mut saved = saved_definition.clone();
+            normalize_definition(&mut saved);
+            if saved == st.definition { Vec::new() } else { st.guard_log.clone() }
+        } else {
+            Vec::new()
+        };
+        self.apply_save_locked(&mut st, version, saved_definition, replay);
     }
 
     /// Moves the room onto a saved definition, then replays `replay` (batches the room accepted
@@ -396,6 +409,9 @@ struct Rooms {
     /// a guarded save is refused (it would move the version and the persist would discard the
     /// edits) and a join waits (it would load the state the persist is about to replace).
     persisting: HashMap<Uuid, usize>,
+    /// Closed rooms whose persist failed: the next room of the workflow opens with these edits
+    /// (as unsaved) when the persisted version is still the one they are based on.
+    recovered: HashMap<Uuid, PersistJob>,
 }
 
 #[derive(Debug, Default)]
@@ -442,11 +458,16 @@ impl Rooms {
 
 /// What a closed room with multi-user unsaved edits needs persisted, if anything.
 fn persist_job(room: &Room, st: &RoomState) -> Option<PersistJob> {
-    (st.editors_since_save.len() >= 2).then(|| PersistJob {
-        workflow_id: room.workflow_id,
-        workspace_id: room.workspace_id,
-        expected_version: st.version,
-        definition: st.definition.clone(),
+    (st.editors_since_save.len() >= 2).then(|| {
+        let mut editors: Vec<Uuid> = st.editors_since_save.iter().copied().collect();
+        editors.sort_unstable();
+        PersistJob {
+            workflow_id: room.workflow_id,
+            workspace_id: room.workspace_id,
+            expected_version: st.version,
+            definition: st.definition.clone(),
+            editors,
+        }
     })
 }
 
@@ -652,7 +673,20 @@ impl CollabHub {
                     return JoinAttempt::Load;
                 };
                 let holds = rooms.guards.get(&workflow_id).copied().unwrap_or(0);
+                let (definition, editors) = match rooms.recovered.remove(&workflow_id) {
+                    // Edits a failed persist kept, still based on the persisted version.
+                    Some(job) if job.expected_version == version => (job.definition, job.editors),
+                    Some(job) => {
+                        tracing::warn!(
+                            "dropped recovered collab edits of {workflow_id}: based on v{}, but v{version} was saved since",
+                            job.expected_version
+                        );
+                        (definition, Vec::new())
+                    }
+                    None => (definition, Vec::new()),
+                };
                 let r = Arc::new(Room::new(workflow_id, workspace_id, definition, version, holds));
+                lock(&r.state).editors_since_save.extend(editors);
                 rooms.map.insert(workflow_id, r.clone());
                 r
             }
@@ -720,6 +754,14 @@ impl CollabHub {
         job
     }
 
+    /// A [`PersistJob`] could not be written: its edits are kept, and the next room of the
+    /// workflow opens with them as unsaved edits (see [`CollabHub::join`]). Settles the persist.
+    pub fn persist_failed(&self, job: PersistJob) {
+        let workflow_id = job.workflow_id;
+        lock(&self.rooms).recovered.insert(workflow_id, job);
+        self.persist_settled(workflow_id);
+    }
+
     /// A [`PersistJob`] of `workflow_id` finished, written or not: saves and joins go on.
     pub fn persist_settled(&self, workflow_id: Uuid) {
         let mut rooms = lock(&self.rooms);
@@ -746,6 +788,10 @@ impl CollabHub {
         if rooms.is_persisting(workflow_id) {
             // A closed room's edits are being written against the current version.
             return Err(GuardRefusal::Closing);
+        }
+        if !rooms.map.contains_key(&workflow_id) && rooms.recovered.contains_key(&workflow_id) {
+            // A failed persist's edits wait for the next room: a save now would discard them.
+            return Err(GuardRefusal::UnsavedEdits);
         }
         let mut held = None;
         let mut start_seq = 0;
@@ -1243,6 +1289,52 @@ mod tests {
         hub.notify_saved(wf, 8, &v8);
         assert_eq!(a.room.definition()["nodes"], json!([]), "v9 stays");
         assert!(hub.begin_guarded_save(wf, 9, None).is_ok(), "the room is on v9");
+    }
+
+    #[tokio::test]
+    async fn a_newer_save_notifying_first_keeps_edits_logged_by_a_guarded_save() {
+        let hub = CollabHub::new();
+        let wf = Uuid::new_v4();
+        let alice = participant("alice", Uuid::new_v4());
+        let a = join(&hub, wf, &alice).await;
+        let guard = hub.begin_guarded_save(wf, 7, None).expect("clean room");
+        // Acknowledged while the guarded save (v8) is in flight.
+        a.room.submit_ops(alice.session_id, "a1", set_label("Edited")).expect("ok");
+        // Another save commits v9 from v8 (without the edit) and notifies before the guard.
+        let (v9, _) = initial();
+        hub.notify_saved(wf, 9, &v9);
+        assert_eq!(a.room.definition()["nodes"][0]["data"]["label"], json!("Edited"), "replayed onto v9");
+        let (v8, _) = initial();
+        guard.finish(8, &v8);
+        assert_eq!(a.room.definition()["nodes"][0]["data"]["label"], json!("Edited"), "still kept");
+        assert_eq!(
+            hub.begin_guarded_save(wf, 9, None).err(),
+            Some(GuardRefusal::UnsavedEdits),
+            "the edit is unsaved on v9"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_persist_reopens_its_edits_in_the_next_room() {
+        let hub = CollabHub::new();
+        let wf = Uuid::new_v4();
+        let alice = participant("alice", Uuid::new_v4());
+        let bob = participant("bob", Uuid::new_v4());
+        let a = join(&hub, wf, &alice).await;
+        let b = join(&hub, wf, &bob).await;
+        a.room.submit_ops(alice.session_id, "a1", set_label("A")).expect("ok");
+        b.room.submit_ops(bob.session_id, "b1", set_label("B")).expect("ok");
+        assert_eq!(hub.leave(&a.room, alice.session_id), None);
+        let job = hub.leave(&b.room, bob.session_id).expect("persist job");
+        assert_eq!(job.editors.len(), 2);
+        hub.persist_failed(job);
+        // No room yet: a save based on v7 would discard the kept edits.
+        assert_eq!(hub.begin_guarded_save(wf, 7, None).err(), Some(GuardRefusal::UnsavedEdits));
+        // The next room (still v7 in the database) opens with them, unsaved.
+        let c = join(&hub, wf, &alice).await;
+        assert_eq!(c.room.definition()["nodes"][0]["data"]["label"], json!("B"));
+        assert_eq!(hub.begin_guarded_save(wf, 7, None).err(), Some(GuardRefusal::UnsavedEdits));
+        assert_eq!(hub.leave(&c.room, alice.session_id).map(|j| j.definition["nodes"][0]["data"]["label"].clone()), Some(json!("B")));
     }
 
     #[tokio::test]

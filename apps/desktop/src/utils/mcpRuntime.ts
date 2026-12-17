@@ -295,6 +295,7 @@ function workflowToolDeps(): WorkflowToolDeps {
       stop: (id) => runs().stopRun(id),
       isRunning: (id) => runs().isWorkflowRunning(id),
       snapshot: (id) => runs().runs[id],
+      liveRunIds: () => Object.values(runs().runs).map((r) => r?.runId),
       finished: (workflowId, runId, environmentId, outcome) => {
         const env = outcome.environment;
         // Keys written before a failure are stored too: refresh the variables either way.

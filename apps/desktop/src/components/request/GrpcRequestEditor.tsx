@@ -873,7 +873,7 @@ export const GrpcRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
         metadata: {},
         body: null,
         error: built.error,
-      }, endpoint.id);
+      }, endpoint.id, null);
       setSending(false);
       return;
     }
@@ -1002,7 +1002,7 @@ export const GrpcRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
         metadata: {},
         body: null,
         error: `Payload is not valid JSON: ${err.message}`,
-      }, endpoint.id);
+      }, endpoint.id, null);
       setSending(false);
       return;
     }
@@ -1061,7 +1061,7 @@ export const GrpcRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
           metadata: {},
           body: null,
           error: preRequestBlockedMessage(beforeResult.error),
-        }, endpoint.id);
+        }, endpoint.id, null);
         return;
       }
 

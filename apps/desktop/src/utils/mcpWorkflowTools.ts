@@ -88,6 +88,8 @@ export interface WorkflowToolDeps {
     stop: (workflowId: string) => void;
     isRunning: (workflowId: string) => boolean;
     snapshot: (workflowId: string) => LiveRunSnapshot | undefined;
+    /** The run ids of every run the app holds (live or last), across workflows. */
+    liveRunIds?: () => Array<string | null | undefined>;
     /** Shows the finish (environment sync) in the run's console, as the editor does. */
     finished: (workflowId: string, runId: string, environmentId: string | null, outcome: WorkflowRunFinishOutcome) => void;
   };
@@ -531,18 +533,23 @@ export function createWorkflowTools(deps: WorkflowToolDeps): McpToolDefinition[]
     const run = id ? tracked.get(id) : undefined;
     return run && run.userId === userId() ? run : undefined;
   };
-  // Runs the app started before the last sign-in/sign-out belong to the previous account.
+  // Runs the app holds at a sign-in/sign-out belong to the previous account: retired by id, so
+  // a run started in the same millisecond as the change cannot pass as the new account's.
+  const retiredRuns = new Set<string>();
   let identitySince = 0;
   deps.onIdentityChange?.(() => {
     tracked.clear();
     identitySince = Date.now();
+    for (const id of deps.runs.liveRunIds?.() ?? []) if (id) retiredRuns.add(id);
   });
   /** The app's live run for a workflow, if this account could have started it. */
   const liveSnapshot = (workflowId: string) => {
     const live = deps.runs.snapshot(workflowId);
     if (!live || identitySince === 0) return live;
+    if (live.runId && deps.runs.liveRunIds) return retiredRuns.has(live.runId) ? undefined : live;
+    // Without run ids: only runs started after the change, the same millisecond excluded.
     const started = live.startedAt ? Date.parse(live.startedAt) : NaN;
-    return started >= identitySince ? live : undefined;
+    return started > identitySince ? live : undefined;
   };
   /** Environment and history calls for `owner` only: each one fails once the account changed. */
   const ownedBy = (owner: string | null) => {

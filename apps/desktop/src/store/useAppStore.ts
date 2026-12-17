@@ -66,6 +66,9 @@ import {
   SIDEBAR_COLLAPSED_STORAGE_KEY,
 } from '../utils/sidebarLayout';
 import type { ExecutedRequestMeta } from '../utils/responseViewerUtils';
+import { pairResponse } from '../utils/responsePairing';
+
+export { pairResponse };
 import {
   openSystemTabInState,
   closeSystemTabInState,
@@ -381,19 +384,6 @@ function confirmFixDisconnects(endpointIds: string[], action: string): boolean {
   );
 }
 
-/** Records which request a new response answers (the request is set when the send starts). */
-export function pairResponse(
-  paired: Record<string, ExecutedRequestMeta>,
-  executed: Record<string, ExecutedRequestMeta>,
-  endpointId: string,
-  response: unknown,
-  /** The request this response answers, when the send captured it (overlapping sends). */
-  sentRequest?: ExecutedRequestMeta | null
-): Record<string, ExecutedRequestMeta> {
-  const request = sentRequest ?? executed[endpointId];
-  if (!endpointId || !response || !request) return paired;
-  return { ...paired, [endpointId]: request };
-}
 
 export const useAppStore = create<AppState>((set, get) => ({
   token: getAuthToken(),

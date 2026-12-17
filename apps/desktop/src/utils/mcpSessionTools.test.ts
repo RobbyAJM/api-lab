@@ -392,3 +392,23 @@ test('gRPC stream: values a pre-request script sent with stay masked after a pos
   const after = await h.call('grpc_stream_read', { stream_id: 's1', cursor: 0 });
   assert.equal(JSON.stringify(after).includes(sentToken), false);
 });
+
+test('gRPC stream: a switch away and back during pre-request scripts starts nothing', async () => {
+  const h = harness({ preScript: 'await new Promise((r) => setTimeout(r, 30));' });
+  const starting = h.call('grpc_stream_start', { endpoint_id: 'g1' }).catch((e: Error) => e);
+  await new Promise((r) => setTimeout(r, 5));
+  h.switchUser('u2');
+  h.switchUser('u1');
+  const out = await starting;
+  assert.ok(out instanceof Error, 'the start fails');
+  assert.equal(h.streams.length, 0, 'no native stream was opened');
+});
+
+test('gRPC stream: a normal end saves its script variables', async () => {
+  const h = harness({ preScript: 'pm.environment.set("REQ_ID", "r-77");' });
+  await h.call('grpc_stream_start', { endpoint_id: 'g1' });
+  h.streams[0].end({ status_code: 0, status_message: 'OK', response_time_ms: 5, response_size_bytes: 0, metadata: {}, body: [] });
+  await tick();
+  await tick();
+  assert.ok(h.envCalls.length > 0, 'synced');
+});

@@ -584,10 +584,11 @@ interface RunContext<TReq> {
   /** The account that called the tool, captured before its first await. */
   owner: string | null;
   /**
-   * Where saved or inherited credentials may go, as checked before the scripts ran. The final
-   * request (after pre-request scripts) must still go there.
+   * Where saved or inherited credentials may go, given the variables the request is sent with
+   * (after pre-request scripts). The final request must go to one of them: a saved script may
+   * set the variables its saved URL uses, but not move the request elsewhere.
    */
-  destinations?: Array<string | null>;
+  destinations?: (variables: Record<string, string>) => Array<string | null>;
 }
 
 interface ProtocolBinding<TReq, TRes> {
@@ -601,8 +602,33 @@ interface ProtocolBinding<TReq, TRes> {
   destination: (req: TReq, variables: Record<string, string>) => string | null;
 }
 
-/** Per stored response, the secrets in effect when it was sent (see `get_last_response`). */
-type ResponseSecrets = WeakMap<object, () => string[]>;
+/**
+ * Per stored response, the secrets in effect when it was sent (see `get_last_response`), and
+ * when they are complete: the response is stored before post-response scripts run, and values
+ * those set are only known once the send settles.
+ */
+/** How long `get_last_response` waits for a send still running post-response scripts. */
+const REPLAY_SETTLE_MS = 10_000;
+
+type ResponseSecrets = WeakMap<object, { secrets: () => string[]; settled: Promise<void> }>;
+
+/** Waits for the masking context of `responses`, at most `timeoutMs`; false when it timed out. */
+export async function awaitResponseSecrets(
+  map: ResponseSecrets,
+  responses: Array<object | null | undefined>,
+  timeoutMs: number
+): Promise<boolean> {
+  const pending = responses.flatMap((r) => (r ? [map.get(r)?.settled ?? Promise.resolve()] : []));
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<false>((resolve) => {
+    timer = setTimeout(() => resolve(false), timeoutMs);
+  });
+  try {
+    return await Promise.race([Promise.all(pending).then(() => true as const), timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 async function runAndShape<TReq extends object, TRes extends object>(
   deps: ExecToolDeps,
@@ -637,7 +663,6 @@ async function runAndShape<TReq extends object, TRes extends object>(
   // Checked again right before the native send: pre-request scripts can await, and an account
   // switch meanwhile must not send the previous account's request at all. A script may also
   // rewrite the target: saved credentials still go only where they were checked to go.
-  const allowed = (ctx.destinations ?? []).filter((d): d is string => d !== null);
   const protocol: PipelineProtocol<TReq, TRes> = {
     ...binding.protocol,
     applySettings: (req, settings, vars) => {
@@ -646,14 +671,22 @@ async function runAndShape<TReq extends object, TRes extends object>(
     },
     execute: (req, vars) => {
       if (!sameAccount()) return Promise.reject(new Error(accountChanged));
+      // Known before anything can fail: a refused send still masks what its scripts set.
+      sentVariables = vars;
+      const allowed = (ctx.destinations?.(vars) ?? []).filter((d): d is string => d !== null);
       if (allowed.length > 0) assertSameDestination(binding.destination(req, vars), allowed, 'A pre-request script');
       return binding.protocol.execute(req, vars);
     },
   };
+  // Replays of this send's responses wait until its masking context is complete.
+  let settle!: () => void;
+  const settled = new Promise<void>((resolve) => {
+    settle = resolve;
+  });
   const record = (endpointId: string, response: TRes) => {
     if (!sameAccount()) return;
     // A replay masks with the values of this send, not ones loaded later.
-    responseSecrets?.set(response, secrets);
+    responseSecrets?.set(response, { secrets, settled });
     binding.record(endpointId, response, executed);
   };
 
@@ -737,6 +770,7 @@ async function runAndShape<TReq extends object, TRes extends object>(
     if (id) record(id, binding.failed(message));
     return finish({ ...base, outcome: 'failed', error: message, request: shapeExecuted(hide(executed), ctx.maxBytes) });
   } finally {
+    settle();
     if (id) deps.sink.executing(id, false);
   }
 }
@@ -986,7 +1020,11 @@ export function createExecTools(deps: ExecToolDeps): McpToolDefinition[] {
           const target = o.server_address ? { serverAddress: o.server_address, useTls: saved.useTls } : saved;
           const built = buildGrpcExecutionRequest(draft, target, requestTimeout(args.timeout_ms));
           if (!built.ok) throw new Error(built.error);
-          const destinations = [grpcHost(saved.serverAddress, env.variables)];
+          // The saved address, resolved before and after the saved pre-request scripts.
+          const destinations = (vars: Record<string, string>) => [
+            grpcHost(saved.serverAddress, env.variables),
+            grpcHost(effectiveGrpcTarget(grpcDraftFromConfig(config), ep, scope.folders, scope.collection.settings, vars).serverAddress, vars),
+          ];
           return runAndShape(deps, { ...common, request: built.request, destinations }, grpcBinding(deps, draft.auth), responseSecrets);
         }
 
@@ -999,7 +1037,9 @@ export function createExecTools(deps: ExecToolDeps): McpToolDefinition[] {
         }
         draft = syncPathRows(draft, url, o.path_variables);
         const request = buildHttpExecutionRequest(draft, url, requestTimeout(args.timeout_ms));
-        const destinations = [httpOrigin(effectiveHttpUrl(savedDraft.url, ep, scope.folders, scope.collection.settings), env.variables)];
+        const savedUrl = effectiveHttpUrl(savedDraft.url, ep, scope.folders, scope.collection.settings);
+        // The saved URL, resolved before and after the saved pre-request scripts.
+        const destinations = (vars: Record<string, string>) => [httpOrigin(savedUrl, env.variables), httpOrigin(savedUrl, vars)];
         return runAndShape(deps, { ...common, request, destinations }, httpBinding(deps), responseSecrets);
       },
     }),
@@ -1060,12 +1100,12 @@ export function createExecTools(deps: ExecToolDeps): McpToolDefinition[] {
         });
         let draft = applyHttpOverrides(base, { headers: args.headers, query: args.query, body: args.body, body_type: args.body_type });
         draft = syncPathRows(draft, draft.url, undefined);
-        let destinations: Array<string | null> | undefined;
+        let destinations: (() => Array<string | null>) | undefined;
         if (scope) {
           // The collection's auth, headers and scripts go only to hosts its requests use.
-          const saved = await savedDestinations(scope, 'http', env.variables, folderId);
-          destinations = saved.map((s) => s.dest);
-          assertSameDestination(httpOrigin(draft.url, env.variables), destinations, 'inherit_from');
+          const saved = (await savedDestinations(scope, 'http', env.variables, folderId)).map((s) => s.dest);
+          destinations = () => saved;
+          assertSameDestination(httpOrigin(draft.url, env.variables), saved, 'inherit_from');
         }
         const request = buildHttpExecutionRequest(draft, draft.url, requestTimeout(args.timeout_ms));
         const sendVariables = scope ? undefined : adHocVariables(env, request, draft.auth);
@@ -1146,12 +1186,13 @@ export function createExecTools(deps: ExecToolDeps): McpToolDefinition[] {
         }
         // TLS from the resolved address when not given ({{TARGET}} may be https://…).
         let useTls = args.use_tls ?? shouldAutoDetectTls(draft.serverAddress, env.variables);
-        let destinations: Array<string | null> | undefined;
+        let destinations: (() => Array<string | null>) | undefined;
         if (scope) {
           const host = grpcHost(draft.serverAddress, env.variables);
           const saved = await savedDestinations(scope, 'grpc', env.variables, folderId);
-          destinations = saved.map((s) => s.dest);
-          assertSameDestination(host, destinations, 'inherit_from');
+          const dests = saved.map((s) => s.dest);
+          destinations = () => dests;
+          assertSameDestination(host, dests, 'inherit_from');
           // Inherited credentials keep the transport they are saved with.
           useTls = grpcInheritedTls(host, saved, args.use_tls) ?? useTls;
         }
@@ -1200,10 +1241,15 @@ export function createExecTools(deps: ExecToolDeps): McpToolDefinition[] {
         }
         // The UI showed these unmasked. Mask the secrets of every environment loaded this session
         // (the response may come from another one than the active), before truncating.
+        // An MCP send stores its response before its post-response scripts run: wait for them, so
+        // the values they set are masked too.
+        if (!(await awaitResponseSecrets(responseSecrets, [last.http, last.grpc], REPLAY_SETTLE_MS))) {
+          throw new Error('The request is still running its post-response scripts; retry get_last_response shortly.');
+        }
         const env = await loadEnvironment(undefined).catch(() => null);
         // Plus the values in effect when an MCP send produced it: a script may have set a secret
         // the response echoes and that no environment holds any more.
-        const sentWith = [last.http, last.grpc].flatMap((r) => (r ? responseSecrets.get(r)?.() ?? [] : []));
+        const sentWith = [last.http, last.grpc].flatMap((r) => (r ? responseSecrets.get(r)?.secrets() ?? [] : []));
         const secrets = mergeSecrets(env ? secretValues(env.maskedKeys, env.variables) : [], deps.knownSecrets?.() ?? [], sentWith);
         if (!env && secrets.length === 0) {
           throw new Error('Could not load the environment to mask secrets in the response; retry.');

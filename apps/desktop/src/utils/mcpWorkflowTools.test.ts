@@ -237,6 +237,7 @@ function harness(opts: { liveExtra?: Partial<LiveRunSnapshot>; onGet?: (path: st
           : undefined;
       },
       finished: (id) => finished.push(id),
+      liveRunIds: () => [...running.values()].map((r) => r.runId),
     },
     currentUserId: () => identity.user,
     onIdentityChange: (listener) => identity.listeners.push(listener),
@@ -642,4 +643,16 @@ test('run: the app snapshot is masked like the tracked run', async () => {
   }
   release();
   await new Promise((resolve) => setTimeout(resolve, 30));
+});
+
+test('run: a live run held at an account change stays hidden whatever its start time', async () => {
+  // A start time at (or after) the change cannot make the previous account's run visible.
+  const h = harness({ liveExtra: { startedAt: '2999-01-01T00:00:00.000Z' } });
+  const release = h.hold();
+  await h.call('run_workflow', { workflow_id: 'wf1', wait: false });
+  h.switchUser('u2');
+  const seen = await h.call('get_workflow_run', { workflow_id: 'wf1' });
+  assert.equal(seen.source, 'history');
+  release();
+  await new Promise((resolve) => setTimeout(resolve, 50));
 });

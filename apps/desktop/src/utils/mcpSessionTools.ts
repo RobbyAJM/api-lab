@@ -453,7 +453,10 @@ export function createSessionTools(deps: SessionToolDeps): McpToolDefinition[] {
               session.variables = { ...vars };
               session.sentVariables = { ...vars };
               // Pre-request scripts can take a while: check the account again right before sending.
+              // A switch away and back (A → B → A) retired this stream even though the account
+              // matches again: it is not started either.
               sameAccount();
+              if (session.retired) throw new Error('The signed-in account changed; the stream was not started.');
               deadline = setTimeout(() => {
                 if (!session.open) return;
                 session.timedOut = true;
@@ -465,7 +468,15 @@ export function createSessionTools(deps: SessionToolDeps): McpToolDefinition[] {
                 deadline = undefined;
               };
               return deps
-                .startGrpcStream(req, vars, id, (msg) => session.buffer.push({ type: 'received', at: new Date().toISOString(), message: msg }))
+                .startGrpcStream(req, vars, id, (msg) => {
+                  // Retired while the native side was still registering it (a cancel then finds
+                  // nothing to cancel): cancel again now that it exists, and keep nothing.
+                  if (session.retired) {
+                    void deps.cancelGrpcStream(id).catch(() => false);
+                    return;
+                  }
+                  session.buffer.push({ type: 'received', at: new Date().toISOString(), message: msg });
+                })
                 .finally(clearDeadline);
             },
             draft.auth

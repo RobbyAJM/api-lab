@@ -362,15 +362,18 @@ const envArg = { type: 'string', description: 'Environment id. Defaults to the a
  * sync recorded while it was in flight.
  */
 export function createReconcileLedger() {
-  const entries = new Map<string, Map<string, { removal: boolean; gen: number }>>();
+  // Removal and update work are tracked apart, each with its own generation: a removal is only a
+  // candidate until a load confirms it, and the endpoint may still need its update reloaded.
+  type Entry = { removal?: number; update?: number };
+  const entries = new Map<string, Map<string, Entry>>();
   let gen = 0;
   return {
     generation: () => gen,
     record(collectionId: string, removals: Iterable<string>, updates: Iterable<string>) {
       const g = ++gen;
-      const own = entries.get(collectionId) ?? new Map<string, { removal: boolean; gen: number }>();
-      for (const id of removals) own.set(id, { removal: true, gen: g });
-      for (const id of updates) if (!own.get(id)?.removal) own.set(id, { removal: false, gen: g });
+      const own = entries.get(collectionId) ?? new Map<string, Entry>();
+      for (const id of removals) own.set(id, { ...own.get(id), removal: g });
+      for (const id of updates) own.set(id, { ...own.get(id), update: g });
       if (own.size > 0) entries.set(collectionId, own);
     },
     /** The unconfirmed work of `collectionId` recorded up to generation `upTo`. */
@@ -378,7 +381,8 @@ export function createReconcileLedger() {
       const removals = new Set<string>();
       const updates = new Set<string>();
       for (const [id, e] of entries.get(collectionId) ?? []) {
-        if (e.gen <= upTo) (e.removal ? removals : updates).add(id);
+        if (e.removal !== undefined && e.removal <= upTo) removals.add(id);
+        if (e.update !== undefined && e.update <= upTo) updates.add(id);
       }
       return { removals, updates };
     },
@@ -386,7 +390,14 @@ export function createReconcileLedger() {
     settle(collectionId: string, upTo: number) {
       const own = entries.get(collectionId);
       if (!own) return;
-      for (const [id, e] of own) if (e.gen <= upTo) own.delete(id);
+      for (const [id, e] of own) {
+        const left: Entry = {
+          ...(e.removal !== undefined && e.removal > upTo ? { removal: e.removal } : {}),
+          ...(e.update !== undefined && e.update > upTo ? { update: e.update } : {}),
+        };
+        if (left.removal === undefined && left.update === undefined) own.delete(id);
+        else own.set(id, left);
+      }
       if (own.size === 0) entries.delete(collectionId);
     },
   };
