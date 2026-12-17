@@ -22,7 +22,15 @@ export const MCP_DEFAULT_PORT = 47321;
 export const MCP_SERVER_NAME = 'api-lab';
 export const SIDECAR_BINARY = 'api-lab-mcp';
 
-export type McpClientId = 'claude-code' | 'claude-desktop' | 'cursor' | 'vscode';
+export type McpClientId =
+  | 'claude-code'
+  | 'claude-desktop'
+  | 'cursor'
+  | 'vscode'
+  | 'opencode-tui'
+  | 'opencode-desktop'
+  | 'antigravity-cli'
+  | 'antigravity-desktop';
 
 export interface McpClientSnippet {
   id: McpClientId;
@@ -66,6 +74,13 @@ export function buildClientSnippets(input: {
   const { url, token, sidecar } = input;
   const authHeader = `Bearer ${token}`;
   const json = (value: unknown) => JSON.stringify(value, null, 2);
+  // OpenCode: a remote server under `mcp`; `oauth: false` because the bearer header is the auth.
+  const openCode = json({
+    $schema: 'https://opencode.ai/config.json',
+    mcp: {
+      [MCP_SERVER_NAME]: { type: 'remote', url, enabled: true, oauth: false, headers: { Authorization: authHeader } },
+    },
+  });
   return [
     {
       id: 'claude-code',
@@ -96,6 +111,34 @@ export function buildClientSnippets(input: {
       text: json({
         servers: { [MCP_SERVER_NAME]: { type: 'http', url, headers: { Authorization: authHeader } } },
       }),
+    },
+    {
+      id: 'opencode-tui',
+      label: 'OpenCode TUI',
+      hint: 'opencode.json in the project root',
+      language: 'json',
+      text: openCode,
+    },
+    {
+      id: 'opencode-desktop',
+      label: 'OpenCode Desktop',
+      hint: '~/.config/opencode/opencode.json (global, shared with the TUI)',
+      language: 'json',
+      text: openCode,
+    },
+    {
+      id: 'antigravity-cli',
+      label: 'Antigravity CLI',
+      hint: 'Run in a terminal (writes ~/.gemini/config/mcp_config.json)',
+      language: 'shell',
+      text: `agy mcp add --type http -H "Authorization: ${authHeader}" ${MCP_SERVER_NAME} ${url}`,
+    },
+    {
+      id: 'antigravity-desktop',
+      label: 'Antigravity Desktop',
+      hint: '~/.gemini/config/mcp_config.json (Agent panel → MCP Servers → View raw config)',
+      language: 'json',
+      text: json({ mcpServers: { [MCP_SERVER_NAME]: { serverUrl: url, headers: { Authorization: authHeader } } } }),
     },
   ];
 }

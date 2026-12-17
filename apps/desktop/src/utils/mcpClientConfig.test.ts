@@ -44,7 +44,16 @@ test('sidecarPath sits next to the executable', () => {
 
 test('snippets carry url and token for every client', () => {
   const snippets = buildClientSnippets({ url, token, sidecar: 'C:\\x\\api-lab-mcp.exe' });
-  assert.deepEqual(snippets.map((s) => s.id), ['claude-code', 'claude-desktop', 'cursor', 'vscode']);
+  assert.deepEqual(snippets.map((s) => s.id), [
+    'claude-code',
+    'claude-desktop',
+    'cursor',
+    'vscode',
+    'opencode-tui',
+    'opencode-desktop',
+    'antigravity-cli',
+    'antigravity-desktop',
+  ]);
   const claudeCode = snippets[0].text;
   assert.equal(
     claudeCode,
@@ -56,6 +65,30 @@ test('snippets carry url and token for every client', () => {
     headers: { Authorization: `Bearer ${token}` },
   });
   assert.equal(JSON.parse(snippets[3].text).servers['api-lab'].type, 'http');
+});
+
+test('buildClientSnippets: OpenCode and Antigravity', () => {
+  const byId = Object.fromEntries(buildClientSnippets({ url, token, sidecar: 'api-lab-mcp' }).map((s) => [s.id, s]));
+  const openCode = {
+    type: 'remote',
+    url,
+    enabled: true,
+    oauth: false,
+    headers: { Authorization: `Bearer ${token}` },
+  };
+  for (const id of ['opencode-tui', 'opencode-desktop']) {
+    const parsed = JSON.parse(byId[id].text);
+    assert.equal(parsed.$schema, 'https://opencode.ai/config.json');
+    assert.deepEqual(parsed.mcp['api-lab'], openCode);
+  }
+  assert.equal(byId['antigravity-cli'].language, 'shell');
+  assert.equal(
+    byId['antigravity-cli'].text,
+    `agy mcp add --type http -H "Authorization: Bearer ${token}" api-lab ${url}`
+  );
+  assert.deepEqual(JSON.parse(byId['antigravity-desktop'].text), {
+    mcpServers: { 'api-lab': { serverUrl: url, headers: { Authorization: `Bearer ${token}` } } },
+  });
 });
 
 test('describeStatus', () => {

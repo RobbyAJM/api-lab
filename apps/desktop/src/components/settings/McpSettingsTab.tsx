@@ -345,7 +345,7 @@ export const McpSettingsTab: React.FC = () => {
           <p className="px-1 text-zinc-400">Turn the server on to get a ready-to-paste configuration.</p>
         ) : (
           <div className="border border-zinc-800/80 rounded bg-zinc-900/40">
-            <div role="tablist" aria-label="MCP client" className="flex border-b border-zinc-800/80">
+            <div role="tablist" aria-label="MCP client" className="flex overflow-x-auto border-b border-zinc-800/80">
               {snippets.map((s) => (
                 <button
                   key={s.id}
@@ -353,7 +353,7 @@ export const McpSettingsTab: React.FC = () => {
                   role="tab"
                   aria-selected={s.id === client}
                   onClick={() => setClient(s.id)}
-                  className={`h-8 px-3 text-xs border-b-2 -mb-px transition cursor-pointer ${
+                  className={`h-8 px-3 shrink-0 whitespace-nowrap text-xs border-b-2 transition cursor-pointer ${
                     s.id === client
                       ? 'border-blue-500 text-zinc-100'
                       : 'border-transparent text-zinc-400 hover:text-zinc-200'
