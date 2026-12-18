@@ -6,7 +6,8 @@
  *
  * Usage: node scripts/build-mcp-sidecar.mjs [--target <triple>]
  *   Without --target: the host triple. `universal-apple-darwin` builds both macOS
- *   architectures and joins them with `lipo`.
+ *   architectures, copies each as api-lab-mcp-<arch>-apple-darwin, and joins them with
+ *   `lipo` into api-lab-mcp-universal-apple-darwin (Tauri needs all three).
  *
  * Only release builds need it (see tauri.sidecar.conf.json); `tauri dev` and `cargo test` do not.
  */
@@ -74,7 +75,16 @@ export function buildSidecar({ root, target, exec = execFileSync, log = console.
   fs.mkdirSync(outDir, { recursive: true });
   const dest = path.join(outDir, sidecarFileName(triple));
   if (triple === UNIVERSAL_MAC) {
+    // `tauri build --target universal-apple-darwin` compiles each architecture on its own,
+    // and each of those builds checks `externalBin` for its own triple, so the per-arch
+    // binaries must sit in `binaries/` too. Only the final bundle uses the universal file.
     const inputs = MAC_ARCHES.map((t) => builtBinaryPath(root, t, true));
+    MAC_ARCHES.forEach((t, i) => {
+      const archDest = path.join(outDir, sidecarFileName(t));
+      fs.copyFileSync(inputs[i], archDest);
+      fs.chmodSync(archDest, 0o755);
+      log(`wrote ${path.relative(root, archDest)}`);
+    });
     exec('lipo', ['-create', '-output', dest, ...inputs], { stdio: 'inherit' });
   } else {
     fs.copyFileSync(builtBinaryPath(root, triple, explicit), dest);

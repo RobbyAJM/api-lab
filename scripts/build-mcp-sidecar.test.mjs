@@ -62,18 +62,32 @@ describe('build-mcp-sidecar', () => {
     assert.deepEqual(calls, ['rustc -vV', 'cargo build -p mcp-stdio-bridge --release']);
   });
 
-  it('joins macOS architectures with lipo', () => {
+  it('joins macOS architectures with lipo and keeps per-arch copies for tauri', () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sidecar-mac-'));
     const calls = [];
     const exec = (cmd, args) => {
       calls.push([cmd, ...args].join(' '));
+      if (cmd === 'cargo') {
+        const triple = args[args.indexOf('--target') + 1];
+        const built = builtBinaryPath(root, triple, true);
+        fs.mkdirSync(path.dirname(built), { recursive: true });
+        fs.writeFileSync(built, triple);
+      }
       if (cmd === 'lipo') fs.writeFileSync(args[2], 'fat');
       return '';
     };
-    buildSidecar({ root, target: 'universal-apple-darwin', exec, log: () => {} });
+    const dest = buildSidecar({ root, target: 'universal-apple-darwin', exec, log: () => {} });
     assert.equal(calls.length, 3);
     assert.match(calls[0], /--target x86_64-apple-darwin$/);
     assert.match(calls[1], /--target aarch64-apple-darwin$/);
     assert.match(calls[2], /^lipo -create -output .*api-lab-mcp-universal-apple-darwin /);
+
+    const binaries = path.join(root, 'apps', 'desktop', 'src-tauri', 'binaries');
+    assert.equal(dest, path.join(binaries, 'api-lab-mcp-universal-apple-darwin'));
+    assert.equal(fs.readFileSync(dest, 'utf8'), 'fat');
+    // Each per-arch `tauri build` step resolves externalBin with its own triple.
+    for (const triple of ['x86_64-apple-darwin', 'aarch64-apple-darwin']) {
+      assert.equal(fs.readFileSync(path.join(binaries, `api-lab-mcp-${triple}`), 'utf8'), triple);
+    }
   });
 });
