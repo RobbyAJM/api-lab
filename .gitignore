@@ -35,3 +35,6 @@ apps/desktop/src-tauri/binaries/
 **/.impeccable/live/
 **/skills/impeccable/scripts/bin/
 # impeccable-ignore-end
+
+# app-logic WebAssembly bindings, built by scripts/build-app-logic.mjs
+apps/desktop/src/wasm/

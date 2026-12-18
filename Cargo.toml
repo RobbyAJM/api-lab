@@ -7,6 +7,7 @@ members = [
     "packages/grpc-client",
     "packages/fix-client",
     "packages/mcp-stdio-bridge",
+    "packages/app-logic",
 ]
 
 [workspace.package]
@@ -50,5 +51,10 @@ regex = "1.11"
 rmcp = { version = "3.13", default-features = false, features = ["server", "transport-streamable-http-server"] }
 tokio-util = "0.7"
 rust-core = { path = "packages/rust-core" }
+app-logic = { path = "packages/app-logic" }
 grpc-client = { path = "packages/grpc-client" }
 fix-client = { path = "packages/fix-client" }
+
+# The desktop UI downloads app-logic as WebAssembly: optimise it for size.
+[profile.release.package.app-logic]
+opt-level = "s"

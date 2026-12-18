@@ -151,7 +151,12 @@ Not yet. API Lab focuses on HTTP/REST, gRPC and FIX.
 
 ## Build from source
 
-Requires Rust (stable), Node.js with pnpm, and Docker (or PostgreSQL 14+).
+Requires Rust (stable), Node.js with pnpm, and Docker (or PostgreSQL 14+). The UI's request, protocol and spec logic is Rust compiled to WebAssembly (`packages/app-logic`), so add the wasm target and the `wasm-bindgen` CLI once:
+
+```bash
+rustup target add wasm32-unknown-unknown
+cargo install wasm-bindgen-cli --version 0.2.130 --locked
+```
 
 ```bash
 cp .env.example .env            # set ENV_ENCRYPTION_KEY=$(openssl rand -hex 32)
@@ -172,6 +177,7 @@ api-lab/
 │   │   └── src-tauri/           # Native request runner (HTTP, gRPC, FIX + stunnel lifecycle)
 │   └── server/                  # Axum sync server + WebSocket rooms + PostgreSQL
 ├── packages/
+│   ├── app-logic/               # UI logic in Rust, loaded as WebAssembly (cURL, FIX, specs)
 │   ├── rust-core/               # Shared Rust models, AES-256-GCM crypto, variable engine
 │   ├── grpc-client/             # Tonic reflection gRPC caller
 │   ├── fix-client/              # FIX framing, initiator session state, stunnel config

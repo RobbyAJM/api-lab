@@ -1,0 +1,13 @@
+//! Request, protocol and spec logic for API Lab's desktop UI.
+//!
+//! Everything here is plain, synchronous Rust with native unit tests. The desktop UI loads
+//! the crate as WebAssembly (see [`wasm`]) and calls it synchronously, so the same code
+//! serves the Tauri window, the browser dev mode and the Node test runner.
+
+pub mod bridge;
+pub mod curl;
+pub mod js;
+pub mod url_query;
+
+#[cfg(target_arch = "wasm32")]
+pub mod wasm;

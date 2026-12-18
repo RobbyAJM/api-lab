@@ -9,6 +9,7 @@ Monorepo layout:
 - `apps/desktop/src-tauri`: Native Rust desktop runner (HTTP & gRPC invocation via direct socket/TLS).
 - `apps/server`: Axum + SQLx API server syncing workspaces and collections.
 - `packages/rust-core`: Shared Rust types and domain logic.
+- `packages/app-logic`: UI logic (cURL import/export, FIX, OpenAPI/gRPC spec sync) in Rust, compiled to WebAssembly and called synchronously from TypeScript through thin wrappers in `apps/desktop/src/utils`. Tests for that logic live in Rust; TypeScript tests cover only the glue.
 - `packages/grpc-client`: Native Tonic gRPC client runner.
 - `packages/api-types`: Generated / shared TypeScript interfaces.
 
@@ -75,6 +76,11 @@ Migrations live in the root `migrations/` directory and are embedded by `sqlx::m
 ```bash
 # Sync Client / Server Version (apps/desktop/src-tauri/tauri.conf.json from latest git tag)
 pnpm run version:sync
+
+# Build packages/app-logic as WebAssembly into apps/desktop/src/wasm/ (git-ignored).
+# Needs: rustup target add wasm32-unknown-unknown; cargo install wasm-bindgen-cli --version 0.2.130 --locked
+# test:ts, build:desktop and the desktop dev server run it first.
+pnpm run build:app-logic
 
 # Frontend Unit Tests (143+ tests)
 pnpm run test:ts
