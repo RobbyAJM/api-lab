@@ -1,4 +1,7 @@
-//! `Number.prototype.toString()` for finite and non-finite doubles.
+//! JavaScript number conversions: `Number.prototype.toString()` and `Number(value)`.
+
+use super::json::Value;
+use super::trim;
 
 /// Formats `value` exactly as JavaScript's `String(value)` does.
 #[must_use]
@@ -42,6 +45,100 @@ pub fn to_js_string(value: f64) -> String {
     format!("{sign}{body}")
 }
 
+/// `Number(text)`: JavaScript's StringToNumber (whitespace trimmed, empty is 0, decimal,
+/// `0x`/`0o`/`0b` literals and `Infinity`; anything else is NaN).
+#[must_use]
+pub fn string_to_number(text: &str) -> f64 {
+    let s = trim(text);
+    if s.is_empty() {
+        return 0.0;
+    }
+    for (prefix, radix) in [
+        ("0x", 16),
+        ("0X", 16),
+        ("0o", 8),
+        ("0O", 8),
+        ("0b", 2),
+        ("0B", 2),
+    ] {
+        if let Some(digits) = s.strip_prefix(prefix) {
+            if digits.is_empty() || !digits.chars().all(|c| c.is_digit(radix)) {
+                return f64::NAN;
+            }
+            return digits.chars().fold(0.0, |acc, c| {
+                acc * f64::from(radix) + f64::from(c.to_digit(radix).unwrap_or(0))
+            });
+        }
+    }
+    let (sign, unsigned) = match s.as_bytes()[0] {
+        b'+' => (1.0, &s[1..]),
+        b'-' => (-1.0, &s[1..]),
+        _ => (1.0, s),
+    };
+    if unsigned == "Infinity" {
+        return sign * f64::INFINITY;
+    }
+    if !is_decimal_literal(unsigned) {
+        return f64::NAN;
+    }
+    unsigned.parse::<f64>().map_or(f64::NAN, |n| sign * n)
+}
+
+/// `digits [. digits] [e [+-] digits]` or `. digits [exponent]` (StrUnsignedDecimalLiteral).
+fn is_decimal_literal(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    let int_start = i;
+    while i < bytes.len() && bytes[i].is_ascii_digit() {
+        i += 1;
+    }
+    let mut digits = i > int_start;
+    if i < bytes.len() && bytes[i] == b'.' {
+        i += 1;
+        let frac_start = i;
+        while i < bytes.len() && bytes[i].is_ascii_digit() {
+            i += 1;
+        }
+        digits |= i > frac_start;
+    }
+    if !digits {
+        return false;
+    }
+    if i < bytes.len() && (bytes[i] == b'e' || bytes[i] == b'E') {
+        i += 1;
+        if i < bytes.len() && (bytes[i] == b'+' || bytes[i] == b'-') {
+            i += 1;
+        }
+        let exp_start = i;
+        while i < bytes.len() && bytes[i].is_ascii_digit() {
+            i += 1;
+        }
+        if i == exp_start {
+            return false;
+        }
+    }
+    i == bytes.len()
+}
+
+/// `Number(value)` for a JSON value (arrays go through their string form).
+#[must_use]
+pub fn value_to_number(value: &Value) -> f64 {
+    match value {
+        Value::Null => 0.0,
+        Value::Bool(b) => f64::from(u8::from(*b)),
+        Value::Number(n) => *n,
+        Value::String(s) => string_to_number(s),
+        Value::Array(_) => string_to_number(&value.to_display()),
+        Value::Object(_) => f64::NAN,
+    }
+}
+
+/// `Number.isSafeInteger(n)`
+#[must_use]
+pub fn is_safe_integer(n: f64) -> bool {
+    n.is_finite() && n.fract() == 0.0 && n.abs() <= 9_007_199_254_740_991.0
+}
+
 #[cfg(test)]
 mod tests {
     use super::to_js_string;
@@ -69,6 +166,23 @@ mod tests {
         ];
         for (value, expected) in cases {
             assert_eq!(to_js_string(*value), *expected, "{value}");
+        }
+    }
+
+    #[test]
+    fn converts_strings_like_the_number_function() {
+        use super::string_to_number as n;
+        assert_eq!(n(" 12 "), 12.0);
+        assert_eq!(n(""), 0.0);
+        assert_eq!(n("1e3"), 1000.0);
+        assert_eq!(n("0x10"), 16.0);
+        assert_eq!(n("-.5"), -0.5);
+        assert_eq!(n("5."), 5.0);
+        assert_eq!(n("-Infinity"), f64::NEG_INFINITY);
+        for bad in [
+            "abc", "1,2", "inf", "NaN", "0x", "-0x1", "1e", ".", "1_000", "infinity",
+        ] {
+            assert!(n(bad).is_nan(), "{bad}");
         }
     }
 }

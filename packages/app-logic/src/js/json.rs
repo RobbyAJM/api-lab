@@ -115,6 +115,12 @@ impl<V> JsMap<V> {
         self.entries.iter().map(|(_, v)| v)
     }
 
+    /// The value at a position in property order.
+    #[must_use]
+    pub fn value_at(&self, index: usize) -> Option<&V> {
+        self.entries.get(index).map(|(_, v)| v)
+    }
+
     #[must_use]
     pub fn len(&self) -> usize {
         self.entries.len()

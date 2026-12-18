@@ -5,6 +5,8 @@
 //! that are records arrive as JSON text. These functions are native Rust and tested here;
 //! [`crate::wasm`] only forwards to them.
 
+pub mod fix;
+
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 

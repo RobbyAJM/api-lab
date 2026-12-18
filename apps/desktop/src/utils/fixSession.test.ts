@@ -1,3 +1,4 @@
+// FIX session logic is tested in Rust (packages/app-logic/src/fix); these cover what stays in TS.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { FixMessageEvent } from '@api-lab/api-types';
@@ -9,53 +10,12 @@ import {
   FIX_MESSAGE_LIMIT,
   FIX_TRANSCRIPT_ORDER_STORAGE_KEY,
   filterFixMessages,
-  formatFixBeginStringLabel,
-  formatFixRaw,
   formatFixTimestamp,
-  getFixMessageSummary,
-  getFixStatusMeta,
   getStoredFixTranscriptOrder,
-  isFixSessionActive,
-  normalizeFixEndpointConfig,
   orderFixMessages,
-  parseFixDraftFields,
   setStoredFixTranscriptOrder,
   toFixConnectRequest,
-  validateFixDraft,
 } from './fixSession.ts';
-
-test('createDefaultFixEndpointConfig: provides a usable FIX 4.4 session', () => {
-  const config = createDefaultFixEndpointConfig();
-  assert.equal(config.begin_string, 'FIX.4.4');
-  assert.equal(config.port, '9876');
-  assert.equal(config.transport, 'direct');
-  assert.equal(config.stunnel.verify_peer, true);
-  assert.match(config.message_draft || '', /35=D/);
-});
-
-test('normalizeFixEndpointConfig: fills missing nested stunnel fields', () => {
-  const config = normalizeFixEndpointConfig({
-    host: 'fix.example.com',
-    heartbeat_seconds: 15,
-    transport: 'stunnel_managed',
-    stunnel: { executable: 'C:/tools/stunnel.exe' },
-  });
-  assert.equal(config.host, 'fix.example.com');
-  assert.equal(config.heartbeat_seconds, 15);
-  assert.equal(config.transport, 'stunnel_managed');
-  assert.equal(config.stunnel.executable, 'C:/tools/stunnel.exe');
-  assert.equal(config.stunnel.local_host, '127.0.0.1');
-  assert.equal(config.stunnel.verify_peer, true);
-});
-
-test('normalizeFixEndpointConfig: rejects invalid transport and heartbeat', () => {
-  const config = normalizeFixEndpointConfig({
-    transport: 'raw-socket',
-    heartbeat_seconds: 9000,
-  });
-  assert.equal(config.transport, 'direct');
-  assert.equal(config.heartbeat_seconds, 30);
-});
 
 test('toFixConnectRequest: excludes editor-only draft content', () => {
   const config = createDefaultFixEndpointConfig();
@@ -63,41 +23,6 @@ test('toFixConnectRequest: excludes editor-only draft content', () => {
   const request = toFixConnectRequest(config);
   assert.equal('message_draft' in request, false);
   assert.equal(request.sender_comp_id, 'CLIENT');
-});
-
-test('formatFixRaw: converts SOH and pipe separators into readable output', () => {
-  assert.equal(formatFixRaw('8=FIX.4.4\u00019=5\u000135=0\u0001'), '8=FIX.4.4|9=5|35=0');
-  assert.equal(formatFixRaw('35=D|11=ABC|'), '35=D|11=ABC');
-});
-
-test('parseFixDraftFields: masks credentials and accepts escaped SOH', () => {
-  const fields = parseFixDraftFields('35=A\\x01553=user\\x01554=secret');
-  assert.deepEqual(fields, [
-    ['35', 'A'],
-    ['553', 'user'],
-    ['554', '********'],
-  ]);
-  assert.deepEqual(parseFixDraftFields('35=D\u000111=ORDER-2'), [
-    ['35', 'D'],
-    ['11', 'ORDER-2'],
-  ]);
-});
-
-test('validateFixDraft: validates required and managed messages', () => {
-  assert.match(validateFixDraft('') || '', /Enter a FIX message/);
-  assert.match(validateFixDraft('11=ABC') || '', /missing MsgType/);
-  assert.match(validateFixDraft('35=D|35=F') || '', /more than one MsgType/);
-  assert.match(validateFixDraft('35=A|98=0') || '', /managed automatically/);
-  assert.equal(validateFixDraft('35=D|11=ORDER-1|55=AAPL'), null);
-});
-
-test('getFixStatusMeta: maps active and terminal states', () => {
-  assert.equal(getFixStatusMeta('logged_on').label, 'Logged On');
-  assert.equal(getFixStatusMeta('logged_on').active, true);
-  assert.equal(getFixStatusMeta('error').active, false);
-  assert.equal(getFixStatusMeta(undefined).label, 'Idle');
-  assert.equal(isFixSessionActive('connecting'), true);
-  assert.equal(isFixSessionActive('disconnected'), false);
 });
 
 function message(
@@ -144,17 +69,6 @@ test('filterFixMessages: filters direction, admin messages, and text', () => {
   assert.equal(
     filterFixMessages(messages, { direction: 'all', query: '', showAdmin: false }).length,
     1
-  );
-});
-
-test('getFixMessageSummary: includes business identifiers and logon direction', () => {
-  assert.match(getFixMessageSummary(message()), /Execution Report/);
-  assert.match(getFixMessageSummary(message()), /ORDER-1/);
-  assert.equal(
-    getFixMessageSummary(
-      message({ direction: 'out', message_type: 'A', is_admin: true, fields: [] })
-    ),
-    'Logon request'
   );
 });
 
@@ -312,12 +226,3 @@ test('applyFixTranscriptEvent: preserves a session error after final disconnect'
   assert.equal(state.error, 'sequence mismatch');
 });
 
-test('formatFixBeginStringLabel turns BeginString into a short badge label', () => {
-  assert.equal(formatFixBeginStringLabel('FIX.4.4'), 'FIX 4.4');
-  assert.equal(formatFixBeginStringLabel('FIX.4.2'), 'FIX 4.2');
-  assert.equal(formatFixBeginStringLabel('FIXT.1.1'), 'FIXT 1.1');
-  assert.equal(formatFixBeginStringLabel('fix.5.0'), 'FIX 5.0');
-  assert.equal(formatFixBeginStringLabel(''), 'FIX');
-  assert.equal(formatFixBeginStringLabel(undefined), 'FIX');
-  assert.equal(formatFixBeginStringLabel('CUSTOM'), 'CUSTOM');
-});

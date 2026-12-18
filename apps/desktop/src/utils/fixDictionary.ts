@@ -1,3 +1,5 @@
+import { appLogic, unwrapAppLogic } from './appLogic.ts';
+
 /**
  * Dictionary-backed FIX metadata used by the parsed message inspector.
  *
@@ -80,28 +82,17 @@ export interface FixDictionaryJSON {
   }>;
 }
 
-export interface FixScope {
-  directTags: Set<number>;
-  groups: Map<number, FixGroupSchema>;
-}
-
-export interface FixGroupSchema extends FixScope {
-  counterTag: number;
-  delimiterTag?: number;
-  definition: FixGroupMember;
-}
-
 /**
- * Runtime index over one bundled FIX dictionary.
+ * Runtime index over one bundled FIX dictionary. Lookups the views make while rendering
+ * stay here; the protocol logic (message scopes, parsing, the builder) runs in Rust
+ * (packages/app-logic/src/fix), which receives the dictionary once and then refers to it
+ * by `handle`.
  */
 export class FixDictionary {
   readonly data: FixDictionaryJSON;
   readonly fieldsByTag = new Map<number, FixFieldDefinition>();
   readonly fieldsByName = new Map<string, FixFieldDefinition>();
   readonly messagesByType = new Map<string, FixMessageDefinition>();
-  readonly headerTags = new Set<number>();
-  readonly trailerTags = new Set<number>();
-  private readonly scopeCache = new Map<string, FixScope | null>();
 
   constructor(data: FixDictionaryJSON) {
     this.data = data;
@@ -114,7 +105,6 @@ export class FixDictionary {
         this.messagesByType.set(message.msgType, message);
       }
     }
-    this.collectEnvelopeTags();
   }
 
   get version(): string {
@@ -123,6 +113,16 @@ export class FixDictionary {
 
   get beginString(): string {
     return this.data.beginString;
+  }
+
+  /** The Rust registry handle of this dictionary's data, registered on first use. */
+  get handle(): number {
+    let handle = registeredHandles.get(this.data);
+    if (handle === undefined) {
+      handle = unwrapAppLogic<number>(appLogic.fixRegisterDictionary(JSON.stringify(this.data)));
+      registeredHandles.set(this.data, handle);
+    }
+    return handle;
   }
 
   fieldByTag(tag: number | string): FixFieldDefinition | undefined {
@@ -145,130 +145,32 @@ export class FixDictionary {
   }
 
   /**
-   * Builds or returns the cached top-level scope for a message.
-   */
-  messageScope(msgType: string): FixScope | null {
-    if (this.scopeCache.has(msgType)) {
-      return this.scopeCache.get(msgType) || null;
-    }
-    const message = this.messageByMsgType(msgType);
-    if (!message) {
-      this.scopeCache.set(msgType, null);
-      return null;
-    }
-    const scope = this.buildScope(message.members, new Set(), 0);
-    this.scopeCache.set(msgType, scope);
-    return scope;
-  }
-
-  /**
-   * Resolves the first field tag in a repeating-group entry.
-   */
-  groupDelimiter(group: FixGroupMember): number | undefined {
-    return this.firstWireTag(group.members, new Set(), 0);
-  }
-
-  /**
    * Full QuickFIX/FIX Orchestra description for a field's datatype.
    */
   datatypeForField(field: FixFieldDefinition): FixDataTypeDefinition | undefined {
     return this.data.datatypes[field.type];
   }
+}
 
-  private buildScope(
-    members: FixMemberRef[],
-    seenComponents: Set<string>,
-    depth: number
-  ): FixScope {
-    const scope: FixScope = { directTags: new Set(), groups: new Map() };
-    if (depth > 32) return scope;
+const registeredHandles = new WeakMap<FixDictionaryJSON, number>();
 
-    for (const member of members) {
-      switch (member.kind) {
-        case 'field':
-          scope.directTags.add(member.tag);
-          break;
-        case 'group': {
-          scope.directTags.add(member.counterTag);
-          const nested = this.buildScope(
-            member.members,
-            new Set(seenComponents),
-            depth + 1
-          );
-          scope.groups.set(member.counterTag, {
-            ...nested,
-            counterTag: member.counterTag,
-            delimiterTag: this.groupDelimiter(member),
-            definition: member,
-          });
-          break;
-        }
-        case 'component': {
-          if (seenComponents.has(member.name)) break;
-          const component = this.componentByName(member.name);
-          if (!component) break;
-          seenComponents.add(member.name);
-          const expanded = this.buildScope(component.members, seenComponents, depth + 1);
-          for (const tag of expanded.directTags) scope.directTags.add(tag);
-          for (const [tag, group] of expanded.groups) scope.groups.set(tag, group);
-          component.members
-            .filter((child): child is FixGroupMember => child.kind === 'group')
-            .forEach((group) => scope.directTags.add(group.counterTag));
-          break;
-        }
-      }
-    }
-    return scope;
-  }
+/** The Rust handle of a dictionary, or -1 for none. */
+export function fixDictionaryHandle(dictionary: FixDictionary | null | undefined): number {
+  return dictionary ? dictionary.handle : -1;
+}
 
-  private firstWireTag(
-    members: FixMemberRef[],
-    seenComponents: Set<string>,
-    depth: number
-  ): number | undefined {
-    if (depth > 32) return undefined;
-    for (const member of members) {
-      if (member.kind === 'field') return member.tag;
-      if (member.kind === 'group') return member.counterTag;
-      if (seenComponents.has(member.name)) continue;
-      const component = this.componentByName(member.name);
-      if (!component) continue;
-      seenComponents.add(member.name);
-      const tag = this.firstWireTag(component.members, seenComponents, depth + 1);
-      if (tag !== undefined) return tag;
-    }
-    return undefined;
-  }
-
-  private collectEnvelopeTags(): void {
-    for (const message of this.data.messages) {
-      const first = message.members[0];
-      const last = message.members[message.members.length - 1];
-      if (first?.kind === 'component' && isHeaderComponent(first.name)) {
-        this.collectComponentTags(first.name, this.headerTags, new Set());
-      }
-      if (last?.kind === 'component' && isTrailerComponent(last.name)) {
-        this.collectComponentTags(last.name, this.trailerTags, new Set());
-      }
-    }
-  }
-
-  private collectComponentTags(
-    name: string,
-    target: Set<number>,
-    seenComponents: Set<string>
-  ): void {
-    if (seenComponents.has(name)) return;
-    const component = this.componentByName(name);
-    if (!component) return;
-    seenComponents.add(name);
-    collectMemberTags(component.members, target);
-    for (const member of component.members) {
-      if (member.kind === 'component') {
-        this.collectComponentTags(member.name, target, seenComponents);
-      }
-    }
-  }
+/**
+ * A field definition as the Rust bridge takes it: empty for none, the tag when it is the
+ * dictionary's own definition, else the definition as JSON.
+ */
+export function fixDefinitionRef(
+  dictionary: FixDictionary | null | undefined,
+  definition: FixFieldDefinition | undefined
+): string {
+  if (!definition) return '';
+  return dictionary && dictionary.fieldByTag(definition.tag) === definition
+    ? String(definition.tag)
+    : JSON.stringify(definition);
 }
 
 /**
@@ -321,22 +223,4 @@ function unwrapDictionaryModule(module: unknown): FixDictionaryJSON | null {
   return value.beginString && value.fields && value.messages
     ? (candidate as FixDictionaryJSON)
     : null;
-}
-
-function isHeaderComponent(name: string): boolean {
-  return /standard.*header|message header/i.test(name);
-}
-
-function isTrailerComponent(name: string): boolean {
-  return /standard.*trailer|message trailer/i.test(name);
-}
-
-function collectMemberTags(members: FixMemberRef[], target: Set<number>): void {
-  for (const member of members) {
-    if (member.kind === 'field') target.add(member.tag);
-    else if (member.kind === 'group') {
-      target.add(member.counterTag);
-      collectMemberTags(member.members, target);
-    }
-  }
 }

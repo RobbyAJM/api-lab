@@ -6,6 +6,7 @@
 
 pub mod bridge;
 pub mod curl;
+pub mod fix;
 pub mod js;
 pub mod openapi;
 pub mod sync;

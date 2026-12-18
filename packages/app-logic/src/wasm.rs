@@ -222,3 +222,245 @@ pub fn sync_find_service_folder(
 ) -> String {
     bridge::sync_find_service_folder(service_name, root_folder_id, folders_json, endpoints_json)
 }
+
+// --- FIX ---
+
+#[wasm_bindgen(js_name = fixRegisterDictionary)]
+#[must_use]
+pub fn fix_register_dictionary(json: &str) -> String {
+    bridge::fix::fix_register_dictionary(json)
+}
+
+#[wasm_bindgen(js_name = fixDefaultConfig)]
+#[must_use]
+pub fn fix_default_config() -> String {
+    bridge::fix::fix_default_config()
+}
+
+#[wasm_bindgen(js_name = fixNormalizeConfig)]
+#[must_use]
+pub fn fix_normalize_config(raw_json: &str) -> String {
+    bridge::fix::fix_normalize_config(raw_json)
+}
+
+#[wasm_bindgen(js_name = fixFormatRaw)]
+#[must_use]
+pub fn fix_format_raw(raw: &str, delimiter: &str) -> String {
+    bridge::fix::fix_format_raw(raw, delimiter)
+}
+
+#[wasm_bindgen(js_name = fixParseDraftFields)]
+#[must_use]
+pub fn fix_parse_draft_fields(raw: &str, mask_sensitive: bool) -> String {
+    bridge::fix::fix_parse_draft_fields(raw, mask_sensitive)
+}
+
+#[wasm_bindgen(js_name = fixValidateDraft)]
+#[must_use]
+pub fn fix_validate_draft(raw: &str) -> String {
+    bridge::fix::fix_validate_draft(raw)
+}
+
+#[wasm_bindgen(js_name = fixStatusMeta)]
+#[must_use]
+pub fn fix_status_meta(status: &str) -> String {
+    bridge::fix::fix_status_meta(status)
+}
+
+#[wasm_bindgen(js_name = fixIsSessionActive)]
+#[must_use]
+pub fn fix_is_session_active(status: &str) -> bool {
+    bridge::fix::fix_is_session_active(status)
+}
+
+#[wasm_bindgen(js_name = fixMessageTypeLabel)]
+#[must_use]
+pub fn fix_message_type_label(message_type: &str) -> String {
+    bridge::fix::fix_message_type_label(message_type)
+}
+
+#[wasm_bindgen(js_name = fixFormatMessageName)]
+#[must_use]
+pub fn fix_format_message_name(name: &str) -> String {
+    bridge::fix::fix_format_message_name(name)
+}
+
+#[wasm_bindgen(js_name = fixMessageSummary)]
+#[must_use]
+pub fn fix_message_summary(message_json: &str) -> String {
+    bridge::fix::fix_message_summary(message_json)
+}
+
+#[wasm_bindgen(js_name = fixBeginStringLabel)]
+#[must_use]
+pub fn fix_begin_string_label(begin_string: &str) -> String {
+    bridge::fix::fix_begin_string_label(begin_string)
+}
+
+#[wasm_bindgen(js_name = fixParseMessage)]
+#[must_use]
+pub fn fix_parse_message(handle: i32, fields_json: &str) -> String {
+    bridge::fix::fix_parse_message(handle, fields_json)
+}
+
+#[wasm_bindgen(js_name = fixFormatFieldValue)]
+#[must_use]
+pub fn fix_format_field_value(handle: i32, definition_ref: &str, raw: &str) -> String {
+    bridge::fix::fix_format_field_value(handle, definition_ref, raw)
+}
+
+#[wasm_bindgen(js_name = fixFieldReference)]
+#[must_use]
+pub fn fix_field_reference(handle: i32, request_json: &str) -> String {
+    bridge::fix::fix_field_reference(handle, request_json)
+}
+
+#[wasm_bindgen(js_name = fixGroupEntrySummary)]
+#[must_use]
+pub fn fix_group_entry_summary(nodes_json: &str, group_name: &str) -> String {
+    bridge::fix::fix_group_entry_summary(nodes_json, group_name)
+}
+
+#[wasm_bindgen(js_name = fixPopoverPosition)]
+#[must_use]
+pub fn fix_popover_position(request_json: &str) -> String {
+    bridge::fix::fix_popover_position(request_json)
+}
+
+#[wasm_bindgen(js_name = fixTokenize)]
+#[must_use]
+pub fn fix_tokenize(raw: &str, handle: i32, defined_variables_json: &str) -> String {
+    bridge::fix::fix_tokenize(raw, handle, defined_variables_json)
+}
+
+#[wasm_bindgen(js_name = fixTokenClassName)]
+#[must_use]
+pub fn fix_token_class_name(kind: &str, delimiter_kind: &str) -> String {
+    bridge::fix::fix_token_class_name(kind, delimiter_kind)
+}
+
+#[wasm_bindgen(js_name = fixHoverInfo)]
+#[must_use]
+pub fn fix_hover_info(handle: i32, hit_json: &str) -> String {
+    bridge::fix::fix_hover_info(handle, hit_json)
+}
+
+#[wasm_bindgen(js_name = fixRawIsMultiline)]
+#[must_use]
+pub fn fix_raw_is_multiline(raw: &str) -> bool {
+    bridge::fix::fix_raw_is_multiline(raw)
+}
+
+#[wasm_bindgen(js_name = fixRawSingleLine)]
+#[must_use]
+pub fn fix_raw_single_line(raw: &str) -> String {
+    bridge::fix::fix_raw_single_line(raw)
+}
+
+#[wasm_bindgen(js_name = fixRawMultiline)]
+#[must_use]
+pub fn fix_raw_multiline(raw: &str) -> String {
+    bridge::fix::fix_raw_multiline(raw)
+}
+
+#[wasm_bindgen(js_name = fixRawEditorHeight)]
+#[must_use]
+pub fn fix_raw_editor_height(measured: f64, multiline: bool) -> f64 {
+    bridge::fix::fix_raw_editor_height(measured, multiline)
+}
+
+#[wasm_bindgen(js_name = fixApplicationMessages)]
+#[must_use]
+pub fn fix_application_messages(handle: i32) -> String {
+    bridge::fix::fix_application_messages(handle)
+}
+
+#[wasm_bindgen(js_name = fixSearchApplicationMessages)]
+#[must_use]
+pub fn fix_search_application_messages(handle: i32, query: &str) -> String {
+    bridge::fix::fix_search_application_messages(handle, query)
+}
+
+#[wasm_bindgen(js_name = fixMessageSchema)]
+#[must_use]
+pub fn fix_message_schema(handle: i32, msg_type: &str) -> String {
+    bridge::fix::fix_message_schema(handle, msg_type)
+}
+
+#[wasm_bindgen(js_name = fixEmptyDraft)]
+#[must_use]
+pub fn fix_empty_draft(handle: i32, msg_type: &str) -> String {
+    bridge::fix::fix_empty_draft(handle, msg_type)
+}
+
+#[wasm_bindgen(js_name = fixEmptyGroupEntry)]
+#[must_use]
+pub fn fix_empty_group_entry(group_json: &str) -> String {
+    bridge::fix::fix_empty_group_entry(group_json)
+}
+
+#[wasm_bindgen(js_name = fixNextEntryId)]
+#[must_use]
+pub fn fix_next_entry_id() -> String {
+    bridge::fix::fix_next_entry_id()
+}
+
+#[wasm_bindgen(js_name = fixHydrateDraft)]
+#[must_use]
+pub fn fix_hydrate_draft(raw: &str, handle: i32) -> String {
+    bridge::fix::fix_hydrate_draft(raw, handle)
+}
+
+#[wasm_bindgen(js_name = fixChangeMsgType)]
+#[must_use]
+pub fn fix_change_msg_type(draft_json: &str, msg_type: &str, handle: i32) -> String {
+    bridge::fix::fix_change_msg_type(draft_json, msg_type, handle)
+}
+
+#[wasm_bindgen(js_name = fixSerializeDraft)]
+#[must_use]
+pub fn fix_serialize_draft(draft_json: &str, handle: i32) -> String {
+    bridge::fix::fix_serialize_draft(draft_json, handle)
+}
+
+#[wasm_bindgen(js_name = fixValidateBuilderDraft)]
+#[must_use]
+pub fn fix_validate_builder_draft(draft_json: &str, handle: i32) -> String {
+    bridge::fix::fix_validate_builder_draft(draft_json, handle)
+}
+
+#[wasm_bindgen(js_name = fixSearchAddable)]
+#[must_use]
+pub fn fix_search_addable(handle: i32, request_json: &str) -> String {
+    bridge::fix::fix_search_addable(handle, request_json)
+}
+
+#[wasm_bindgen(js_name = fixEnvelopePreview)]
+#[must_use]
+pub fn fix_envelope_preview(request_json: &str) -> String {
+    bridge::fix::fix_envelope_preview(request_json)
+}
+
+#[wasm_bindgen(js_name = fixIsIdLike)]
+#[must_use]
+pub fn fix_is_id_like(tag: f64, name: &str) -> bool {
+    bridge::fix::fix_is_id_like(tag, name)
+}
+
+#[wasm_bindgen(js_name = fixTemporalKind)]
+#[must_use]
+pub fn fix_temporal_kind(kind: &str) -> String {
+    bridge::fix::fix_temporal_kind(kind)
+}
+
+#[wasm_bindgen(js_name = fixFieldPlaceholder)]
+#[must_use]
+pub fn fix_field_placeholder(handle: i32, definition_ref: &str) -> String {
+    bridge::fix::fix_field_placeholder(handle, definition_ref)
+}
+
+#[wasm_bindgen(js_name = fixEntrySummary)]
+#[must_use]
+pub fn fix_entry_summary(entry_json: &str, handle: i32) -> String {
+    bridge::fix::fix_entry_summary(entry_json, handle)
+}
