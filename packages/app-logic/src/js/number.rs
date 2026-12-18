@@ -139,9 +139,179 @@ pub fn is_safe_integer(n: f64) -> bool {
     n.is_finite() && n.fract() == 0.0 && n.abs() <= 9_007_199_254_740_991.0
 }
 
+/// The exact decimal digits of a finite, non-negative `value`: `(digits, point)` where the
+/// value is `0.digits × 10^point`, without leading zeros (`digits` is empty for zero).
+fn exact_digits(value: f64) -> (Vec<u8>, i32) {
+    // Every double has a finite decimal expansion of at most 1074 fractional digits.
+    let text = format!("{value:.1100}");
+    let (int, frac) = text.split_once('.').unwrap_or((text.as_str(), ""));
+    let mut digits: Vec<u8> = int.bytes().chain(frac.bytes()).map(|b| b - b'0').collect();
+    let mut point = int.len() as i32;
+    let lead = digits.iter().take_while(|&&d| d == 0).count();
+    digits.drain(..lead);
+    point -= lead as i32;
+    while digits.last() == Some(&0) {
+        digits.pop();
+    }
+    (digits, point)
+}
+
+/// The first `keep` digits of `digits` (zero-padded), rounded half away from zero on the
+/// next digit as ECMAScript does ("pick the larger n"). A carry out of the first digit makes
+/// the result one digit longer.
+fn round_prefix(digits: &[u8], keep: usize) -> Vec<u8> {
+    let mut out: Vec<u8> = (0..keep)
+        .map(|i| digits.get(i).copied().unwrap_or(0))
+        .collect();
+    if digits.get(keep).is_some_and(|&d| d >= 5) {
+        let mut i = keep;
+        loop {
+            if i == 0 {
+                out.insert(0, 1);
+                break;
+            }
+            i -= 1;
+            if out[i] == 9 {
+                out[i] = 0;
+            } else {
+                out[i] += 1;
+                break;
+            }
+        }
+    }
+    out
+}
+
+fn digit_string(digits: &[u8]) -> String {
+    digits.iter().map(|d| char::from(b'0' + d)).collect()
+}
+
+/// `Number.prototype.toFixed(fraction_digits)`.
+#[must_use]
+pub fn to_fixed(value: f64, fraction_digits: usize) -> String {
+    if !value.is_finite() || value.abs() >= 1e21 {
+        return to_js_string(value);
+    }
+    let (digits, point) = exact_digits(value.abs());
+    // `n` = round(|value| × 10^fraction_digits): its integer digits end at `scaled_point`.
+    let scaled_point = point + fraction_digits as i32;
+    let n = if scaled_point < 0 {
+        Vec::new()
+    } else {
+        round_prefix(&digits, scaled_point as usize)
+    };
+    let mut text = digit_string(&n);
+    if text.len() <= fraction_digits {
+        text = format!("{}{text}", "0".repeat(fraction_digits + 1 - text.len()));
+    }
+    let (int, frac) = text.split_at(text.len() - fraction_digits);
+    let body = if fraction_digits == 0 {
+        int.to_owned()
+    } else {
+        format!("{int}.{frac}")
+    };
+    // `-0 < 0` is false, so -0 prints without a sign, but -0.0001 keeps it.
+    if value < 0.0 {
+        format!("-{body}")
+    } else {
+        body
+    }
+}
+
+/// `Number(value.toPrecision(precision))`: `value` rounded to `precision` significant digits.
+#[must_use]
+pub fn round_to_precision(value: f64, precision: usize) -> f64 {
+    if !value.is_finite() || value == 0.0 {
+        return value;
+    }
+    let (digits, point) = exact_digits(value.abs());
+    let kept = round_prefix(&digits, precision);
+    let exponent = point + (kept.len() - precision) as i32 - kept.len() as i32;
+    let sign = if value < 0.0 { "-" } else { "" };
+    format!("{sign}{}e{exponent}", digit_string(&kept))
+        .parse()
+        .unwrap_or(value)
+}
+
+/// `Math.round`: the nearest integer, ties toward +∞; NaN stays NaN.
+#[must_use]
+pub fn js_round(value: f64) -> f64 {
+    if !value.is_finite() {
+        return value;
+    }
+    let floor = value.floor();
+    // `value - floor` is exact for every double.
+    if value - floor >= 0.5 {
+        floor + 1.0
+    } else if floor == 0.0 && value < 0.0 {
+        -0.0
+    } else {
+        floor
+    }
+}
+
+/// `Math.max(a, b)`: NaN when either is NaN.
+#[must_use]
+pub fn js_max(a: f64, b: f64) -> f64 {
+    if a.is_nan() || b.is_nan() {
+        f64::NAN
+    } else {
+        a.max(b)
+    }
+}
+
+/// `Math.min(a, b)`: NaN when either is NaN.
+#[must_use]
+pub fn js_min(a: f64, b: f64) -> f64 {
+    if a.is_nan() || b.is_nan() {
+        f64::NAN
+    } else {
+        a.min(b)
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::to_js_string;
+    use super::{round_to_precision, to_fixed, to_js_string};
+
+    #[test]
+    fn matches_javascript_to_fixed_and_to_precision() {
+        let fixed: &[(f64, usize, &str)] = &[
+            (0.125, 2, "0.13"),
+            (1.005, 2, "1.00"),
+            (2.5, 0, "3"),
+            (-2.5, 0, "-3"),
+            (0.5, 0, "1"),
+            (0.4, 0, "0"),
+            (-0.0001, 2, "-0.00"),
+            (-0.0, 2, "0.00"),
+            (9.995, 2, "9.99"),
+            (99.95, 1, "100.0"),
+            (1234.5678, 1, "1234.6"),
+            (0.000001, 3, "0.000"),
+            (1.0, 2, "1.00"),
+            (1e21, 2, "1e+21"),
+            (f64::NAN, 1, "NaN"),
+        ];
+        for &(value, digits, expected) in fixed {
+            assert_eq!(
+                to_fixed(value, digits),
+                expected,
+                "{value}.toFixed({digits})"
+            );
+        }
+        assert_eq!(round_to_precision(0.1 + 0.2, 15), 0.3);
+        assert_eq!(
+            round_to_precision(1234567890123445.0, 15),
+            1234567890123450.0
+        );
+        assert_eq!(
+            round_to_precision(-1234567890123445.0, 15),
+            -1234567890123450.0
+        );
+        assert_eq!(round_to_precision(999999999999999.9, 15), 1e15);
+        assert_eq!(round_to_precision(5e-324, 15), 5e-324);
+    }
 
     #[test]
     fn matches_javascript_number_formatting() {

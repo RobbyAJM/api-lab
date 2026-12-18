@@ -3,11 +3,12 @@ import assert from 'node:assert/strict';
 import type { SavedResponse } from '@api-lab/api-types';
 import {
   extractResponsePathSuggestions,
-  filterResponsePathSuggestions,
   resolveExtractorPreview,
   resolveNodeSampleResponse,
-  suggestVariableNameFromPath,
 } from './workflowExtractorAssist.ts';
+
+// Path suggestions, ranking and variable names are computed in Rust
+// (packages/app-logic/src/workflow); these tests check that suggested paths resolve.
 import type { WorkflowNodeOutput } from './workflowExpressions.ts';
 
 describe('workflowExtractorAssist', () => {
@@ -95,7 +96,7 @@ describe('workflowExtractorAssist', () => {
     );
   });
 
-  it('extracts JSON body, array, special-key, header, gRPC, and FIX path suggestions safely', () => {
+  it('suggests paths that the workflow resolver reads back', () => {
     const httpOutput: WorkflowNodeOutput = {
       nodeId: 'n_http',
       protocol: 'http',
@@ -192,28 +193,5 @@ describe('workflowExtractorAssist', () => {
     const arrPaths = extractResponsePathSuggestions(rootArrayOutput).map((s) => s.path);
     assert.ok(arrPaths.includes('body.json[0].id'));
     assert.equal(resolveExtractorPreview('body.json[0].id', rootArrayOutput).fullValue, 'row_1');
-  });
-
-  it('filters suggestions cleanly and derives clean snake_case variable names from paths', () => {
-    const suggestions = extractResponsePathSuggestions({
-      nodeId: 'n_1',
-      protocol: 'http',
-      status_code: 200,
-      headers: { 'x-request-id': 'req_1' },
-      body: {
-        data: { accessToken: 'tok_abc', refreshToken: 'ref_xyz' },
-        meta: { requestId: 'm_1' },
-      },
-    });
-
-    const filtered = filterResponsePathSuggestions(suggestions, 'data token');
-    assert.ok(filtered.length >= 2);
-    assert.equal(filtered[0].path, 'body.json.data.accessToken');
-
-    assert.equal(suggestVariableNameFromPath('body.json.data.accessToken'), 'access_token');
-    assert.equal(suggestVariableNameFromPath('body.json.users[0].email'), 'email');
-    assert.equal(suggestVariableNameFromPath('body.json.items[0]'), 'items');
-    assert.equal(suggestVariableNameFromPath('headers.x-request-id'), 'x_request_id');
-    assert.equal(suggestVariableNameFromPath('tag.270[1]'), 'tag_270');
   });
 });

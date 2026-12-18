@@ -11,6 +11,7 @@ pub mod js;
 pub mod openapi;
 pub mod sync;
 pub mod url_query;
+pub mod workflow;
 
 #[cfg(target_arch = "wasm32")]
 pub mod wasm;

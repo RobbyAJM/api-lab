@@ -464,3 +464,142 @@ pub fn fix_field_placeholder(handle: i32, definition_ref: &str) -> String {
 pub fn fix_entry_summary(entry_json: &str, handle: i32) -> String {
     bridge::fix::fix_entry_summary(entry_json, handle)
 }
+
+// --- workflow ---
+
+#[wasm_bindgen(js_name = workflowRunPayload)]
+#[must_use]
+pub fn workflow_run_payload(json: &str) -> String {
+    bridge::workflow::workflow_run_payload(json)
+}
+
+#[wasm_bindgen(js_name = workflowParseRunSummary)]
+#[must_use]
+pub fn workflow_parse_run_summary(run_json: &str) -> String {
+    bridge::workflow::workflow_parse_run_summary(run_json)
+}
+
+#[wasm_bindgen(js_name = workflowFormatRunDuration)]
+#[must_use]
+pub fn workflow_format_run_duration(duration_ms: f64) -> String {
+    bridge::workflow::workflow_format_run_duration(duration_ms)
+}
+
+#[wasm_bindgen(js_name = workflowRunDelta)]
+#[must_use]
+pub fn workflow_run_delta(run_json: &str, previous_json: &str) -> String {
+    bridge::workflow::workflow_run_delta(run_json, previous_json)
+}
+
+#[wasm_bindgen(js_name = workflowHistoryCopyText)]
+#[must_use]
+pub fn workflow_history_copy_text(run_json: &str) -> String {
+    bridge::workflow::workflow_history_copy_text(run_json)
+}
+
+#[wasm_bindgen(js_name = workflowTargetLabel)]
+#[must_use]
+pub fn workflow_target_label(request_json: &str) -> String {
+    bridge::workflow::workflow_target_label(request_json)
+}
+
+#[wasm_bindgen(js_name = workflowProtocols)]
+#[must_use]
+pub fn workflow_protocols(json: &str) -> String {
+    bridge::workflow::workflow_protocols(json)
+}
+
+#[wasm_bindgen(js_name = workflowStepStatus)]
+#[must_use]
+pub fn workflow_step_status(step_json: &str) -> String {
+    bridge::workflow::workflow_step_status(step_json)
+}
+
+#[wasm_bindgen(js_name = workflowFormatBytes)]
+#[must_use]
+pub fn workflow_format_bytes(bytes: f64) -> String {
+    bridge::workflow::workflow_format_bytes(bytes)
+}
+
+#[wasm_bindgen(js_name = workflowOutputHeaders)]
+#[must_use]
+pub fn workflow_output_headers(output_json: &str) -> String {
+    bridge::workflow::workflow_output_headers(output_json)
+}
+
+#[wasm_bindgen(js_name = workflowRequestHeaders)]
+#[must_use]
+pub fn workflow_request_headers(request_json: &str) -> String {
+    bridge::workflow::workflow_request_headers(request_json)
+}
+
+#[wasm_bindgen(js_name = workflowConsoleVariableRows)]
+#[must_use]
+pub fn workflow_console_variable_rows(json: &str) -> String {
+    bridge::workflow::workflow_console_variable_rows(json)
+}
+
+#[wasm_bindgen(js_name = workflowFailureAutoOpen)]
+#[must_use]
+pub fn workflow_failure_auto_open(json: &str) -> String {
+    bridge::workflow::workflow_failure_auto_open(json)
+}
+
+#[wasm_bindgen(js_name = workflowDescribeRule)]
+#[must_use]
+pub fn workflow_describe_rule(rule_json: &str) -> String {
+    bridge::workflow::workflow_describe_rule(rule_json)
+}
+
+#[wasm_bindgen(js_name = workflowApplyRule)]
+#[must_use]
+pub fn workflow_apply_rule(value: &str, rule_json: &str) -> String {
+    bridge::workflow::workflow_apply_rule(value, rule_json)
+}
+
+#[wasm_bindgen(js_name = workflowPersistentUpdates)]
+#[must_use]
+pub fn workflow_persistent_updates(json: &str) -> String {
+    bridge::workflow::workflow_persistent_updates(json)
+}
+
+#[wasm_bindgen(js_name = workflowFormatPersistentUpdate)]
+#[must_use]
+pub fn workflow_format_persistent_update(
+    key: &str,
+    previous: &str,
+    next: &str,
+    reason: &str,
+) -> String {
+    bridge::workflow::workflow_format_persistent_update(key, previous, next, reason)
+}
+
+#[wasm_bindgen(js_name = workflowVariableCatalog)]
+#[must_use]
+pub fn workflow_variable_catalog(json: &str) -> String {
+    bridge::workflow::workflow_variable_catalog(json)
+}
+
+#[wasm_bindgen(js_name = workflowPathSuggestions)]
+#[must_use]
+pub fn workflow_path_suggestions(output_json: &str) -> String {
+    bridge::workflow::workflow_path_suggestions(output_json)
+}
+
+#[wasm_bindgen(js_name = workflowRankPaths)]
+#[must_use]
+pub fn workflow_rank_paths(json: &str) -> String {
+    bridge::workflow::workflow_rank_paths(json)
+}
+
+#[wasm_bindgen(js_name = workflowVariableNameForPath)]
+#[must_use]
+pub fn workflow_variable_name_for_path(path: &str) -> String {
+    bridge::workflow::workflow_variable_name_for_path(path)
+}
+
+#[wasm_bindgen(js_name = workflowAutoLayout)]
+#[must_use]
+pub fn workflow_auto_layout(json: &str) -> String {
+    bridge::workflow::workflow_auto_layout(json)
+}

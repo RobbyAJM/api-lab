@@ -3,10 +3,7 @@ import assert from 'node:assert/strict';
 import type { WorkflowDefinition, WorkflowVariableItem } from '@api-lab/api-types';
 import {
   applyPersistentVariableUpdates,
-  applyVariableRule,
   canonicalizeWorkflowVariableItem,
-  computePersistentVariableUpdates,
-  describeVariableRule,
   getWorkflowVariableType,
 } from './workflowPersistentVariables.ts';
 import { createPmWorkflowApi } from './workflowScriptApi.ts';
@@ -59,87 +56,8 @@ describe('variable type', () => {
   });
 });
 
-describe('applyVariableRule', () => {
-  it('increments numbers (empty counts as 0)', () => {
-    assert.deepEqual(applyVariableRule('4', { type: 'increment', step: 1 }), { ok: true, value: '5' });
-    assert.deepEqual(applyVariableRule('', { type: 'increment', step: 2 }), { ok: true, value: '2' });
-    assert.deepEqual(applyVariableRule('10', { type: 'increment', step: -3 }), { ok: true, value: '7' });
-    assert.deepEqual(applyVariableRule('0.1', { type: 'increment', step: 0.2 }), { ok: true, value: '0.3' });
-  });
-
-  it('refuses non-numeric values', () => {
-    const res = applyVariableRule('abc', { type: 'increment', step: 1 });
-    assert.equal(res.ok, false);
-  });
-
-  it('describes rules', () => {
-    assert.equal(describeVariableRule({ type: 'increment', step: 1 }), '+1 per run');
-    assert.equal(describeVariableRule({ type: 'increment', step: -2 }), '-2 per run');
-    assert.equal(describeVariableRule({ type: 'increment', step: 0 }), null);
-    assert.equal(describeVariableRule(null), null);
-  });
-});
-
-describe('computePersistentVariableUpdates', () => {
-  it('applies rules to persistent variables only', () => {
-    const d = def([
-      { id: 'p', key: 'counter', value: '1', type: 'persistent', rule: { type: 'increment', step: 1 } },
-      { id: 't', key: 'temp', value: '1', rule: { type: 'increment', step: 1 } },
-      { id: 'off', key: 'off', value: '1', enabled: false, type: 'persistent', rule: { type: 'increment', step: 1 } },
-    ]);
-    const { updates, warnings } = computePersistentVariableUpdates(d, []);
-    assert.deepEqual(updates, [
-      { itemId: 'p', key: 'counter', previous: '1', next: '2', reason: 'rule', startNodeId: undefined },
-    ]);
-    assert.deepEqual(warnings, []);
-  });
-
-  it('script write wins over the rule (rule skipped), last write wins', () => {
-    const d = def([
-      { id: 'p', key: 'counter', value: '1', type: 'persistent', rule: { type: 'increment', step: 1 } },
-    ]);
-    const { updates } = computePersistentVariableUpdates(d, [
-      { key: 'counter', value: '50' },
-      { key: 'counter', value: '100' },
-    ]);
-    assert.equal(updates.length, 1);
-    assert.equal(updates[0].next, '100');
-    assert.equal(updates[0].reason, 'script');
-  });
-
-  it('ignores script writes to temporary / unknown keys', () => {
-    const d = def([{ id: 't', key: 'temp', value: '1' }]);
-    assert.deepEqual(computePersistentVariableUpdates(d, [{ key: 'temp', value: '2' }, { key: 'nope', value: 'x' }]).updates, []);
-  });
-
-  it('routes Start-scoped writes to the Start node variable first, then workflow level', () => {
-    const d = def(
-      [{ id: 'wf', key: 'token', value: 'w', type: 'persistent' }],
-      {
-        s1: [{ id: 's1v', key: 'token', value: 'a', type: 'persistent' }],
-        s2: [],
-      }
-    );
-    const { updates } = computePersistentVariableUpdates(d, [
-      { key: 'token', value: 'from-s1', startNodeId: 's1' },
-      { key: 'token', value: 'from-s2', startNodeId: 's2' },
-    ]);
-    assert.deepEqual(
-      updates.map((u) => [u.itemId, u.startNodeId, u.next]),
-      [
-        ['wf', undefined, 'from-s2'],
-        ['s1v', 's1', 'from-s1'],
-      ]
-    );
-  });
-
-  it('warns when a rule cannot apply', () => {
-    const d = def([{ id: 'p', key: 'n', value: 'abc', type: 'persistent', rule: { type: 'increment', step: 1 } }]);
-    const res = computePersistentVariableUpdates(d, []);
-    assert.equal(res.updates.length, 0);
-    assert.match(res.warnings[0], /"n"/);
-  });
-});
+// Rules and the update computation run in Rust (packages/app-logic/src/workflow);
+// see workflowBridge.test.ts for the glue.
 
 describe('applyPersistentVariableUpdates', () => {
   it('writes values by id and keeps identity when nothing changes', () => {

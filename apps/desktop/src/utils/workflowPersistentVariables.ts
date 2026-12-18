@@ -4,6 +4,7 @@ import type {
   WorkflowVariableRule,
   WorkflowVariableType,
 } from '@api-lab/api-types';
+import { appLogic, unwrapAppLogic } from './appLogic.ts';
 
 /**
  * Persistent workflow variables.
@@ -44,33 +45,14 @@ export function canonicalizeWorkflowVariableItem(item: WorkflowVariableItem): Wo
 }
 
 export function describeVariableRule(rule: WorkflowVariableRule | null | undefined): string | null {
-  if (!rule) return null;
-  if (rule.type === 'increment') {
-    const step = Number(rule.step);
-    if (!Number.isFinite(step) || step === 0) return null;
-    return step > 0 ? `+${step} per run` : `${step} per run`;
-  }
-  return null;
+  return unwrapAppLogic(appLogic.workflowDescribeRule(JSON.stringify(rule ?? null)));
 }
 
 export type ApplyRuleResult = { ok: true; value: string } | { ok: false; reason: string };
 
 /** Applies a built-in rule to a value. Returns `ok: false` (value unchanged) when it can't. */
 export function applyVariableRule(value: string, rule: WorkflowVariableRule | null | undefined): ApplyRuleResult {
-  if (!rule) return { ok: false, reason: 'no rule' };
-  if (rule.type === 'increment') {
-    const step = Number(rule.step);
-    if (!Number.isFinite(step) || step === 0) return { ok: false, reason: 'step is 0' };
-    const trimmed = (value ?? '').trim();
-    const current = trimmed === '' ? 0 : Number(trimmed);
-    if (!Number.isFinite(current)) {
-      return { ok: false, reason: `"${value}" is not a number` };
-    }
-    // Avoid binary float noise such as 0.1 + 0.2 = 0.30000000000000004.
-    const next = Number((current + step).toPrecision(15));
-    return { ok: true, value: String(next) };
-  }
-  return { ok: false, reason: 'unknown rule' };
+  return unwrapAppLogic(appLogic.workflowApplyRule(value ?? '', JSON.stringify(rule ?? null)));
 }
 
 /** One `pm.workflow.variables.set` call recorded during a run. */
@@ -101,55 +83,16 @@ export interface PersistentVariableComputation {
   warnings: string[];
 }
 
-interface PersistentTarget extends PersistentVariableOwner {
-  item: WorkflowVariableItem;
-  key: string;
-}
-
-function collectPersistentTargets(definition: Pick<WorkflowDefinition, 'nodes' | 'variables'>) {
-  const workflowLevel = new Map<string, PersistentTarget>();
-  const perStart = new Map<string, Map<string, PersistentTarget>>();
-  const all: PersistentTarget[] = [];
-
-  const add = (items: WorkflowVariableItem[] | undefined, map: Map<string, PersistentTarget>, startNodeId?: string) => {
-    for (const item of items || []) {
-      if (item.enabled === false || !isPersistentVariable(item)) continue;
-      const key = item.key?.trim();
-      if (!key) continue;
-      const target: PersistentTarget = { item, key, startNodeId };
-      // Later duplicates win, matching how the runner seeds variables.
-      const prev = map.get(key);
-      if (prev) all.splice(all.indexOf(prev), 1);
-      map.set(key, target);
-      all.push(target);
-    }
+/** The definition fields persistent variables are read from (no node configuration). */
+export function slimVariableDefinition(definition: Pick<WorkflowDefinition, 'nodes' | 'variables'>) {
+  return {
+    variables: definition.variables,
+    nodes: (definition.nodes || []).map((node) => ({
+      id: node.id,
+      type: node.type,
+      data: node.data && { variables: node.data.variables },
+    })),
   };
-
-  add(definition.variables, workflowLevel);
-  for (const node of definition.nodes || []) {
-    if (node.type !== 'start') continue;
-    const map = new Map<string, PersistentTarget>();
-    add(node.data?.variables, map, node.id);
-    perStart.set(node.id, map);
-  }
-  return { workflowLevel, perStart, all };
-}
-
-/**
- * Resolves which persistent variable a script write targets: the Start node's own persistent
- * variable when the script ran in that Start node's scope, else the workflow-level one.
- */
-function resolveScriptTarget(
-  targets: ReturnType<typeof collectPersistentTargets>,
-  set: WorkflowScriptVariableSet
-): PersistentTarget | undefined {
-  const key = set.key?.trim();
-  if (!key) return undefined;
-  if (set.startNodeId) {
-    const own = targets.perStart.get(set.startNodeId)?.get(key);
-    if (own) return own;
-  }
-  return targets.workflowLevel.get(key);
 }
 
 /**
@@ -160,32 +103,11 @@ export function computePersistentVariableUpdates(
   definition: Pick<WorkflowDefinition, 'nodes' | 'variables'>,
   scriptSets: WorkflowScriptVariableSet[]
 ): PersistentVariableComputation {
-  const targets = collectPersistentTargets(definition);
-  const scriptValues = new Map<PersistentTarget, string>();
-  for (const set of scriptSets) {
-    const target = resolveScriptTarget(targets, set);
-    if (target) scriptValues.set(target, String(set.value ?? ''));
-  }
-
-  const updates: PersistentVariableUpdate[] = [];
-  const warnings: string[] = [];
-  for (const target of targets.all) {
-    const previous = target.item.value ?? '';
-    const base = { itemId: target.item.id, key: target.key, previous, startNodeId: target.startNodeId };
-    if (scriptValues.has(target)) {
-      const next = scriptValues.get(target) as string;
-      if (next !== previous) updates.push({ ...base, next, reason: 'script' });
-      continue;
-    }
-    if (!target.item.rule) continue;
-    const applied = applyVariableRule(previous, target.item.rule);
-    if (applied.ok) {
-      if (applied.value !== previous) updates.push({ ...base, next: applied.value, reason: 'rule' });
-    } else if (applied.reason !== 'step is 0') {
-      warnings.push(`Rule for "${target.key}" skipped: ${applied.reason}`);
-    }
-  }
-  return { updates, warnings };
+  return unwrapAppLogic(
+    appLogic.workflowPersistentUpdates(
+      JSON.stringify({ definition: slimVariableDefinition(definition), scriptSets })
+    )
+  );
 }
 
 function applyToItems(
@@ -246,6 +168,10 @@ export function applyPersistentVariableUpdates<T extends Pick<WorkflowDefinition
 
 /** One-line summary per update, for the run console. */
 export function formatPersistentVariableUpdate(update: PersistentVariableUpdate): string {
-  const how = update.reason === 'script' ? 'set by script' : 'rule';
-  return `${update.key}: ${update.previous || '<empty>'} → ${update.next} (${how})`;
+  return appLogic.workflowFormatPersistentUpdate(
+    String(update.key),
+    String(update.previous ?? ''),
+    String(update.next),
+    String(update.reason)
+  );
 }

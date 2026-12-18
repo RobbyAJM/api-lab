@@ -4,7 +4,6 @@ import type { WorkflowDefinition } from '@api-lab/api-types';
 import {
   addWorkflowVariableItem,
   buildWorkflowVariableCatalog,
-  countWorkflowVariables,
   createWorkflowVariableLookup,
   findWorkflowVariable,
   listWorkflowVariableKeys,
@@ -56,60 +55,8 @@ const definition: WorkflowDefinition = {
   ],
 };
 
-describe('buildWorkflowVariableCatalog', () => {
-  it('lists workflow, Start and extracted variables before any run', () => {
-    const groups = buildWorkflowVariableCatalog(definition);
-    assert.deepEqual(
-      groups.map((g) => [g.origin, g.label, g.entries.map((e) => e.key)]),
-      [
-        ['workflow', 'Workflow', ['base', 'counter']],
-        ['start', 'Login flow', ['user']],
-        ['extracted', 'Login', ['token']],
-      ]
-    );
-    const counter = groups[0].entries[1];
-    assert.equal(counter.type, 'persistent');
-    assert.deepEqual(counter.rule, { type: 'increment', step: 1 });
-    const token = groups[2].entries[0];
-    assert.equal(token.pending, true);
-    assert.equal(token.value, '');
-    assert.equal(token.note, 'Filled when Login runs');
-    assert.equal(token.sourcePath, 'body.json.token');
-    assert.equal(countWorkflowVariables(groups), 4);
-  });
-
-  it('uses last-run values for temporary variables and extracted values', () => {
-    const groups = buildWorkflowVariableCatalog(definition, {
-      variables: { base: 'https://override', counter: '99', token: 'abc', extra: '1' },
-      variableEntries: {
-        's1::user': { key: 'user', value: 'bob', scope: 'local', source: 'Login flow', startNodeId: 's1' },
-        's1::token': { key: 'token', value: 'abc', scope: 'local', source: 'Extract · Login', startNodeId: 's1' },
-        's1::extra': { key: 'extra', value: '1', scope: 'local', source: 'Post-script · Login', startNodeId: 's1' },
-        envOnly: { key: 'envOnly', value: 'e', scope: 'environment', source: 'Post-script · Login' },
-      },
-      nodeStates: { login: { status: 'passed' } },
-    });
-    const byKey = Object.fromEntries(groups.flatMap((g) => g.entries).map((e) => [e.key, e]));
-    assert.equal(byKey.base.value, 'https://override');
-    assert.equal(byKey.base.lastRunValue, undefined);
-    // Persistent: the definition holds the current (written-back) value; last run shown aside.
-    assert.equal(byKey.counter.value, '3');
-    assert.equal(byKey.counter.lastRunValue, '99');
-    assert.equal(byKey.user.value, 'bob');
-    assert.equal(byKey.token.value, 'abc');
-    assert.equal(byKey.token.pending, false);
-    assert.equal(byKey.extra.origin, 'script');
-    assert.equal(byKey.extra.sourceNodeLabel, 'Login');
-    assert.equal(byKey.envOnly, undefined, 'environment updates are not workflow variables');
-  });
-
-  it('notes extractors that found nothing in the last run', () => {
-    const groups = buildWorkflowVariableCatalog(definition, { nodeStates: { login: { status: 'failed' } } });
-    const token = findWorkflowVariable(groups, 'token');
-    assert.equal(token?.pending, true);
-    assert.equal(token?.note, 'Not found in the last Login run');
-  });
-});
+// The catalog itself is built in Rust (packages/app-logic/src/workflow); these tests cover
+// what TypeScript does with it. workflowBridge.test.ts covers the glue.
 
 describe('findWorkflowVariable / lookup', () => {
   it('prefers known values, then Start over workflow over extracted', () => {

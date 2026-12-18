@@ -6,6 +6,7 @@
 //! [`crate::wasm`] only forwards to them.
 
 pub mod fix;
+pub mod workflow;
 
 use serde::de::DeserializeOwned;
 use serde::Serialize;
