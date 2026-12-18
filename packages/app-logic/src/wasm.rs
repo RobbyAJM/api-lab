@@ -603,3 +603,135 @@ pub fn workflow_variable_name_for_path(path: &str) -> String {
 pub fn workflow_auto_layout(json: &str) -> String {
     bridge::workflow::workflow_auto_layout(json)
 }
+
+#[wasm_bindgen(js_name = specJsonContext)]
+#[must_use]
+pub fn spec_json_context(text: &str, cursor: u32) -> String {
+    bridge::editor::spec_json_context(text, cursor)
+}
+
+#[wasm_bindgen(js_name = specRegisterModel)]
+#[must_use]
+pub fn spec_register_model(model_json: &str) -> String {
+    bridge::editor::spec_register_model(model_json)
+}
+
+#[wasm_bindgen(js_name = specReleaseModel)]
+pub fn spec_release_model(handle: u32) {
+    bridge::editor::spec_release_model(handle);
+}
+
+#[wasm_bindgen(js_name = specJsonCompletions)]
+#[must_use]
+pub fn spec_json_completions(model: u32, context_json: &str) -> String {
+    bridge::editor::spec_json_completions(model, context_json)
+}
+
+#[wasm_bindgen(js_name = specFlatFieldNames)]
+#[must_use]
+pub fn spec_flat_field_names(model: u32, query: &str, existing_json: &str) -> String {
+    bridge::editor::spec_flat_field_names(model, query, existing_json)
+}
+
+#[wasm_bindgen(js_name = specFlatEnumValues)]
+#[must_use]
+pub fn spec_flat_enum_values(model: u32, field: &str) -> String {
+    bridge::editor::spec_flat_enum_values(model, field)
+}
+
+#[wasm_bindgen(js_name = specFilterLabels)]
+#[must_use]
+pub fn spec_filter_labels(labels_json: &str, query: &str, limit: u32) -> String {
+    bridge::editor::spec_filter_labels(labels_json, query, limit)
+}
+
+#[wasm_bindgen(js_name = specApplyJsonCompletion)]
+#[must_use]
+pub fn spec_apply_json_completion(text: &str, context_json: &str, label: &str) -> String {
+    bridge::editor::spec_apply_json_completion(text, context_json, label)
+}
+
+#[wasm_bindgen(js_name = specCaretLineColumn)]
+#[must_use]
+pub fn spec_caret_line_column(text: &str, offset: u32, tab_size: u32) -> String {
+    bridge::editor::spec_caret_line_column(text, offset, tab_size)
+}
+
+#[wasm_bindgen(js_name = specGrpcModel)]
+#[must_use]
+pub fn spec_grpc_model(input_json: &str) -> String {
+    bridge::editor::spec_grpc_model(input_json)
+}
+
+#[wasm_bindgen(js_name = specModelFromSample)]
+#[must_use]
+pub fn spec_model_from_sample(json: &str) -> String {
+    bridge::editor::spec_model_from_sample(json)
+}
+
+#[wasm_bindgen(js_name = scriptCatalog)]
+#[must_use]
+pub fn script_catalog() -> String {
+    bridge::editor::script_catalog()
+}
+
+#[wasm_bindgen(js_name = scriptCompletions)]
+#[must_use]
+pub fn script_completions(text: &str, cursor: u32, options_json: &str) -> String {
+    bridge::editor::script_completions(text, cursor, options_json)
+}
+
+#[wasm_bindgen(js_name = scriptApplyCompletion)]
+#[must_use]
+pub fn script_apply_completion(
+    text: &str,
+    start: u32,
+    end: u32,
+    label: &str,
+    is_method: bool,
+    signature: &str,
+) -> String {
+    bridge::editor::script_apply_completion(text, start, end, label, is_method, signature)
+}
+
+#[wasm_bindgen(js_name = scriptDictionary)]
+#[must_use]
+pub fn script_dictionary() -> String {
+    bridge::editor::script_dictionary()
+}
+
+#[wasm_bindgen(js_name = scriptDictionaryFilter)]
+#[must_use]
+pub fn script_dictionary_filter(query: &str, protocol: &str) -> String {
+    bridge::editor::script_dictionary_filter(query, protocol)
+}
+
+#[wasm_bindgen(js_name = scriptDictionaryEntryMarkdown)]
+#[must_use]
+pub fn script_dictionary_entry_markdown(entry_json: &str, heading_level: u32) -> String {
+    bridge::editor::script_dictionary_entry_markdown(entry_json, heading_level)
+}
+
+#[wasm_bindgen(js_name = scriptDictionarySectionMarkdown)]
+#[must_use]
+pub fn script_dictionary_section_markdown(section_json: &str, heading_level: u32) -> String {
+    bridge::editor::script_dictionary_section_markdown(section_json, heading_level)
+}
+
+#[wasm_bindgen(js_name = scriptDictionaryMarkdown)]
+#[must_use]
+pub fn script_dictionary_markdown() -> String {
+    bridge::editor::script_dictionary_markdown()
+}
+
+#[wasm_bindgen(js_name = scriptDictionaryEntryLabel)]
+#[must_use]
+pub fn script_dictionary_entry_label(signature: &str, recipe: bool) -> String {
+    bridge::editor::script_dictionary_entry_label(signature, recipe)
+}
+
+#[wasm_bindgen(js_name = scriptDictionaryScope)]
+#[must_use]
+pub fn script_dictionary_scope(phases_json: &str, protocols_json: &str) -> String {
+    bridge::editor::script_dictionary_scope(phases_json, protocols_json)
+}
