@@ -7,6 +7,8 @@
 pub mod bridge;
 pub mod curl;
 pub mod js;
+pub mod openapi;
+pub mod sync;
 pub mod url_query;
 
 #[cfg(target_arch = "wasm32")]

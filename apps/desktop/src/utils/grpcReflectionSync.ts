@@ -1,15 +1,20 @@
+/**
+ * Reconciles a gRPC folder tree with the services a server exposes through reflection.
+ * The planning is implemented in Rust (packages/app-logic/src/sync/grpc.rs, where the tests
+ * live); this module maps its index-based results back to the caller's objects and runs the
+ * plan against the workspace API.
+ */
+
 import type {
   CollectionFolder,
   Endpoint,
   GrpcServiceSummary,
 } from '@api-lab/api-types';
-import { getDescendantFolderIds } from './folderTree.ts';
 import { splitServiceName } from './grpcReflectionGenerator.ts';
-import { findDuplicateEndpoints, mergeUserCustomizations } from './endpointIdentity.ts';
+import { appLogic, unwrapAppLogic } from './appLogic.ts';
 
 /**
  * Resolves the dot-separated path of a folder relative to rootFolderId.
- * Traverses parent_folder_id until reaching rootFolderId.
  * E.g. root (NuTrade) -> nutrade -> Client -> ClientAccountAPI
  * Returns: "nutrade.Client.ClientAccountAPI"
  */
@@ -18,14 +23,9 @@ export function getFolderDotPath(
   rootFolderId: string,
   foldersById: Map<string, CollectionFolder>
 ): string {
-  const parts: string[] = [];
-  let curr = foldersById.get(folderId);
-  while (curr && curr.id !== rootFolderId) {
-    parts.unshift(curr.name);
-    if (!curr.parent_folder_id) break;
-    curr = foldersById.get(curr.parent_folder_id);
-  }
-  return parts.join('.');
+  return unwrapAppLogic<string>(
+    appLogic.syncFolderDotPath(String(folderId), String(rootFolderId), JSON.stringify([...foldersById.values()]))
+  );
 }
 
 /**
@@ -38,27 +38,10 @@ export function findServiceFolder(
   folders: CollectionFolder[],
   endpoints: Endpoint[]
 ): CollectionFolder | undefined {
-  const foldersById = new Map<string, CollectionFolder>(folders.map((f) => [f.id, f]));
-  const descendantIds = getDescendantFolderIds(folders, rootFolderId);
-  descendantIds.delete(rootFolderId);
-
-  // 1. Direct dot-path match
-  for (const fid of descendantIds) {
-    const f = foldersById.get(fid);
-    if (!f) continue;
-    if (getFolderDotPath(f.id, rootFolderId, foldersById) === serviceName) {
-      return f;
-    }
-  }
-
-  // 2. Endpoint config match fallback
-  for (const ep of endpoints) {
-    if (ep.folder_id && descendantIds.has(ep.folder_id) && ep.config?.service === serviceName) {
-      return foldersById.get(ep.folder_id);
-    }
-  }
-
-  return undefined;
+  const index = unwrapAppLogic<number>(
+    appLogic.syncFindServiceFolder(String(serviceName), String(rootFolderId), JSON.stringify(folders), JSON.stringify(endpoints))
+  );
+  return index < 0 ? undefined : folders[index];
 }
 
 /**
@@ -74,96 +57,13 @@ export function reconcilePayload(
     knownMapFields?: Set<string>;
   }
 ): { updatedPayload: any; changed: boolean } {
-  // If either is not an object or is an array, compare directly
-  if (
-    typeof existingPayload !== 'object' ||
-    existingPayload === null ||
-    typeof freshSamplePayload !== 'object' ||
-    freshSamplePayload === null ||
-    Array.isArray(existingPayload) ||
-    Array.isArray(freshSamplePayload)
-  ) {
-    return {
-      updatedPayload: freshSamplePayload,
-      changed: JSON.stringify(existingPayload) !== JSON.stringify(freshSamplePayload),
-    };
-  }
-
-  const updated: Record<string, any> = {};
-  let changed = false;
-
-  const freshKeys = Object.keys(freshSamplePayload);
-  const existingKeys = Object.keys(existingPayload);
-
-  // Check removed keys
-  for (const ek of existingKeys) {
-    if (!freshKeys.includes(ek)) {
-      changed = true; // Field was removed in updated method
-    }
-  }
-
-  // Populate fields from fresh schema
-  for (const key of freshKeys) {
-    if (Object.prototype.hasOwnProperty.call(existingPayload, key)) {
-      // Key exists in both: recursively reconcile if object
-      const oldVal = existingPayload[key];
-      const freshVal = freshSamplePayload[key];
-
-      const isMapField =
-        options?.knownMapFields?.has(key) ||
-        (typeof freshVal === 'object' &&
-          freshVal !== null &&
-          !Array.isArray(freshVal) &&
-          Object.keys(freshVal).length === 1 &&
-          /^key(_\d+)?$/.test(Object.keys(freshVal)[0]));
-
-      if (isMapField && typeof oldVal === 'object' && oldVal !== null && !Array.isArray(oldVal)) {
-        // Map field: preserve user's dynamic map entries instead of overwriting with sample keys
-        const freshSampleKey = Object.keys(freshVal)[0];
-        const sampleValueTemplate = freshVal[freshSampleKey];
-
-        if (
-          typeof sampleValueTemplate === 'object' &&
-          sampleValueTemplate !== null &&
-          !Array.isArray(sampleValueTemplate)
-        ) {
-          const reconciledMap: Record<string, any> = {};
-          for (const [entryKey, entryVal] of Object.entries(oldVal)) {
-            const nested = reconcilePayload(entryVal, sampleValueTemplate, options);
-            reconciledMap[entryKey] = nested.updatedPayload;
-            if (nested.changed) changed = true;
-          }
-          updated[key] = reconciledMap;
-        } else {
-          // Primitive map entries (int, string, bool): keep existing entries
-          updated[key] = oldVal;
-        }
-      } else if (
-        typeof oldVal === 'object' &&
-        oldVal !== null &&
-        typeof freshVal === 'object' &&
-        freshVal !== null &&
-        !Array.isArray(oldVal) &&
-        !Array.isArray(freshVal)
-      ) {
-        const nested = reconcilePayload(oldVal, freshVal, options);
-        updated[key] = nested.updatedPayload;
-        if (nested.changed) changed = true;
-      } else {
-        // Keep existing value
-        updated[key] = oldVal;
-      }
-    } else {
-      // Key is new in schema: append new field with generated random value
-      updated[key] = freshSamplePayload[key];
-      changed = true;
-    }
-  }
-
-  return {
-    updatedPayload: updated,
-    changed,
-  };
+  return unwrapAppLogic(
+    appLogic.syncReconcileGrpcPayload(
+      JSON.stringify(existingPayload ?? null),
+      JSON.stringify(freshSamplePayload ?? null),
+      JSON.stringify([...(options?.knownMapFields ?? [])])
+    )
+  );
 }
 
 export interface PayloadFieldDiff {
@@ -175,61 +75,10 @@ export interface PayloadFieldDiff {
 /**
  * Computes dot-notated field paths for added, removed, and changed keys between payloads.
  */
-export function computePayloadFieldDiff(
-  oldPayload: any,
-  newPayload: any,
-  prefix = ''
-): PayloadFieldDiff {
-  const result: PayloadFieldDiff = { added: [], removed: [], changed: [] };
-
-  if (
-    typeof oldPayload !== 'object' ||
-    oldPayload === null ||
-    typeof newPayload !== 'object' ||
-    newPayload === null
-  ) {
-    if (JSON.stringify(oldPayload) !== JSON.stringify(newPayload)) {
-      result.changed.push(prefix || 'value');
-    }
-    return result;
-  }
-
-  const oldKeys = Object.keys(oldPayload);
-  const newKeys = Object.keys(newPayload);
-
-  for (const k of oldKeys) {
-    const fullPath = prefix ? `${prefix}.${k}` : k;
-    if (!(k in newPayload)) {
-      result.removed.push(fullPath);
-    } else {
-      const oldVal = oldPayload[k];
-      const newVal = newPayload[k];
-      if (
-        typeof oldVal === 'object' &&
-        oldVal !== null &&
-        typeof newVal === 'object' &&
-        newVal !== null &&
-        !Array.isArray(oldVal) &&
-        !Array.isArray(newVal)
-      ) {
-        const nested = computePayloadFieldDiff(oldVal, newVal, fullPath);
-        result.added.push(...nested.added);
-        result.removed.push(...nested.removed);
-        result.changed.push(...nested.changed);
-      } else if (JSON.stringify(oldVal) !== JSON.stringify(newVal)) {
-        result.changed.push(fullPath);
-      }
-    }
-  }
-
-  for (const k of newKeys) {
-    const fullPath = prefix ? `${prefix}.${k}` : k;
-    if (!(k in oldPayload)) {
-      result.added.push(fullPath);
-    }
-  }
-
-  return result;
+export function computePayloadFieldDiff(oldPayload: any, newPayload: any): PayloadFieldDiff {
+  return unwrapAppLogic<PayloadFieldDiff>(
+    appLogic.syncPayloadFieldDiff(JSON.stringify(oldPayload ?? null), JSON.stringify(newPayload ?? null))
+  );
 }
 
 export interface MethodUpdateItem {
@@ -273,6 +122,11 @@ export interface SyncPlan {
   methodsToUpdate: MethodUpdateItem[];
 }
 
+type IndexSyncPlan = Omit<SyncPlan, 'servicesToCreate' | 'methodsToUpdate'> & {
+  servicesToCreate: number[];
+  methodsToUpdate: (Omit<MethodUpdateItem, 'endpoint'> & { endpoint: number })[];
+};
+
 /**
  * Plans the reflection reconciliation between existing local folders/endpoints
  * and the freshly queried gRPC reflection services.
@@ -286,192 +140,19 @@ export function planReflectionSync(
   freshPayloads: Record<string, any> = {}, // key format: "{service}/{method}"
   targetServerAddress?: string
 ): SyncPlan {
-  const foldersById = new Map<string, CollectionFolder>(existingFolders.map((f) => [f.id, f]));
-  const descendantIds = getDescendantFolderIds(existingFolders, rootFolderId);
-  descendantIds.delete(rootFolderId);
-
-  const descendantFolders = existingFolders.filter((f) => descendantIds.has(f.id));
-
-  // Determine which descendant folders have child folders
-  const parentFolderIds = new Set<string>();
-  for (const f of descendantFolders) {
-    if (f.parent_folder_id) {
-      parentFolderIds.add(f.parent_folder_id);
-    }
-  }
-
-  const freshServiceMap = new Map<string, GrpcServiceSummary>();
-  for (const s of freshServices) {
-    freshServiceMap.set(s.name, s);
-  }
-
-  // Map each service to its existing folder if found
-  const serviceFolderMap = new Map<string, CollectionFolder>();
-  const recognizedFolderIds = new Set<string>();
-
-  for (const s of freshServices) {
-    const foundFolder = findServiceFolder(s.name, rootFolderId, existingFolders, existingEndpoints);
-    if (foundFolder) {
-      serviceFolderMap.set(s.name, foundFolder);
-      recognizedFolderIds.add(foundFolder.id);
-    }
-  }
-
-  const servicesToDelete: { folderId: string; serviceName: string }[] = [];
-  const servicesToCreate: GrpcServiceSummary[] = [];
-  const methodsToCreate: SyncPlan['methodsToCreate'] = [];
-  const methodsToDelete: SyncPlan['methodsToDelete'] = [];
-  const methodsToUpdate: SyncPlan['methodsToUpdate'] = [];
-
-  // 1. Detect deleted services:
-  // Folders under root that represent a service (either hold endpoints or are leaf folders),
-  // but are not in freshServiceMap.
-  const inspectedFolderIds = new Set<string>();
-
-  for (const sf of descendantFolders) {
-    if (recognizedFolderIds.has(sf.id)) continue;
-    if (inspectedFolderIds.has(sf.id)) continue;
-
-    const folderEndpoints = existingEndpoints.filter((e) => e.folder_id === sf.id);
-    const dotPath = getFolderDotPath(sf.id, rootFolderId, foldersById);
-    const epService = folderEndpoints.find((e) => e.config?.service)?.config?.service;
-    const inferredServiceName = epService || dotPath;
-
-    const isLeaf = !parentFolderIds.has(sf.id);
-    const isServiceFolder = folderEndpoints.length > 0 || isLeaf;
-
-    if (isServiceFolder && inferredServiceName && !freshServiceMap.has(inferredServiceName)) {
-      servicesToDelete.push({ folderId: sf.id, serviceName: inferredServiceName });
-      inspectedFolderIds.add(sf.id);
-    }
-  }
-
-  // 2. Detect new services
-  for (const fs of freshServices) {
-    if (!serviceFolderMap.has(fs.name)) {
-      servicesToCreate.push(fs);
-    }
-  }
-
-  // 3. For existing services: reconcile methods and payloads
-  for (const [serviceName, sf] of serviceFolderMap.entries()) {
-    const freshService = freshServiceMap.get(serviceName);
-    if (!freshService) continue;
-
-    // Candidate pool: endpoints in the service folder plus strays elsewhere in the subtree
-    // that are configured for the same service (e.g. left behind by an earlier sync).
-    const servicePool = existingEndpoints.filter(
-      (e) =>
-        e.protocol !== 'http' &&
-        (e.folder_id === sf.id ||
-          (Boolean(e.folder_id) && descendantIds.has(e.folder_id as string) && e.config?.service === serviceName))
-    );
-
-    // Dedupe by service/method identity, keeping the most customized (then newest) entry
-    const duplicateIds = new Set<string>();
-    const mergedByKeptId = new Map<string, { config: Record<string, any>; dups: Endpoint[] }>();
-    for (const group of findDuplicateEndpoints(servicePool, getGrpcMethodIdentity)) {
-      const merged = mergeUserCustomizations(group.keep.config || {}, group.duplicates);
-      if (merged.mergedKeys.length > 0) {
-        const overrides: Record<string, any> = {};
-        for (const k of merged.mergedKeys) overrides[k] = merged.config[k];
-        mergedByKeptId.set(group.keep.id, { config: overrides, dups: group.duplicates });
-      } else {
-        mergedByKeptId.set(group.keep.id, { config: {}, dups: group.duplicates });
-      }
-      for (const dup of group.duplicates) {
-        duplicateIds.add(dup.id);
-        methodsToDelete.push({
-          endpointId: dup.id,
-          methodName: dup.name,
-          reason: 'duplicate',
-          duplicateOfId: group.keep.id,
-        });
-      }
-    }
-
-    const keptEndpoints = servicePool.filter((e) => !duplicateIds.has(e.id));
-    const existingEpMap = new Map<string, Endpoint>();
-    for (const ep of keptEndpoints) {
-      existingEpMap.set(getGrpcMethodIdentity(ep), ep);
-    }
-
-    const freshMethodMap = new Map<string, any>();
-    for (const m of freshService.methods) {
-      freshMethodMap.set(m.name, m);
-    }
-
-    // Methods to delete (only inside the service folder; strays elsewhere are left alone)
-    for (const ep of keptEndpoints) {
-      if (ep.folder_id === sf.id && !freshMethodMap.has(getGrpcMethodIdentity(ep))) {
-        methodsToDelete.push({ endpointId: ep.id, methodName: ep.name, reason: 'stale' });
-      }
-    }
-
-    // Methods to create or update
-    for (const fm of freshService.methods) {
-      const existingEp = existingEpMap.get(fm.name);
-      const streamType = fm.stream_type || 'unary';
-      const freshPayload = freshPayloads[`${serviceName}/${fm.name}`] || {};
-
-      if (!existingEp) {
-        methodsToCreate.push({
-          folderId: sf.id,
-          serviceName: serviceName,
-          methodName: fm.name,
-          streamType,
-          payload: freshPayload,
-        });
-      } else {
-        // Method exists: reconcile payload
-        const currentPayload = existingEp.config?.payload || {};
-        const mapFields = new Set<string>();
-        if (fm.request_fields) {
-          for (const rf of fm.request_fields) {
-            const ft = (rf.field_type || '').toLowerCase();
-            if (ft.startsWith('map') || ft.endsWith('entry[]') || ft.includes('entry[]')) {
-              mapFields.add(rf.name);
-            }
-          }
-        }
-        const { updatedPayload, changed } = reconcilePayload(
-          currentPayload,
-          freshPayload,
-          { knownMapFields: mapFields }
-        );
-        const currentStreamType = existingEp.config?.stream_type || 'unary';
-        const cleanTargetAddr = targetServerAddress && targetServerAddress.trim() ? targetServerAddress.trim() : undefined;
-        const addressChanged = Boolean(
-          cleanTargetAddr &&
-          existingEp.config?.server_address !== cleanTargetAddr
-        );
-
-        const merge = mergedByKeptId.get(existingEp.id);
-        const hasOverrides = Boolean(merge && Object.keys(merge.config).length > 0);
-        if (changed || currentStreamType !== streamType || addressChanged || hasOverrides) {
-          methodsToUpdate.push({
-            configOverrides: hasOverrides ? merge!.config : undefined,
-            mergedDuplicates: merge?.dups.map((d) => ({ endpointId: d.id, methodName: d.name })),
-            endpoint: existingEp,
-            newPayload: updatedPayload,
-            newStreamType: streamType,
-            newServerAddress: cleanTargetAddr,
-            oldPayload: currentPayload,
-            oldStreamType: currentStreamType,
-            oldServerAddress: existingEp.config?.server_address,
-            diff: computePayloadFieldDiff(currentPayload, updatedPayload),
-          });
-        }
-      }
-    }
-  }
-
+  const request = {
+    rootFolderId,
+    folders: existingFolders,
+    endpoints: existingEndpoints,
+    services: freshServices,
+    freshPayloads,
+    targetServerAddress: targetServerAddress ?? null,
+  };
+  const plan = unwrapAppLogic<IndexSyncPlan>(appLogic.syncPlanReflection(JSON.stringify(request)));
   return {
-    servicesToDelete,
-    servicesToCreate,
-    methodsToCreate,
-    methodsToDelete,
-    methodsToUpdate,
+    ...plan,
+    servicesToCreate: plan.servicesToCreate.map((i) => freshServices[i]),
+    methodsToUpdate: plan.methodsToUpdate.map((u) => ({ ...u, endpoint: existingEndpoints[u.endpoint] })),
   };
 }
 

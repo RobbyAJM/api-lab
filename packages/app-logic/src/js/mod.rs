@@ -5,6 +5,7 @@
 //! behaviour the original code relied on (`JSON.stringify`, `encodeURIComponent`,
 //! `String.prototype.trim`, `Number#toString`) so moving the logic to Rust changes no output.
 
+pub mod collate;
 pub mod json;
 pub mod number;
 pub mod uri;

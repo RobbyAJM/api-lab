@@ -24,10 +24,22 @@ pub enum Value {
     Object(Object),
 }
 
-/// An ordered JSON object with JavaScript property order.
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct Object {
-    entries: Vec<(String, Value)>,
+/// A map with JavaScript object property order: array-index keys first in ascending order,
+/// then other keys in insertion order. A repeated key keeps its position, takes the value.
+#[derive(Debug, Clone, PartialEq)]
+pub struct JsMap<V> {
+    entries: Vec<(String, V)>,
+}
+
+/// An ordered JSON object.
+pub type Object = JsMap<Value>;
+
+impl<V> Default for JsMap<V> {
+    fn default() -> Self {
+        Self {
+            entries: Vec::new(),
+        }
+    }
 }
 
 /// The numeric value of an array-index key (`"0"`, `"42"`, but not `"01"` or `"4294967295"`).
@@ -42,14 +54,14 @@ fn array_index(key: &str) -> Option<u32> {
     (n < u64::from(u32::MAX)).then_some(n as u32)
 }
 
-impl Object {
+impl<V> JsMap<V> {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
     /// Sets `key` like a JavaScript property assignment.
-    pub fn insert(&mut self, key: impl Into<String>, value: Value) {
+    pub fn insert(&mut self, key: impl Into<String>, value: V) {
         let key = key.into();
         if let Some(slot) = self.entries.iter_mut().find(|(k, _)| *k == key) {
             slot.1 = value;
@@ -70,18 +82,18 @@ impl Object {
     }
 
     #[must_use]
-    pub fn get(&self, key: &str) -> Option<&Value> {
+    pub fn get(&self, key: &str) -> Option<&V> {
         self.entries.iter().find(|(k, _)| k == key).map(|(_, v)| v)
     }
 
-    pub fn get_mut(&mut self, key: &str) -> Option<&mut Value> {
+    pub fn get_mut(&mut self, key: &str) -> Option<&mut V> {
         self.entries
             .iter_mut()
             .find(|(k, _)| k == key)
             .map(|(_, v)| v)
     }
 
-    pub fn remove(&mut self, key: &str) -> Option<Value> {
+    pub fn remove(&mut self, key: &str) -> Option<V> {
         let at = self.entries.iter().position(|(k, _)| k == key)?;
         Some(self.entries.remove(at).1)
     }
@@ -91,7 +103,7 @@ impl Object {
         self.get(key).is_some()
     }
 
-    pub fn iter(&self) -> impl Iterator<Item = (&String, &Value)> {
+    pub fn iter(&self) -> impl Iterator<Item = (&String, &V)> {
         self.entries.iter().map(|(k, v)| (k, v))
     }
 
@@ -99,7 +111,7 @@ impl Object {
         self.entries.iter().map(|(k, _)| k)
     }
 
-    pub fn values(&self) -> impl Iterator<Item = &Value> {
+    pub fn values(&self) -> impl Iterator<Item = &V> {
         self.entries.iter().map(|(_, v)| v)
     }
 
@@ -114,13 +126,13 @@ impl Object {
     }
 }
 
-impl FromIterator<(String, Value)> for Object {
-    fn from_iter<I: IntoIterator<Item = (String, Value)>>(iter: I) -> Self {
-        let mut object = Object::new();
+impl<V> FromIterator<(String, V)> for JsMap<V> {
+    fn from_iter<I: IntoIterator<Item = (String, V)>>(iter: I) -> Self {
+        let mut map = JsMap::new();
         for (k, v) in iter {
-            object.insert(k, v);
+            map.insert(k, v);
         }
-        object
+        map
     }
 }
 
@@ -242,6 +254,72 @@ impl Value {
             Value::Array(_) => "array",
             Value::Object(_) => "object",
         }
+    }
+}
+
+impl Value {
+    /// `String(value)`.
+    #[must_use]
+    pub fn to_display(&self) -> String {
+        match self {
+            Value::Null => "null".to_owned(),
+            Value::Bool(b) => b.to_string(),
+            Value::Number(n) => to_js_string(*n),
+            Value::String(s) => s.clone(),
+            // `Array.prototype.toString` joins items, printing null as empty.
+            Value::Array(items) => items
+                .iter()
+                .map(|v| {
+                    if v.is_null() {
+                        String::new()
+                    } else {
+                        v.to_display()
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(","),
+            Value::Object(_) => "[object Object]".to_owned(),
+        }
+    }
+
+    /// `typeof value === 'object' && value !== null` (arrays included).
+    #[must_use]
+    pub fn is_object_like(&self) -> bool {
+        matches!(self, Value::Object(_) | Value::Array(_))
+    }
+
+    /// `Object.entries(value)`: object properties, array indices or string characters.
+    #[must_use]
+    pub fn entries(&self) -> Vec<(String, &Value)> {
+        match self {
+            Value::Object(o) => o.iter().map(|(k, v)| (k.clone(), v)).collect(),
+            Value::Array(a) => a
+                .iter()
+                .enumerate()
+                .map(|(i, v)| (i.to_string(), v))
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// `value[key]` for objects and arrays (index keys); `None` when absent.
+    #[must_use]
+    pub fn member(&self, key: &str) -> Option<&Value> {
+        match self {
+            Value::Object(o) => o.get(key),
+            Value::Array(a) => key
+                .parse::<usize>()
+                .ok()
+                .filter(|_| array_index(key).is_some())
+                .and_then(|i| a.get(i)),
+            _ => None,
+        }
+    }
+
+    /// The string value when this is a non-empty string.
+    #[must_use]
+    pub fn non_empty_str(&self) -> Option<&str> {
+        self.as_str().filter(|s| !s.is_empty())
     }
 }
 
@@ -390,13 +468,37 @@ impl Serialize for Value {
     }
 }
 
-impl Serialize for Object {
+impl<V: Serialize> Serialize for JsMap<V> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let mut map = serializer.serialize_map(Some(self.len()))?;
         for (k, v) in self.iter() {
             map.serialize_entry(k, v)?;
         }
         map.end()
+    }
+}
+
+struct JsMapVisitor<V>(std::marker::PhantomData<V>);
+
+impl<'de, V: Deserialize<'de>> Visitor<'de> for JsMapVisitor<V> {
+    type Value = JsMap<V>;
+
+    fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str("an object")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut access: A) -> Result<JsMap<V>, A::Error> {
+        let mut map = JsMap::new();
+        while let Some((k, v)) = access.next_entry::<String, V>()? {
+            map.insert(k, v);
+        }
+        Ok(map)
+    }
+}
+
+impl<'de, V: Deserialize<'de>> Deserialize<'de> for JsMap<V> {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<JsMap<V>, D::Error> {
+        d.deserialize_map(JsMapVisitor(std::marker::PhantomData))
     }
 }
 
@@ -465,18 +567,6 @@ impl<'de> Visitor<'de> for ValueVisitor {
 impl<'de> Deserialize<'de> for Value {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Value, D::Error> {
         d.deserialize_any(ValueVisitor)
-    }
-}
-
-impl<'de> Deserialize<'de> for Object {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Object, D::Error> {
-        match Value::deserialize(d)? {
-            Value::Object(o) => Ok(o),
-            other => Err(de::Error::custom(format!(
-                "expected an object, got {}",
-                other.type_name()
-            ))),
-        }
     }
 }
 
