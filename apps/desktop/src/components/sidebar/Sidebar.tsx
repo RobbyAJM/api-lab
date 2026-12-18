@@ -72,7 +72,7 @@ import {
   resolveWorkspaceEnvironment,
   NO_ENVIRONMENT_VALUE,
 } from '../../utils/environmentDropdown';
-import { createDefaultFixEndpointConfig } from '../../utils/fixSession';
+import { defaultEndpointConfig } from '../../utils/endpointDefaults';
 import { formatVersionLabel, formatVersionTooltip } from '../../utils/appVersion';
 import { useClientVersion, useServerVersion } from '../../hooks/useAppVersion';
 import {
@@ -100,29 +100,6 @@ import { InlineRenameInput } from './InlineRenameInput';
 // Stable empty defaults so memoized tree derivations don't recompute while loading.
 const EMPTY_FOLDERS: CollectionFolder[] = [];
 const EMPTY_ENDPOINTS: Endpoint[] = [];
-
-function buildEndpointConfig(protocol: Protocol): Record<string, any> {
-  if (protocol === 'http') {
-    return {
-      method: 'GET',
-      url: 'https://httpbin.org/get',
-      headers: {},
-      query_params: [],
-      body: '',
-    };
-  }
-  if (protocol === 'fix') {
-    return createDefaultFixEndpointConfig();
-  }
-  return {
-    server_address: 'localhost:50051',
-    service: '',
-    method: '',
-    stream_type: 'unary',
-    metadata: {},
-    payload: {},
-  };
-}
 
 export const Sidebar: React.FC = () => {
   const queryClient = useQueryClient();
@@ -691,7 +668,7 @@ const CollectionNode = React.memo(function CollectionNode({
           name: payload.name,
           protocol: payload.protocol,
           folder_id: null,
-          config: buildEndpointConfig(payload.protocol),
+          config: defaultEndpointConfig(payload.protocol),
         }),
       }),
     onSuccess: () => {
@@ -1172,7 +1149,7 @@ const FolderTreeNodeComponent = React.memo(function FolderTreeNodeComponent({
           name: payload.name,
           protocol: payload.protocol,
           folder_id: node.folder.id,
-          config: buildEndpointConfig(payload.protocol),
+          config: defaultEndpointConfig(payload.protocol),
         }),
       }),
     onSuccess: () => {

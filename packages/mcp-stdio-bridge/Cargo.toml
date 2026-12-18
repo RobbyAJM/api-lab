@@ -1,0 +1,22 @@
+[package]
+name = "mcp-stdio-bridge"
+version.workspace = true
+edition.workspace = true
+description = "api-lab-mcp: stdio proxy to the API Lab desktop MCP server, for stdio-only MCP clients"
+
+[[bin]]
+name = "api-lab-mcp"
+path = "src/main.rs"
+
+[dependencies]
+tokio = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+reqwest = { workspace = true }
+thiserror = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

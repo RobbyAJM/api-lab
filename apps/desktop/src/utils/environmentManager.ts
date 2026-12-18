@@ -49,6 +49,40 @@ export function filterVariables(variables: VariableResponse[], query: string): V
 export interface DuplicateResult {
   newEnvironment: Environment;
   copiedVariablesCount: number;
+  /** Variables that could not be copied (the environment was still created). */
+  failedKeys: string[];
+}
+
+/** The outcome of a duplicate worth showing: tied to the environment it is about. */
+export interface DuplicateStatus {
+  workspaceId: string | null;
+  /** The new copy for a partial copy, the source for a failed duplicate. */
+  environmentId: string;
+  message: string;
+}
+
+/** Status for a duplicate that created `result.newEnvironment` but missed some variables. */
+export function partialDuplicateStatus(
+  sourceName: string,
+  result: Pick<DuplicateResult, 'newEnvironment' | 'failedKeys'>,
+  workspaceId: string | null
+): DuplicateStatus | null {
+  if (result.failedKeys.length === 0) return null;
+  return {
+    workspaceId,
+    environmentId: result.newEnvironment.id,
+    message: `Copied from "${sourceName}", but ${result.failedKeys.length} variable(s) failed: ${result.failedKeys.join(', ')}`,
+  };
+}
+
+/** The status message to show beside `environmentId` in `workspaceId`, if it is about that one. */
+export function duplicateStatusFor(
+  status: DuplicateStatus | null,
+  environmentId: string | null | undefined,
+  workspaceId: string | null
+): string | null {
+  if (!status || !environmentId) return null;
+  return status.environmentId === environmentId && status.workspaceId === workspaceId ? status.message : null;
 }
 
 /**
@@ -64,9 +98,10 @@ export async function duplicateEnvironment(
     local_value?: string | null;
   }>,
   workspaceId: string,
-  api: EnvironmentApi
+  api: EnvironmentApi,
+  options: { name?: string } = {}
 ): Promise<DuplicateResult> {
-  const newName = getDuplicateEnvironmentName(sourceEnv.name);
+  const newName = options.name ?? getDuplicateEnvironmentName(sourceEnv.name);
 
   // 1. Create duplicate environment
   const newEnvironment = await api.post<Environment>(
@@ -76,17 +111,23 @@ export async function duplicateEnvironment(
 
   // 2. Clone variables sequentially or in parallel
   let copiedCount = 0;
+  const failedKeys: string[] = [];
   if (Array.isArray(sourceVariables) && sourceVariables.length > 0) {
+    // The environment exists now: a failed copy is reported with it, not thrown away.
     await Promise.all(
       sourceVariables.map(async (v) => {
-        // Only the caller's own local value is known (and copied); teammates' never are.
-        await api.post(`/environments/${newEnvironment.id}/variables`, {
-          key: v.key,
-          value: v.value,
-          is_sensitive: v.is_sensitive,
-          ...(hasLocalValue(v) ? { local_value: v.local_value } : {}),
-        });
-        copiedCount++;
+        try {
+          // Only the caller's own local value is known (and copied); teammates' never are.
+          await api.post(`/environments/${newEnvironment.id}/variables`, {
+            key: v.key,
+            value: v.value,
+            is_sensitive: v.is_sensitive,
+            ...(hasLocalValue(v) ? { local_value: v.local_value } : {}),
+          });
+          copiedCount++;
+        } catch {
+          failedKeys.push(v.key);
+        }
       })
     );
   }
@@ -94,6 +135,7 @@ export async function duplicateEnvironment(
   return {
     newEnvironment,
     copiedVariablesCount: copiedCount,
+    failedKeys,
   };
 }
 

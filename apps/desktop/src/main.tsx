@@ -8,9 +8,12 @@ import { logger } from './utils/logger.ts';
 import { initDesktopLogging } from './utils/loggerRuntime.ts';
 import { errorToastAllowed, isApiError } from './utils/apiError.ts';
 import { installUnhandledApiErrorToasts, notifyApiError } from './api/client';
+import { setMcpQueryClient, startMcpBridge } from './utils/mcpRuntime.ts';
+import { McpApprovalPrompt } from './components/settings/McpApprovalPrompt';
 
 void initDesktopLogging();
 installUnhandledApiErrorToasts(window);
+void startMcpBridge();
 
 /**
  * Server failures are already logged by `apiRequest`; here they only add the query or
@@ -46,11 +49,14 @@ const queryClient = new QueryClient({
   },
 });
 
+setMcpQueryClient(queryClient);
+
 ReactDOM.createRoot(document.getElementById('root') as HTMLElement).render(
   <React.StrictMode>
     <ErrorBoundary>
       <QueryClientProvider client={queryClient}>
         <App />
+        <McpApprovalPrompt />
       </QueryClientProvider>
     </ErrorBoundary>
   </React.StrictMode>

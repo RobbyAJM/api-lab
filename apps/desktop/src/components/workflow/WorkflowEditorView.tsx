@@ -65,7 +65,7 @@ import {
   useWorkflowRunStore,
 } from '../../store/useWorkflowRunStore';
 import { createNativeWorkflowAdapter } from '../../utils/workflowNativeAdapter';
-import { syncEnvironmentVariables } from '../../utils/envSync';
+import { environmentSyncLogLine, finishWorkflowRun } from '../../utils/workflowRunFinish';
 import {
   applyWorkflowEdgeChanges,
   applyWorkflowNodeChanges,
@@ -144,7 +144,6 @@ import {
   type WorkflowConsoleTab,
 } from '../../utils/workflowConsole';
 import { getBuildTimeAppVersion } from '../../utils/appVersion';
-import { buildWorkflowRunPayload } from '../../utils/workflowRunHistory';
 import { FloatingPortal } from '../common/FloatingPortal';
 import {
   LoopDropHintContext,
@@ -1473,57 +1472,43 @@ const WorkflowEditorInner: React.FC<{ workflow: Workflow }> = ({ workflow }) => 
             );
           }
 
-          const envUpdates = result.environmentUpdates || {};
-          const envKeys = Object.keys(envUpdates);
-          if (envKeys.length > 0) {
-            if (activeEnvironmentId) {
-              void syncEnvironmentVariables({}, envUpdates, activeEnvironmentId, {
+          void finishWorkflowRun(
+            {
+              workflowId: workflow.id,
+              snapshot: runStartSnapshot,
+              environmentId: activeEnvironmentId,
+            },
+            result,
+            {
+              envApi: {
                 get: (path) => apiRequest(path),
                 post: (path, body) =>
                   apiRequest(path, { method: 'POST', body: JSON.stringify(body) }),
                 put: (path, body) =>
                   apiRequest(path, { method: 'PUT', body: JSON.stringify(body) }),
-              })
-                .then((syncRes) => {
-                  queryClient.invalidateQueries({
-                    queryKey: ['variables', activeEnvironmentId],
-                  });
-                  markEnvironmentVarsSynced(
-                    workflow.id,
-                    envKeys,
-                    syncRes.syncedKeys,
-                    activeEnvironmentName
-                  );
-                })
-                .catch((syncErr: any) => {
-                  appendLog(
-                    workflow.id,
-                    'error',
-                    `[Env] Failed to sync environment variable(s) (${envKeys.join(', ')}): ${
-                      syncErr?.message || String(syncErr)
-                    }`
-                  );
-                });
-            } else {
-              appendLog(
-                workflow.id,
-                'warn',
-                `[Env] pm.environment.set updated ${envKeys.join(
-                  ', '
-                )}, but no active environment is selected — changes stayed local to this run.`
-              );
+              },
+              saveRun: (id, payload) =>
+                apiRequest(`/workflows/${id}/runs`, {
+                  method: 'POST',
+                  body: JSON.stringify(payload),
+                }),
             }
-          }
-
-          void apiRequest(`/workflows/${workflow.id}/runs`, {
-            method: 'POST',
-            body: JSON.stringify(buildWorkflowRunPayload(runStartSnapshot, result)),
-          })
-            .then(() => {
+          ).then((outcome) => {
+            const env = outcome.environment;
+            // Keys written before a failure are stored too: refresh the variables either way.
+            if (env.syncedKeys.length > 0) {
+              queryClient.invalidateQueries({ queryKey: ['variables', activeEnvironmentId] });
+            }
+            if (env.keys.length > 0 && !env.error && !env.skipped) {
+              markEnvironmentVarsSynced(workflow.id, env.keys, env.syncedKeys, activeEnvironmentName, result.runId);
+            }
+            const line = environmentSyncLogLine(env);
+            if (line) appendLog(workflow.id, line.level, line.message, undefined, result.runId);
+            if (outcome.saved) {
               void refetchRuns();
               queryClient.invalidateQueries({ queryKey: ['workflows', activeWorkspaceId] });
-            })
-            .catch(() => {});
+            }
+          });
         },
       });
     } catch (err: any) {

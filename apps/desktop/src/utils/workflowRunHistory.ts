@@ -182,9 +182,14 @@ export function extractProtocolsFromStepsOrDefinition(
  * Builds the sanitized, bounded `POST /workflows/:id/runs` request payload
  * combining the run-start context snapshot and final execution result.
  */
+/**
+ * `envSyncedKeys`: the variables confirmed in the environment after the run. Omitted, the keys
+ * the run set are listed (callers that know the sync result pass it).
+ */
 export function buildWorkflowRunPayload(
   snapshot: WorkflowRunContextSnapshot,
-  result: WorkflowRunResult
+  result: WorkflowRunResult,
+  options: { envSyncedKeys?: readonly string[] } = {}
 ): CreateWorkflowRunPayload {
   const stepSummaries: WorkflowRunStepSummary[] = [];
   let passedSteps = 0;
@@ -247,7 +252,7 @@ export function buildWorkflowRunPayload(
   }
 
   const protocols = extractProtocolsFromStepsOrDefinition(result.steps, snapshot.definition);
-  const envSyncedKeys = Object.keys(result.environmentUpdates || {}).sort();
+  const envSyncedKeys = [...(options.envSyncedKeys ?? Object.keys(result.environmentUpdates || {}))].sort();
 
   const meta: WorkflowRunSummaryMeta = {
     protocols,

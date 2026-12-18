@@ -620,11 +620,13 @@ pub async fn update_endpoint(
     let new_sort = dto.sort_order.unwrap_or(current.sort_order);
     let next_version = current.version + 1;
 
+    // The version read above must still be current when the row is written: a concurrent save
+    // that also passed the check above loses here instead of silently overwriting.
     let row = sqlx::query!(
         r#"
         UPDATE endpoints
         SET name = $1, folder_id = $2, config = $3, sort_order = $4, version = $5, updated_at = NOW()
-        WHERE id = $6
+        WHERE id = $6 AND version = $7
         RETURNING id, collection_id, folder_id, name, protocol, config, sort_order, version, created_at, updated_at
         "#,
         new_name,
@@ -632,11 +634,18 @@ pub async fn update_endpoint(
         new_config,
         new_sort,
         next_version,
-        id
+        id,
+        current.version
     )
-    .fetch_one(&state.pool)
+    .fetch_optional(&state.pool)
     .await
-    .map_err(ApiError::Database)?;
+    .map_err(ApiError::Database)?
+    .ok_or_else(|| {
+        ApiError::Conflict(format!(
+            "endpoint version mismatch: it changed while saving (was {})",
+            current.version
+        ))
+    })?;
 
     let protocol = Protocol::from_str_opt(&row.protocol)
         .ok_or_else(|| ApiError::Internal("corrupted endpoint protocol".into()))?;

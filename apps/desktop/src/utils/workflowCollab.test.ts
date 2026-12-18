@@ -286,6 +286,23 @@ test('reconnect: snapshot rebases pending edits or adopts the local draft', () =
   assert.equal(clean.resend.length, 0);
 });
 
+test('guarded save: the saved snapshot then the replayed ack keep an acknowledged edit', () => {
+  // My rename was acknowledged by the room (seq 1) while an MCP save was in flight.
+  const mine = renameNode(base(), 'a', 'Mine');
+  const sent = commitLocalChange(createCollabSyncState(base()), mine, 'x1');
+  const acked = receiveRemoteOps(sent.state, { seq: 1, session_id: 'me', batch_id: 'x1', ops: sent.batch!.ops }, 'me').state;
+  assert.equal(acked.pending.length, 0);
+  // The save commits: the room resets onto the saved definition (what onRemoteSaved records)...
+  const saved = moveNode(base(), 'b', 50, 50);
+  const snap = receiveSnapshot(acked, saved, 2, { adoptLocal: false, batchId: 'n' });
+  assert.ok(jsonEqual(snap.state.confirmed, saved));
+  // ...and replays the batch it accepted meanwhile on top.
+  const replayed = receiveRemoteOps(snap.state, { seq: 3, session_id: 'me', batch_id: 'x1', ops: sent.batch!.ops }, 'me');
+  assert.equal(replayed.needsResync, false);
+  assert.equal(replayed.state.visible.nodes[0].data.label, 'Mine');
+  assert.deepEqual(replayed.state.visible.nodes[1].position, { x: 50, y: 50 });
+});
+
 test('receiveSaved advances seq and reports the saved definition', () => {
   const s = createCollabSyncState(base(), 4);
   const ok = receiveSaved(s, 5);

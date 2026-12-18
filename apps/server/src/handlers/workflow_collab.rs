@@ -272,20 +272,52 @@ fn leave_and_persist(
     collab_session_id: Uuid,
 ) {
     if let Some(job) = state.collab.leave(room, collab_session_id) {
-        let state = state.clone();
-        tokio::spawn(async move {
-            let workflow_id = job.workflow_id;
-            match persist_collab_definition(&state, job).await {
+        spawn_persist(state, job);
+    }
+}
+
+/// Attempts at persisting a closed room's edits when the database fails (not when the edits
+/// are rejected or the workflow was saved meanwhile).
+const PERSIST_ATTEMPTS: u32 = 3;
+
+/// Saves a closed room's multi-user edits in the background, logging the outcome.
+///
+/// Until it settles the workflow counts as closing (guarded saves are refused, joins wait), so
+/// nothing can move its version under the write. A database error is retried with a short
+/// backoff. After the last attempt (or a validation error) the edits are kept for recovery: the
+/// next room of the workflow opens with them as unsaved edits. The workflow is released either
+/// way so it never stays locked.
+pub fn spawn_persist(state: &SharedState, job: crate::collab::PersistJob) {
+    let state = state.clone();
+    tokio::spawn(async move {
+        let workflow_id = job.workflow_id;
+        let mut attempt = 1;
+        loop {
+            match persist_collab_definition(&state, job.clone()).await {
                 Ok(Some(version)) => {
-                    tracing::info!("persisted collaborative edits of {workflow_id} as v{version}")
+                    tracing::info!("persisted collaborative edits of {workflow_id} as v{version}");
                 }
                 Ok(None) => tracing::info!(
                     "skipped persisting collaborative edits of {workflow_id}: saved meanwhile"
                 ),
-                Err(err) => tracing::warn!(
-                    "failed to persist collaborative edits of {workflow_id}: {err}"
-                ),
+                Err(ApiError::Database(err)) if attempt < PERSIST_ATTEMPTS => {
+                    tracing::warn!(
+                        "persisting collaborative edits of {workflow_id} failed (attempt {attempt}): {err}; retrying"
+                    );
+                    tokio::time::sleep(std::time::Duration::from_millis(200 * u64::from(attempt))).await;
+                    attempt += 1;
+                    continue;
+                }
+                Err(err) => {
+                    tracing::error!(
+                        "collaborative edits of {workflow_id} were not persisted: {err}; kept for the next room"
+                    );
+                    state.collab.persist_failed(job);
+                    return;
+                }
             }
-        });
-    }
+            break;
+        }
+        state.collab.persist_settled(workflow_id);
+    });
 }

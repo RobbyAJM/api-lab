@@ -66,6 +66,9 @@ import {
   SIDEBAR_COLLAPSED_STORAGE_KEY,
 } from '../utils/sidebarLayout';
 import type { ExecutedRequestMeta } from '../utils/responseViewerUtils';
+import { pairResponse } from '../utils/responsePairing';
+
+export { pairResponse };
 import {
   openSystemTabInState,
   closeSystemTabInState,
@@ -95,6 +98,7 @@ export type AppSettingsTab =
   | 'general'
   | 'shortcuts'
   | 'update'
+  | 'mcp'
   | 'diagnostics';
 
 interface AppState {
@@ -157,6 +161,8 @@ interface AppState {
   httpResponses: Record<string, HttpExecutionResponse>;
   grpcResponses: Record<string, GrpcExecutionResponse>;
   executedRequests: Record<string, ExecutedRequestMeta>;
+  /** The request that produced each endpoint's last response (a newer send may be running). */
+  respondedRequests: Record<string, ExecutedRequestMeta>;
   executingEndpoints: Record<string, { startTime: number }>;
   setEndpointExecuting: (endpointId: string, executing: boolean) => void;
   setExecutedRequest: (endpointId: string, meta: ExecutedRequestMeta) => void;
@@ -268,8 +274,8 @@ interface AppState {
   setActiveEnvironmentId: (id: string | null) => void;
   setActiveEndpoint: (endpoint: Endpoint | null) => void;
   syncOpenEndpoints: (updatedEndpoints: Endpoint[]) => void;
-  setLastHttpResponse: (res: HttpExecutionResponse | null, endpointId?: string) => void;
-  setLastGrpcResponse: (res: GrpcExecutionResponse | null, endpointId?: string) => void;
+  setLastHttpResponse: (res: HttpExecutionResponse | null, endpointId?: string, sentRequest?: ExecutedRequestMeta | null) => void;
+  setLastGrpcResponse: (res: GrpcExecutionResponse | null, endpointId?: string, sentRequest?: ExecutedRequestMeta | null) => void;
   getHttpResponse: (endpointId: string) => HttpExecutionResponse | null;
   getGrpcResponse: (endpointId: string) => GrpcExecutionResponse | null;
 
@@ -378,6 +384,7 @@ function confirmFixDisconnects(endpointIds: string[], action: string): boolean {
   );
 }
 
+
 export const useAppStore = create<AppState>((set, get) => ({
   token: getAuthToken(),
   user: null,
@@ -395,7 +402,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     })),
   appSettingsTab:
     typeof window !== 'undefined' &&
-    ['profile', 'security', 'appearance', 'general', 'shortcuts', 'update', 'diagnostics'].includes(
+    ['profile', 'security', 'appearance', 'general', 'shortcuts', 'update', 'mcp', 'diagnostics'].includes(
       localStorage.getItem('api_lab_settings_section') || ''
     )
       ? (localStorage.getItem('api_lab_settings_section') as AppSettingsTab)
@@ -565,6 +572,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   httpResponses: {},
   grpcResponses: {},
   executedRequests: {},
+  respondedRequests: {},
   setExecutedRequest: (endpointId, meta) =>
     set((state) => ({
       executedRequests: {
@@ -709,6 +717,11 @@ export const useAppStore = create<AppState>((set, get) => ({
       endpointResponses: {},
       lastHttpResponse: null,
       lastGrpcResponse: null,
+      // Responses belong to the account that sent them.
+      httpResponses: {},
+      grpcResponses: {},
+      executedRequests: {},
+      respondedRequests: {},
       isStreaming: false,
       activeStreamId: null,
       streamMessages: [],
@@ -922,6 +935,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         ...tabState,
         httpResponses: moved(state.httpResponses),
         executedRequests: moved(state.executedRequests),
+        respondedRequests: moved(state.respondedRequests),
       };
     });
   },
@@ -1335,13 +1349,15 @@ export const useAppStore = create<AppState>((set, get) => ({
     });
   },
 
-  setLastHttpResponse: (res, endpointId = get().activeEndpointId || '') => set((state) => ({
+  setLastHttpResponse: (res, endpointId = get().activeEndpointId || '', sentRequest) => set((state) => ({
     lastHttpResponse: res,
     httpResponses: endpointId ? { ...state.httpResponses, ...(res ? { [endpointId]: res } : {}) } : state.httpResponses,
+    respondedRequests: pairResponse(state.respondedRequests, state.executedRequests, endpointId, res, sentRequest),
   })),
-  setLastGrpcResponse: (res, endpointId = get().activeEndpointId || '') => set((state) => ({
+  setLastGrpcResponse: (res, endpointId = get().activeEndpointId || '', sentRequest) => set((state) => ({
     lastGrpcResponse: res,
     grpcResponses: endpointId ? { ...state.grpcResponses, ...(res ? { [endpointId]: res } : {}) } : state.grpcResponses,
+    respondedRequests: pairResponse(state.respondedRequests, state.executedRequests, endpointId, res, sentRequest),
   })),
   getHttpResponse: (endpointId) => get().httpResponses[endpointId] || null,
   getGrpcResponse: (endpointId) => get().grpcResponses[endpointId] || null,

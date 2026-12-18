@@ -1,6 +1,13 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useQueryClient, useQuery } from '@tanstack/react-query';
 import { useAppStore } from '../../store/useAppStore';
+import {
+  buildGrpcExecutionRequest,
+  describeGrpcDraftRequest,
+  grpcProtocol,
+  runRequestPipeline,
+} from '../../utils/requestPipeline';
+import type { ExecutedRequestMeta } from '../../utils/responseViewerUtils';
 import { apiRequest } from '../../api/client';
 import {
   executeNativeGrpc,
@@ -45,14 +52,12 @@ import { resolveInheritedGrpcAddress, getFolderPath } from '../../utils/folderTr
 import { KeyValueTable } from '../common/KeyValueTable';
 import { ScriptEditorPane, type ScriptSubTab } from './ScriptEditorPane';
 import {
-  withOriginalResponse,
   createScriptSendContext,
   type HookTestResult,
 } from '../../utils/hookRunner';
 import {
   loadScriptScope,
   preRequestBlockedMessage,
-  runBeforeResponseChain,
   runPostResponseChain,
   runPreRequestChain,
 } from '../../utils/scriptChainRunner';
@@ -855,86 +860,71 @@ export const GrpcRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
     setEndpointExecuting(endpoint.id, true);
     setStatusMessage(null);
 
-    const metaMap: Record<string, string> = {};
-    for (const [k, v, _d, enabled] of metadata) {
-      if (k.trim() && enabled !== false) metaMap[k.trim()] = v;
-    }
-    applyRequestAuth(metaMap);
-
-    let parsedPayload: any = {};
-    try {
-      parsedPayload = parseJsonWithComments(payloadStr || '{}');
-    } catch (err: any) {
-       setLastGrpcResponse({
+    const built = buildGrpcExecutionRequest(
+      { serverAddress, useTls, service: selectedService, method: selectedMethod, metadata, payload: payloadStr, auth },
+      { serverAddress: effectiveServerAddress, useTls: effectiveTls }
+    );
+    if (!built.ok) {
+      setLastGrpcResponse({
         status_code: 3,
         status_message: 'Invalid JSON',
         response_time_ms: 0,
         response_size_bytes: 0,
         metadata: {},
         body: null,
-         error: `Payload is not valid JSON: ${err.message}`,
-       }, endpoint.id);
+        error: built.error,
+      }, endpoint.id, null);
       setSending(false);
       return;
     }
-
-    const execReq: GrpcExecutionRequest = {
-      server_address: effectiveServerAddress,
-      service: selectedService,
-      method: selectedMethod,
-       metadata: metaMap,
-      payload: parsedPayload,
-      use_tls: effectiveTls,
-      timeout_ms: 30000,
-      auth,
-    };
-
-    setExecutedRequest(endpoint.id, {
-      timestamp: new Date().toISOString(),
-      protocol: 'grpc',
-      grpc: {
-        serverAddress: effectiveServerAddress,
-        service: selectedService,
-        method: selectedMethod,
-        metadata: metaMap,
-        payload: parsedPayload,
-      },
-    });
+    const execReq = built.request;
+    // The request this send made: its response is paired with it, not with whichever send
+    // (an overlapping MCP send) last updated the endpoint's executed request.
+    let sent: ExecutedRequestMeta = describeGrpcDraftRequest(execReq);
+    setExecutedRequest(endpoint.id, sent);
 
     try {
       const currentVars = await resolveVariables();
+      const result = await runRequestPipeline(
+        {
+          collectionId: endpoint.collection_id,
+          folderId: endpoint.folder_id,
+          request: execReq,
+          variables: currentVars,
+          requestScripts: {
+            pre_request: { code: preRequestScript, priority: scriptPriorities.pre_request },
+            before_response: { code: beforeResponseScript, priority: scriptPriorities.before_response },
+            post_response: { code: postResponseScript, priority: scriptPriorities.post_response },
+          },
+          loadScope: {
+            collection: () =>
+              queryClient.ensureQueryData({
+                queryKey: ['collection', endpoint.collection_id],
+                queryFn: () => apiRequest<Collection>(`/collections/${endpoint.collection_id}`),
+              }),
+            folders: () =>
+              queryClient.ensureQueryData({
+                queryKey: ['folders', endpoint.collection_id],
+                queryFn: () => apiRequest<CollectionFolder[]>(`/collections/${endpoint.collection_id}/folders`),
+              }),
+          },
+        },
+        grpcProtocol(executeNativeGrpc, auth),
+        {
+          onPreRequest: (pre) => {
+            setHookLogs(pre.logs);
+            setHookTests(pre.tests);
+          },
+          onExecuted: (meta) => {
+            sent = meta;
+            setExecutedRequest(endpoint.id, meta);
+          },
+          onResponse: (response) => setLastGrpcResponse(response, endpoint.id, sent),
+        }
+      );
 
-      // pm.context: in-memory values shared by every script of this send (all phases, whole chain)
-      const scriptContext = createScriptSendContext();
-
-      // Collection + folders must be loaded before the chains are resolved: an inherited
-      // script (e.g. encryption) must never be skipped because a query had not finished.
-      const scope = await loadScriptScope<Collection, CollectionFolder>(endpoint.collection_id, {
-        collection: () =>
-          queryClient.ensureQueryData({
-            queryKey: ['collection', endpoint.collection_id],
-            queryFn: () => apiRequest<Collection>(`/collections/${endpoint.collection_id}`),
-          }),
-        folders: () =>
-          queryClient.ensureQueryData({
-            queryKey: ['folders', endpoint.collection_id],
-            queryFn: () => apiRequest<CollectionFolder[]>(`/collections/${endpoint.collection_id}/folders`),
-          }),
-      });
-      const currentColl = scope.collection;
-      const sendFolders = scope.folders;
-      // Collection, folder and request scripts chained by priority. Collection / folder scripts
-      // run only here: mergeFolderSettings strips `scripts`, so nothing runs twice.
-      const chains = buildScriptChains(currentColl, sendFolders);
-
-      // 1. Pre Request chain. An error stops the chain AND the call (like the workflow runner).
-      const beforeResult = await runPreRequestChain(chains.pre_request, execReq, currentVars, {
-        context: scriptContext,
-      });
-      setHookLogs(beforeResult.logs);
-      setHookTests(beforeResult.tests);
-      if (beforeResult.error) {
-        setStatusMessage(beforeResult.error);
+      if (result.outcome === 'blocked') {
+        setStatusMessage(result.error);
         setLastGrpcResponse({
           status_code: 2,
           status_message: 'Pre-request Script Error',
@@ -942,83 +932,19 @@ export const GrpcRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
           response_size_bytes: 0,
           metadata: {},
           body: null,
-          error: preRequestBlockedMessage(beforeResult.error),
-        }, endpoint.id);
+          error: preRequestBlockedMessage(result.error),
+        }, endpoint.id, sent);
         return;
       }
 
-      let finalReq = applyCollectionSettingsToGrpc(
-        beforeResult.request,
-        mergeFolderSettings(currentColl?.settings, sendFolders, endpoint.folder_id),
-        beforeResult.variables
-      );
+      setHookTests(result.tests);
+      setHookLogs(result.logs);
+      setHookVariableOverrides(result.variables);
 
-      if (auth.auth_type === 'bearer' && auth.token) {
-        const token = substituteVars(auth.token.trim(), beforeResult.variables);
-        finalReq = {
-          ...finalReq,
-          metadata: {
-            ...finalReq.metadata,
-            authorization: token.toLowerCase().startsWith('bearer ') ? token : `Bearer ${token}`,
-          },
-        };
-      } else if (auth.auth_type === 'custom' && auth.header_name && auth.header_value) {
-        const headerName = substituteVars(auth.header_name.trim(), beforeResult.variables);
-        const headerVal = substituteVars(auth.header_value.trim(), beforeResult.variables);
-        finalReq = {
-          ...finalReq,
-          metadata: {
-            ...finalReq.metadata,
-            [headerName]: headerVal,
-          },
-        };
-      }
-
-      const resolvedAddress = substituteVars(finalReq.server_address, beforeResult.variables);
-      const resolvedMetadata = substituteVars(finalReq.metadata, beforeResult.variables);
-
-      setExecutedRequest(endpoint.id, {
-        timestamp: new Date().toISOString(),
-        protocol: 'grpc',
-        grpc: {
-          serverAddress: resolvedAddress,
-          service: finalReq.service,
-          method: finalReq.method,
-          metadata: resolvedMetadata,
-          payload: finalReq.payload,
-        },
-      });
-
-      // 3. Execute gRPC Request
-      const wireResp = await executeNativeGrpc(finalReq, beforeResult.variables);
-
-      // 4. Run Before-response Hook: may rewrite body/metadata before anyone sees it
-      const beforeResResult = await runBeforeResponseChain(
-        chains.before_response,
-        finalReq,
-        wireResp,
-        beforeResult.variables,
-        { context: scriptContext }
-      );
-      const resp = beforeResResult.response;
-      setLastGrpcResponse(withOriginalResponse(wireResp, beforeResResult), endpoint.id);
-
-      // 5. Run Post-response Hook (After) on the modified response
-      const afterResult = await runPostResponseChain(
-        chains.post_response,
-        finalReq,
-        resp,
-        beforeResResult.variables,
-        { context: scriptContext }
-      );
-      setHookTests([...beforeResult.tests, ...beforeResResult.tests, ...afterResult.tests]);
-      setHookLogs((prev) => [...prev, ...beforeResResult.logs, ...afterResult.logs]);
-      setHookVariableOverrides(afterResult.variables);
-
-      // Sync variables modified by pm.environment.set to the active environment (Bug 2 Fix)
+      // Sync variables modified by pm.environment.set to the active environment
       const syncRes = await syncEnvironmentVariables(
         currentVars,
-        afterResult.variables,
+        result.variables,
         activeEnvironmentId,
         {
           get: (path) => apiRequest(path),
@@ -1030,22 +956,21 @@ export const GrpcRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
         queryClient.invalidateQueries({ queryKey: ['variables', activeEnvironmentId] });
       }
       // A script error wins over the "saved to environment" notice.
-      const scriptError = beforeResResult.error || afterResult.error;
-      if (scriptError) {
-        setStatusMessage(scriptError);
+      if (result.scriptError) {
+        setStatusMessage(result.scriptError);
       } else if (syncRes.syncedCount > 0) {
         setStatusMessage(`Saved ${syncRes.syncedKeys.join(', ')} to environment`);
       }
     } catch (err: any) {
-       setLastGrpcResponse({
+      setLastGrpcResponse({
         status_code: 14,
         status_message: 'Execution Failed',
         response_time_ms: 0,
         response_size_bytes: 0,
         metadata: {},
         body: null,
-         error: err.message,
-       }, endpoint.id);
+        error: err.message,
+      }, endpoint.id, sent);
     } finally {
       setSending(false);
       setEndpointExecuting(endpoint.id, false);
@@ -1077,7 +1002,7 @@ export const GrpcRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
         metadata: {},
         body: null,
         error: `Payload is not valid JSON: ${err.message}`,
-      }, endpoint.id);
+      }, endpoint.id, null);
       setSending(false);
       return;
     }
@@ -1097,6 +1022,8 @@ export const GrpcRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
     setIsStreaming(true, streamId, endpoint.id);
     addStreamMessage(parsedPayload, 'out');
 
+    // The request this stream made, paired with its final response (see handleSend).
+    let streamSent: ExecutedRequestMeta | null = null;
     try {
       const currentVars = await resolveVariables();
       const scriptContext = createScriptSendContext();
@@ -1134,7 +1061,7 @@ export const GrpcRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
           metadata: {},
           body: null,
           error: preRequestBlockedMessage(beforeResult.error),
-        }, endpoint.id);
+        }, endpoint.id, null);
         return;
       }
 
@@ -1168,7 +1095,7 @@ export const GrpcRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
       const streamResolvedAddress = substituteVars(finalReq.server_address, beforeResult.variables);
       const streamResolvedMetadata = substituteVars(finalReq.metadata, beforeResult.variables);
 
-      setExecutedRequest(endpoint.id, {
+      streamSent = {
         timestamp: new Date().toISOString(),
         protocol: 'grpc',
         grpc: {
@@ -1178,7 +1105,8 @@ export const GrpcRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
           metadata: streamResolvedMetadata,
           payload: null,
         },
-      });
+      };
+      setExecutedRequest(endpoint.id, streamSent);
 
       const resp = await executeNativeGrpcStream(
         finalReq,
@@ -1188,7 +1116,7 @@ export const GrpcRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
           addStreamMessage(msg, 'in');
         }
       );
-      setLastGrpcResponse(resp, endpoint.id);
+      setLastGrpcResponse(resp, endpoint.id, streamSent);
 
       const afterResult = await runPostResponseChain(
         chains.post_response,
@@ -1227,7 +1155,7 @@ export const GrpcRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
         metadata: {},
         body: null,
         error: err.message,
-      }, endpoint.id);
+      }, endpoint.id, streamSent);
     } finally {
       setIsStreaming(false, null, null);
       setSending(false);

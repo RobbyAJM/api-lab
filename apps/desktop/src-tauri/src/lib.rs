@@ -2,6 +2,9 @@ pub mod fix_runner;
 pub mod grpc_runner;
 pub mod http_runner;
 pub mod logging;
+pub mod mcp;
+#[cfg(feature = "desktop")]
+mod mcp_commands;
 pub mod redact;
 
 use std::collections::HashMap;
@@ -83,6 +86,11 @@ mod commands {
     #[tauri::command]
     pub fn cancel_grpc_stream(stream_id: String) -> bool {
         grpc_runner::cancel_stream(&stream_id)
+    }
+
+    #[tauri::command]
+    pub fn finish_grpc_stream_input(stream_id: String) -> bool {
+        grpc_runner::finish_stream_input(&stream_id)
     }
 
     #[tauri::command]
@@ -390,6 +398,10 @@ mod commands {
         grpc_runner::cancel_stream(&stream_id)
     }
 
+    pub fn finish_grpc_stream_input(stream_id: String) -> bool {
+        grpc_runner::finish_stream_input(&stream_id)
+    }
+
     pub async fn send_grpc_stream_message(
         stream_id: String,
         payload: serde_json::Value,
@@ -440,6 +452,7 @@ pub fn run() {
             use tauri::Manager;
             let logging_state = commands::setup_logging(app);
             app.manage(logging_state);
+            app.manage(mcp_commands::setup_mcp(app));
             if let Err(error) = app
                 .handle()
                 .plugin(tauri_plugin_updater::Builder::new().build())
@@ -458,6 +471,7 @@ pub fn run() {
             generate_grpc_sample_payload,
             execute_grpc_stream,
             cancel_grpc_stream,
+            finish_grpc_stream_input,
             send_grpc_stream_message,
             connect_fix_session,
             send_fix_session_message,
@@ -473,10 +487,27 @@ pub fn run() {
             set_verbose_logging,
             read_log_tail,
             get_system_info,
-            open_devtools
+            open_devtools,
+            mcp_commands::mcp_get_status,
+            mcp_commands::mcp_set_enabled,
+            mcp_commands::mcp_set_permissions,
+            mcp_commands::mcp_resolve_approval,
+            mcp_commands::mcp_confirm,
+            mcp_commands::mcp_get_token,
+            mcp_commands::mcp_rotate_token,
+            mcp_commands::mcp_register_tools,
+            mcp_commands::mcp_notify_resources_changed,
+            mcp_commands::mcp_tool_result,
+            mcp_commands::mcp_get_activity,
+            mcp_commands::mcp_clear_activity
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|app, event| {
+            if let tauri::RunEvent::Exit = event {
+                mcp_commands::on_exit(app);
+            }
+        });
 }
 
 #[cfg(not(feature = "desktop"))]

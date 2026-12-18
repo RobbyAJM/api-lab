@@ -6,6 +6,7 @@ members = [
     "packages/rust-core",
     "packages/grpc-client",
     "packages/fix-client",
+    "packages/mcp-stdio-bridge",
 ]
 
 [workspace.package]
@@ -46,6 +47,8 @@ http = "1.0"
 tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"
 regex = "1.11"
+rmcp = { version = "3.13", default-features = false, features = ["server", "transport-streamable-http-server"] }
+tokio-util = "0.7"
 rust-core = { path = "packages/rust-core" }
 grpc-client = { path = "packages/grpc-client" }
 fix-client = { path = "packages/fix-client" }

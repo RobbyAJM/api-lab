@@ -23,6 +23,9 @@ import {
 } from 'lucide-react';
 import {
   duplicateEnvironment,
+  duplicateStatusFor,
+  partialDuplicateStatus,
+  type DuplicateStatus,
   filterVariables,
   validateEnvironmentName,
   serializeVariablesToBulkText,
@@ -159,6 +162,9 @@ export const EnvironmentsView: React.FC = () => {
   const [renaming, setRenaming] = useState(false);
   const [renameValue, setRenameValue] = useState('');
   const [renameError, setRenameError] = useState<string | null>(null);
+  // Shown next to Duplicate of the environment it is about: the new copy after a partial copy,
+  // the source after a failed duplicate.
+  const [duplicateStatus, setDuplicateStatus] = useState<DuplicateStatus | null>(null);
 
   const [varSearchQuery, setVarSearchQuery] = useState('');
   const [mode, setMode] = useState<'table' | 'bulk'>('table');
@@ -240,6 +246,7 @@ export const EnvironmentsView: React.FC = () => {
   });
 
   const selectedEnvironment = environments.find((e) => e.id === selectedEnvId);
+  const duplicateMessage = duplicateStatusFor(duplicateStatus, selectedEnvironment?.id, activeWorkspaceId);
   const visibleEnvs = useMemo(() => {
     const q = envFilter.trim().toLowerCase();
     return q ? environments.filter((e) => e.name.toLowerCase().includes(q)) : environments;
@@ -277,19 +284,29 @@ export const EnvironmentsView: React.FC = () => {
     onError: (err: any) => setRenameError(err?.message || 'Failed to rename environment'),
   });
 
+  // The workspace travels with the operation: a switch while it runs must not re-label its result.
   const duplicateEnvMutation = useMutation({
-    mutationFn: async (env: Environment) => {
+    mutationFn: async ({ env, workspaceId }: { env: Environment; workspaceId: string }) => {
       const currentVars =
         queryClient.getQueryData<VariableResponse[]>(['variables', env.id]) ||
         (await apiRequest<VariableResponse[]>(`/environments/${env.id}/variables`));
-      return duplicateEnvironment(env, currentVars, activeWorkspaceId!, {
+      return duplicateEnvironment(env, currentVars, workspaceId, {
         post: (path, body) => apiRequest(path, { method: 'POST', body: JSON.stringify(body) }),
       });
     },
-    onSuccess: (result) => {
+    onMutate: () => setDuplicateStatus(null),
+    onSuccess: (result, { env, workspaceId }) => {
+      // The copy exists even when some variables failed: show it, and say what is missing.
       invalidateEnvs();
       setSelectedEnvId(result.newEnvironment.id);
+      setDuplicateStatus(partialDuplicateStatus(env.name, result, workspaceId));
     },
+    onError: (err: any, { env, workspaceId }) =>
+      setDuplicateStatus({
+        workspaceId,
+        environmentId: env.id,
+        message: err?.message || 'Failed to duplicate environment',
+      }),
   });
 
   const deleteEnvMutation = useMutation({
@@ -743,7 +760,9 @@ export const EnvironmentsView: React.FC = () => {
               )}
               <button
                 type="button"
-                onClick={() => duplicateEnvMutation.mutate(selectedEnvironment)}
+                onClick={() =>
+                  activeWorkspaceId && duplicateEnvMutation.mutate({ env: selectedEnvironment, workspaceId: activeWorkspaceId })
+                }
                 disabled={duplicateEnvMutation.isPending}
                 className={barBtnCls}
                 title="Duplicate environment with all variables"
@@ -751,6 +770,11 @@ export const EnvironmentsView: React.FC = () => {
                 <Copy size={12} />
                 Duplicate
               </button>
+              {duplicateMessage && (
+                <span className="text-[11px] text-red-400 truncate max-w-[320px]" title={duplicateMessage}>
+                  {duplicateMessage}
+                </span>
+              )}
               <button
                 type="button"
                 onClick={() => setEnvToDelete({ id: selectedEnvironment.id, name: selectedEnvironment.name })}

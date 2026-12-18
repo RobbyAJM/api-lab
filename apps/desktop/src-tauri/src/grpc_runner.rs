@@ -164,6 +164,13 @@ pub fn cancel_stream(id: &str) -> bool {
     false
 }
 
+/// Ends the request side of a client or bidi stream (half-close): no more messages can be sent,
+/// and the server sees the end of input while responses keep arriving. False when unknown.
+pub fn finish_stream_input(id: &str) -> bool {
+    let mut send_lock = SEND_MAP.lock().unwrap_or_else(|e| e.into_inner());
+    send_lock.as_mut().is_some_and(|map| map.remove(id).is_some())
+}
+
 pub async fn send_stream_message(id: &str, payload: serde_json::Value) -> Result<(), String> {
     let tx = {
         let lock = SEND_MAP.lock().unwrap();
