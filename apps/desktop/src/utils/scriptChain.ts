@@ -4,7 +4,8 @@
  *
  * Scripts CHAIN: the collection, every ancestor folder and the request all run.
  * Higher `priority` runs first; equal priority runs collection → outer folder →
- * inner folder → request. Pure helpers, testable without rendering any UI.
+ * inner folder → request. The chain and the stored script forms are resolved in
+ * packages/app-logic/src/script_chain; this module projects the inputs and keeps the UI glue.
  */
 
 import type {
@@ -12,9 +13,9 @@ import type {
   CollectionSettings,
   ScriptPhase,
   ScriptPriorities,
-  ScriptSetting,
   ScriptSettings,
 } from '@api-lab/api-types';
+import { appLogic, unwrapAppLogic } from './appLogic.ts';
 
 export type ScriptSourceType = 'collection' | 'folder' | 'request';
 
@@ -62,42 +63,37 @@ export function scriptChainEntryId(sourceType: ScriptSourceType, sourceId: strin
  * Non-integers, empty input and anything non-numeric fall back to 0.
  */
 export function normalizePriority(value: unknown): number {
-  if (typeof value === 'number') return Number.isInteger(value) ? value || 0 : 0;
-  if (typeof value === 'string' && value.trim() !== '') {
-    const n = Number(value.trim());
-    return Number.isInteger(n) ? n || 0 : 0;
-  }
-  return 0;
+  return unwrapAppLogic<number>(appLogic.scriptChainNormalizePriority(JSON.stringify(value) ?? 'null'));
 }
 
-/** The script for `phase` stored in collection/folder settings, if it has any code. */
-export function getScriptSetting(
-  settings: CollectionSettings | Record<string, any> | null | undefined,
-  phase: ScriptPhase
-): ScriptSetting | undefined {
-  const raw = (settings as CollectionSettings | undefined)?.scripts?.[phase];
-  if (!raw || typeof raw !== 'object') return undefined;
-  const code = typeof raw.code === 'string' ? raw.code : '';
-  if (!code.trim()) return undefined;
-  return { code, priority: normalizePriority(raw.priority) };
+type ChainCollection = { id: string; name: string; settings?: CollectionSettings } | null | undefined;
+
+/** The fields of a collection or folder the chain reads: its scripts, never the rest of its settings. */
+function chainSource(source: { id: string; name?: string; parent_folder_id?: string | null; settings?: unknown }) {
+  return {
+    id: source.id,
+    name: source.name,
+    parent_folder_id: source.parent_folder_id,
+    settings: { scripts: (source.settings as { scripts?: unknown } | null | undefined)?.scripts },
+  };
 }
 
-/** Folder ancestry for `folderId`, ordered root → leaf. Stops at a missing parent or a cycle. */
-export function getFolderAncestry(
-  folders: CollectionFolder[],
-  folderId: string | null | undefined
-): CollectionFolder[] {
-  if (!folderId) return [];
-  const byId = new Map(folders.map((folder) => [folder.id, folder]));
-  const visited = new Set<string>();
-  const chain: CollectionFolder[] = [];
-  let current = byId.get(folderId);
-  while (current && !visited.has(current.id)) {
-    visited.add(current.id);
-    chain.unshift(current);
-    current = current.parent_folder_id ? byId.get(current.parent_folder_id) : undefined;
+/**
+ * The chain's inputs. Only the folders from the root down to `folderId` can contribute, so
+ * their ancestry is resolved first from ids alone and only those folders' scripts are sent
+ * (an editor resolves the chain on every keystroke).
+ */
+function chainInput(collection: ChainCollection, folders: readonly CollectionFolder[], folderId: string | null | undefined) {
+  let path: number[] = [];
+  if (folderId && folders.length > 0) {
+    const links = JSON.stringify(folders.map((f) => ({ id: f.id, parent_folder_id: f.parent_folder_id })));
+    path = unwrapAppLogic<number[]>(appLogic.scriptChainFolderAncestry(links, folderId));
   }
-  return chain;
+  return {
+    collection: collection ? chainSource(collection) : null,
+    folders: path.map((i) => chainSource(folders[i])),
+    folderId: folderId || null,
+  };
 }
 
 /**
@@ -106,42 +102,17 @@ export function getFolderAncestry(
  * ties by depth (collection first, request last).
  */
 export function resolveScriptChain(
-  collection: { id: string; name: string; settings?: CollectionSettings } | null | undefined,
+  collection: ChainCollection,
   folders: CollectionFolder[],
   folderId: string | null | undefined,
   requestScript: RequestScript | null | undefined,
   phase: ScriptPhase
 ): ScriptChainEntry[] {
-  const entries: ScriptChainEntry[] = [];
-  const push = (sourceType: ScriptSourceType, sourceId: string, sourceName: string, script: ScriptSetting, depth: number) => {
-    entries.push({
-      id: scriptChainEntryId(sourceType, sourceId, phase),
-      sourceType,
-      sourceId,
-      sourceName,
-      code: script.code,
-      priority: normalizePriority(script.priority),
-      depth,
-    });
-  };
-
-  const collectionScript = collection ? getScriptSetting(collection.settings, phase) : undefined;
-  if (collection && collectionScript) {
-    push('collection', collection.id, collection.name || 'Collection', collectionScript, 0);
-  }
-
-  const ancestry = getFolderAncestry(folders, folderId);
-  ancestry.forEach((folder, index) => {
-    const script = getScriptSetting(folder.settings, phase);
-    if (script) push('folder', folder.id, folder.name || 'Folder', script, index + 1);
-  });
-
-  if (requestScript && typeof requestScript.code === 'string' && requestScript.code.trim()) {
-    push('request', REQUEST_SCRIPT_SOURCE_ID, 'Request', requestScript, ancestry.length + 1);
-  }
-
-  // Array.prototype.sort is stable; entries are already in depth order.
-  return entries.sort((a, b) => b.priority - a.priority || a.depth - b.depth);
+  return unwrapAppLogic<ScriptChainEntry[]>(
+    appLogic.scriptChainResolve(
+      JSON.stringify({ ...chainInput(collection, folders, folderId), requestScript: requestScript ?? null, phase })
+    )
+  );
 }
 
 /** Drops entries a workflow node has switched off (by `ScriptChainEntry.id`). */
@@ -160,21 +131,22 @@ export function filterDisabledScripts(
 
 /** Reads `script_priorities` from an endpoint config, keeping only integers (negatives included). */
 export function getScriptPriorities(config: Record<string, any> | null | undefined): ScriptPriorities {
-  const raw = config?.script_priorities;
-  const out: ScriptPriorities = {};
-  if (!raw || typeof raw !== 'object') return out;
-  for (const phase of SCRIPT_PHASES) {
-    const v = raw[phase];
-    if (v === undefined || v === null || v === '') continue;
-    const n = typeof v === 'number' ? v : Number(v);
-    if (Number.isInteger(n)) out[phase] = n || 0;
-  }
-  return out;
+  return unwrapAppLogic<ScriptPriorities>(
+    appLogic.scriptChainPriorities(JSON.stringify({ script_priorities: config?.script_priorities }))
+  );
 }
 
 /** Priority of the request's own script for `phase` (default 0). */
 export function getRequestScriptPriority(config: Record<string, any> | null | undefined, phase: ScriptPhase): number {
   return getScriptPriorities(config)[phase] ?? 0;
+}
+
+/** `config` with `script_priorities` set to `priorities`, or without the key when `null`. */
+function withPriorityKey(config: Record<string, any> | null | undefined, priorities: ScriptPriorities | null) {
+  const next = { ...(config || {}) };
+  if (priorities) next.script_priorities = priorities;
+  else delete next.script_priorities;
+  return next;
 }
 
 /** Endpoint config with `script_priorities[phase]` set (0 / invalid removes the key). */
@@ -183,14 +155,14 @@ export function withRequestScriptPriority(
   phase: ScriptPhase,
   priority: unknown
 ): Record<string, any> {
-  const next = { ...(config || {}) };
-  const priorities: ScriptPriorities = { ...getScriptPriorities(config) };
-  const n = normalizePriority(priority);
-  if (n === 0) delete priorities[phase];
-  else priorities[phase] = n;
-  if (Object.keys(priorities).length === 0) delete next.script_priorities;
-  else next.script_priorities = priorities;
-  return next;
+  const priorities = unwrapAppLogic<ScriptPriorities | null>(
+    appLogic.scriptChainWithRequestPriority(
+      JSON.stringify({ script_priorities: config?.script_priorities }),
+      phase,
+      JSON.stringify(priority) ?? 'null'
+    )
+  );
+  return withPriorityKey(config, priorities);
 }
 
 /** The request's own script for `phase` from its endpoint config (legacy `post_request_script` too). */
@@ -198,12 +170,12 @@ export function getRequestScript(
   config: Record<string, any> | null | undefined,
   phase: ScriptPhase
 ): RequestScript | undefined {
-  let code = config?.[REQUEST_SCRIPT_CONFIG_KEYS[phase]];
-  if (phase === 'post_response' && (typeof code !== 'string' || !code.trim())) {
-    code = config?.post_request_script;
-  }
-  if (typeof code !== 'string' || !code.trim()) return undefined;
-  return { code, priority: getRequestScriptPriority(config, phase) };
+  const keys = {
+    [REQUEST_SCRIPT_CONFIG_KEYS[phase]]: config?.[REQUEST_SCRIPT_CONFIG_KEYS[phase]],
+    post_request_script: config?.post_request_script,
+    script_priorities: config?.script_priorities,
+  };
+  return unwrapAppLogic<RequestScript | null>(appLogic.scriptChainRequestScript(JSON.stringify(keys), phase)) ?? undefined;
 }
 
 // ---------------------------------------------------------------------------
@@ -220,27 +192,13 @@ export type ScriptFormState = Record<ScriptPhase, ScriptFormEntry>;
 
 /** Editable form state from stored settings (missing phases are empty, priority "0"). */
 export function scriptFormFromSettings(settings: CollectionSettings | Record<string, any> | null | undefined): ScriptFormState {
-  const scripts = (settings as CollectionSettings | undefined)?.scripts;
-  const form = {} as ScriptFormState;
-  for (const phase of SCRIPT_PHASES) {
-    const raw = scripts?.[phase];
-    form[phase] = {
-      code: typeof raw?.code === 'string' ? raw.code : '',
-      priority: String(normalizePriority(raw?.priority)),
-    };
-  }
-  return form;
+  const scripts = (settings as { scripts?: unknown } | null | undefined)?.scripts;
+  return unwrapAppLogic<ScriptFormState>(appLogic.scriptChainFormFromSettings(JSON.stringify({ scripts })));
 }
 
 /** Persisted `scripts` value from the form; phases with no code are dropped, `undefined` if none. */
 export function buildScriptSettings(form: ScriptFormState): ScriptSettings | undefined {
-  const out: ScriptSettings = {};
-  for (const phase of SCRIPT_PHASES) {
-    const entry = form[phase];
-    if (!entry || !entry.code.trim()) continue;
-    out[phase] = { code: entry.code, priority: normalizePriority(entry.priority) };
-  }
-  return Object.keys(out).length > 0 ? out : undefined;
+  return unwrapAppLogic<ScriptSettings | null>(appLogic.scriptChainBuildSettings(JSON.stringify(form))) ?? undefined;
 }
 
 /** Settings with `scripts` replaced from the form, every other key preserved. */
@@ -267,27 +225,17 @@ export type ScriptSettingsLevel = { type: 'collection' } | { type: 'folder'; fol
  * that level applied. The request itself is not included (its scripts vary per request).
  */
 export function previewScriptChain(
-  collection: { id: string; name: string; settings?: CollectionSettings } | null | undefined,
+  collection: ChainCollection,
   folders: CollectionFolder[],
   level: ScriptSettingsLevel,
   draft: ScriptFormState,
   phase: ScriptPhase
 ): ScriptChainEntry[] {
-  if (level.type === 'collection') {
-    const base = collection || { id: '', name: 'Collection' };
-    const draftCollection = {
-      ...base,
-      settings: withScriptSettings(base.settings as Record<string, any> | undefined, draft) as CollectionSettings,
-    };
-    // Collection level: only the collection's own script applies to every request.
-    return resolveScriptChain(draftCollection, [], null, undefined, phase);
-  }
-  const draftFolders = folders.map((folder) =>
-    folder.id === level.folderId
-      ? { ...folder, settings: withScriptSettings(folder.settings, draft) }
-      : folder
+  return unwrapAppLogic<ScriptChainEntry[]>(
+    appLogic.scriptChainPreview(
+      JSON.stringify({ ...chainInput(collection, folders, level.type === 'folder' ? level.folderId : null), level, draft, phase })
+    )
   );
-  return resolveScriptChain(collection, draftFolders, level.folderId, undefined, phase);
 }
 
 // ---------------------------------------------------------------------------
@@ -303,20 +251,21 @@ export type ScriptChains = Record<ScriptPhase, ScriptChainEntry[]>;
  * `disabledIds` of a workflow node removed.
  */
 export function resolveScriptChains(
-  collection: { id: string; name: string; settings?: CollectionSettings } | null | undefined,
+  collection: ChainCollection,
   folders: CollectionFolder[],
   folderId: string | null | undefined,
   requestScripts: Partial<Record<ScriptPhase, RequestScript | null | undefined>>,
   disabledIds?: readonly string[] | null
 ): ScriptChains {
-  const out = {} as ScriptChains;
-  for (const phase of SCRIPT_PHASES) {
-    out[phase] = filterDisabledScripts(
-      resolveScriptChain(collection, folders, folderId, requestScripts[phase], phase),
-      disabledIds
-    );
-  }
-  return out;
+  return unwrapAppLogic<ScriptChains>(
+    appLogic.scriptChainResolveAll(
+      JSON.stringify({
+        ...chainInput(collection, folders, folderId),
+        requestScripts,
+        disabledIds: disabledIds ?? null,
+      })
+    )
+  );
 }
 
 /** Endpoint config with `script_priorities` replaced (zeros dropped; the key removed when empty). */
@@ -324,13 +273,11 @@ export function withScriptPriorities(
   config: Record<string, any> | null | undefined,
   priorities: ScriptPriorities | null | undefined
 ): Record<string, any> {
-  let next: Record<string, any> = { ...(config || {}) };
-  delete next.script_priorities;
-  for (const phase of SCRIPT_PHASES) {
-    const value = priorities?.[phase];
-    if (value !== undefined) next = withRequestScriptPriority(next, phase, value);
-  }
-  return next;
+  const next = withPriorityKey(config, null);
+  const merged = unwrapAppLogic<ScriptPriorities | null>(
+    appLogic.scriptChainWithPriorities(JSON.stringify(priorities ?? null))
+  );
+  return merged ? { ...next, script_priorities: merged } : next;
 }
 
 /** Editor sub-tab id (`ScriptEditorPane`) to settings phase. */
@@ -373,7 +320,5 @@ export function inheritedScriptListState(
  * value (so "-" or "-1" mid-typing survive), otherwise the stored value.
  */
 export function priorityInputText(draft: string | undefined, stored: number | undefined): string {
-  const value = stored ?? 0;
-  if (draft !== undefined && normalizePriority(draft) === value) return draft;
-  return String(value);
+  return appLogic.scriptChainPriorityInputText(draft, stored ?? undefined);
 }

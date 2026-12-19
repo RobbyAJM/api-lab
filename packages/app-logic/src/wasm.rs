@@ -735,3 +735,193 @@ pub fn script_dictionary_entry_label(signature: &str, recipe: bool) -> String {
 pub fn script_dictionary_scope(phases_json: &str, protocols_json: &str) -> String {
     bridge::editor::script_dictionary_scope(phases_json, protocols_json)
 }
+
+#[wasm_bindgen(js_name = responseFormatSize)]
+#[must_use]
+pub fn response_format_size(bytes: f64) -> String {
+    bridge::response::response_format_size(bytes)
+}
+
+#[wasm_bindgen(js_name = responseFormatElapsed)]
+#[must_use]
+pub fn response_format_elapsed(ms: f64) -> String {
+    bridge::response::response_format_elapsed(ms)
+}
+
+#[wasm_bindgen(js_name = responseStatusColors)]
+#[must_use]
+pub fn response_status_colors(code: f64) -> String {
+    bridge::response::response_status_colors(code)
+}
+
+#[wasm_bindgen(js_name = responseStatusBadge)]
+#[must_use]
+pub fn response_status_badge(protocol: &str, code: f64, status_text: &str) -> String {
+    bridge::response::response_status_badge(protocol, code, status_text)
+}
+
+#[wasm_bindgen(js_name = responseGrpcStatusLabel)]
+#[must_use]
+pub fn response_grpc_status_label(code: f64, raw_message: &str) -> String {
+    bridge::response::response_grpc_status_label(code, raw_message)
+}
+
+#[wasm_bindgen(js_name = responseFriendlyError)]
+#[must_use]
+pub fn response_friendly_error(error: &str, status_code: Option<f64>) -> String {
+    bridge::response::response_friendly_error(error, status_code)
+}
+
+#[wasm_bindgen(js_name = responseSubstituteVariables)]
+#[must_use]
+pub fn response_substitute_variables(text: &str, variables_json: &str) -> String {
+    bridge::response::response_substitute_variables(text, variables_json)
+}
+
+#[wasm_bindgen(js_name = responseAddressFromError)]
+#[must_use]
+pub fn response_address_from_error(raw: &str) -> String {
+    bridge::response::response_address_from_error(raw)
+}
+
+#[wasm_bindgen(js_name = responseTraceBody)]
+#[must_use]
+pub fn response_trace_body(input_json: &str) -> String {
+    bridge::response::response_trace_body(input_json)
+}
+
+#[wasm_bindgen(js_name = responseCopyTrace)]
+#[must_use]
+pub fn response_copy_trace(input_json: &str) -> String {
+    bridge::response::response_copy_trace(input_json)
+}
+
+#[wasm_bindgen(js_name = responseBodyBeforeScripts)]
+#[must_use]
+pub fn response_body_before_scripts(input_json: &str) -> String {
+    bridge::response::response_body_before_scripts(input_json)
+}
+
+#[wasm_bindgen(js_name = scriptChainFolderAncestry)]
+#[must_use]
+pub fn script_chain_folder_ancestry(folders_json: &str, folder_id: Option<String>) -> String {
+    bridge::script_chain::script_chain_folder_ancestry(folders_json, folder_id)
+}
+
+#[wasm_bindgen(js_name = scriptChainResolve)]
+#[must_use]
+pub fn script_chain_resolve(input_json: &str) -> String {
+    bridge::script_chain::script_chain_resolve(input_json)
+}
+
+#[wasm_bindgen(js_name = scriptChainResolveAll)]
+#[must_use]
+pub fn script_chain_resolve_all(input_json: &str) -> String {
+    bridge::script_chain::script_chain_resolve_all(input_json)
+}
+
+#[wasm_bindgen(js_name = scriptChainPreview)]
+#[must_use]
+pub fn script_chain_preview(input_json: &str) -> String {
+    bridge::script_chain::script_chain_preview(input_json)
+}
+
+#[wasm_bindgen(js_name = scriptChainNormalizePriority)]
+#[must_use]
+pub fn script_chain_normalize_priority(value_json: &str) -> String {
+    bridge::script_chain::script_chain_normalize_priority(value_json)
+}
+
+#[wasm_bindgen(js_name = scriptChainPriorities)]
+#[must_use]
+pub fn script_chain_priorities(config_json: &str) -> String {
+    bridge::script_chain::script_chain_priorities(config_json)
+}
+
+#[wasm_bindgen(js_name = scriptChainWithRequestPriority)]
+#[must_use]
+pub fn script_chain_with_request_priority(
+    config_json: &str,
+    phase_name: &str,
+    priority_json: &str,
+) -> String {
+    bridge::script_chain::script_chain_with_request_priority(config_json, phase_name, priority_json)
+}
+
+#[wasm_bindgen(js_name = scriptChainWithPriorities)]
+#[must_use]
+pub fn script_chain_with_priorities(priorities_json: &str) -> String {
+    bridge::script_chain::script_chain_with_priorities(priorities_json)
+}
+
+#[wasm_bindgen(js_name = scriptChainRequestScript)]
+#[must_use]
+pub fn script_chain_request_script(config_json: &str, phase_name: &str) -> String {
+    bridge::script_chain::script_chain_request_script(config_json, phase_name)
+}
+
+#[wasm_bindgen(js_name = scriptChainFormFromSettings)]
+#[must_use]
+pub fn script_chain_form_from_settings(settings_json: &str) -> String {
+    bridge::script_chain::script_chain_form_from_settings(settings_json)
+}
+
+#[wasm_bindgen(js_name = scriptChainBuildSettings)]
+#[must_use]
+pub fn script_chain_build_settings(form_json: &str) -> String {
+    bridge::script_chain::script_chain_build_settings(form_json)
+}
+
+#[wasm_bindgen(js_name = scriptChainPriorityInputText)]
+#[must_use]
+pub fn script_chain_priority_input_text(draft: Option<String>, stored: Option<f64>) -> String {
+    bridge::script_chain::script_chain_priority_input_text(draft, stored)
+}
+
+#[wasm_bindgen(js_name = sidebarFolderIdPath)]
+#[must_use]
+pub fn sidebar_folder_id_path(folders_json: &str, folder_id: Option<String>) -> String {
+    bridge::sidebar::sidebar_folder_id_path(folders_json, folder_id)
+}
+
+#[wasm_bindgen(js_name = sidebarRevealPlan)]
+#[must_use]
+pub fn sidebar_reveal_plan(
+    collection_id: &str,
+    folders_json: &str,
+    folder_id: Option<String>,
+) -> String {
+    bridge::sidebar::sidebar_reveal_plan(collection_id, folders_json, folder_id)
+}
+
+#[wasm_bindgen(js_name = sidebarValidateRename)]
+#[must_use]
+pub fn sidebar_validate_rename(value: &str, current_name: &str) -> String {
+    bridge::sidebar::sidebar_validate_rename(value, current_name)
+}
+
+#[wasm_bindgen(js_name = sidebarDuplicateName)]
+#[must_use]
+pub fn sidebar_duplicate_name(name: &str, sibling_names_json: &str, now: f64) -> String {
+    bridge::sidebar::sidebar_duplicate_name(name, sibling_names_json, now)
+}
+
+#[wasm_bindgen(js_name = sidebarDuplicatePlacement)]
+#[must_use]
+pub fn sidebar_duplicate_placement(
+    siblings_json: &str,
+    original_id: &str,
+    copy_name: &str,
+) -> String {
+    bridge::sidebar::sidebar_duplicate_placement(siblings_json, original_id, copy_name)
+}
+
+#[wasm_bindgen(js_name = sidebarBreadcrumbMenu)]
+#[must_use]
+pub fn sidebar_breadcrumb_menu(
+    segment_json: &str,
+    folders_json: &str,
+    endpoint_folder_id: Option<String>,
+) -> String {
+    bridge::sidebar::sidebar_breadcrumb_menu(segment_json, folders_json, endpoint_folder_id)
+}

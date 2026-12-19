@@ -7,6 +7,9 @@
 
 pub mod editor;
 pub mod fix;
+pub mod response;
+pub mod script_chain;
+pub mod sidebar;
 pub mod workflow;
 
 use serde::de::DeserializeOwned;
