@@ -60,6 +60,9 @@ const FOLDERS: CollectionFolder[] = [
   folder('f-other', 'Other'),
 ];
 
+// Reveal, rename, duplicate and breadcrumb-menu rules are tested in packages/app-logic/src/sidebar;
+// here: the TS-only helpers and the wrappers (folder kinds decided in TS, JSON round trip).
+
 /* ------------------------------- keys -------------------------------- */
 
 test('sidebarItemKey / parseSidebarItemKey round-trip', () => {
@@ -146,13 +149,6 @@ test('resolveFolderIdPath: empty for unknown/missing input', () => {
   assert.deepEqual(resolveFolderIdPath(undefined, 'f-auth'), []);
 });
 
-test('resolveFolderIdPath: survives parent cycles and dangling parents', () => {
-  const cyclic = [folder('a', 'A', 'b'), folder('b', 'B', 'a')];
-  assert.deepEqual(resolveFolderIdPath(cyclic, 'a'), ['b', 'a']);
-  const dangling = [folder('x', 'X', 'missing')];
-  assert.deepEqual(resolveFolderIdPath(dangling, 'x'), ['x']);
-});
-
 test('planSidebarReveal: clicking AuthAPI expands collection, NuTrade and AuthAPI, selects AuthAPI', () => {
   const plan = planSidebarReveal('c1', FOLDERS, 'f-auth');
   assert.deepEqual(plan.expandKeys, ['collection:c1', 'folder:f-nutrade', 'folder:f-auth']);
@@ -168,20 +164,8 @@ test('planSidebarReveal: applying the plan after Collapse All makes AuthAPI chil
   assert.equal(isNodeExpanded(s, 'folder:f-auth-v2'), false);
 });
 
-test('planSidebarReveal: intermediate segment (NuTrade) only expands down to it', () => {
-  const plan = planSidebarReveal('c1', FOLDERS, 'f-nutrade');
-  assert.deepEqual(plan.expandKeys, ['collection:c1', 'folder:f-nutrade']);
-  assert.equal(plan.selectKey, 'folder:f-nutrade');
-});
-
 test('planSidebarReveal: collection segment selects the collection', () => {
   const plan = planSidebarReveal('c1', FOLDERS, null);
-  assert.deepEqual(plan.expandKeys, ['collection:c1']);
-  assert.equal(plan.selectKey, 'collection:c1');
-});
-
-test('planSidebarReveal: unknown folder falls back to the collection', () => {
-  const plan = planSidebarReveal('c1', FOLDERS, 'ghost');
   assert.deepEqual(plan.expandKeys, ['collection:c1']);
   assert.equal(plan.selectKey, 'collection:c1');
 });
@@ -190,10 +174,6 @@ test('planSidebarReveal: unknown folder falls back to the collection', () => {
 
 test('validateItemRename: trims and reports change', () => {
   assert.deepEqual(validateItemRename('  Login v2 ', 'Login'), { ok: true, name: 'Login v2', changed: true });
-});
-
-test('validateItemRename: same name (after trim) is a no-op', () => {
-  assert.deepEqual(validateItemRename(' Login ', 'Login'), { ok: true, name: 'Login', changed: false });
 });
 
 test('validateItemRename: rejects empty and whitespace-only names', () => {
@@ -235,23 +215,6 @@ test('buildDuplicateName: first copy', () => {
   assert.equal(buildDuplicateName('Login', ['Login', 'Logout']), 'Login (copy)');
 });
 
-test('buildDuplicateName: increments when copies exist', () => {
-  assert.equal(buildDuplicateName('Login', ['Login', 'Login (copy)']), 'Login (copy 2)');
-  assert.equal(
-    buildDuplicateName('Login', ['Login', 'Login (copy)', 'Login (copy 2)']),
-    'Login (copy 3)'
-  );
-});
-
-test('buildDuplicateName: duplicating a copy reuses the base name', () => {
-  assert.equal(buildDuplicateName('Login (copy)', ['Login', 'Login (copy)']), 'Login (copy 2)');
-  assert.equal(buildDuplicateName('Login (copy 2)', ['Login (copy 2)']), 'Login (copy)');
-});
-
-test('buildDuplicateName: blank names get a fallback', () => {
-  assert.equal(buildDuplicateName('   ', []), 'Untitled (copy)');
-});
-
 test('compareEndpointOrder: sort_order then name', () => {
   const list = [ep('b', 'B', 1), ep('a', 'A', 1), ep('z', 'Z', 0)].sort(compareEndpointOrder);
   assert.deepEqual(list.map((e) => e.id), ['z', 'a', 'b']);
@@ -266,21 +229,6 @@ function orderWithCopy(siblings: Endpoint[], originalId: string, copyName: strin
   const copy = ep('copy', copyName, plan.sortOrder);
   return { plan, ids: [...updated, copy].sort(compareEndpointOrder).map((e) => e.id) };
 }
-
-test('planDuplicatePlacement: default sort_order 0, name ordering already places copy after original', () => {
-  const siblings = [ep('login', 'Login'), ep('logout', 'Logout'), ep('me', 'Me')];
-  const { plan, ids } = orderWithCopy(siblings, 'login', 'Login (copy)');
-  assert.deepEqual(plan.siblingUpdates, []);
-  assert.equal(plan.sortOrder, 0);
-  assert.deepEqual(ids, ['login', 'copy', 'logout', 'me']);
-});
-
-test('planDuplicatePlacement: keeps non-zero sort_order buckets without touching siblings', () => {
-  const siblings = [ep('a', 'Alpha', 2), ep('login', 'Login', 4), ep('next', 'Next', 4), ep('z', 'Zed', 9)];
-  const { plan, ids } = orderWithCopy(siblings, 'login', 'Login (copy)');
-  assert.deepEqual(plan, { sortOrder: 4, siblingUpdates: [] });
-  assert.deepEqual(ids, ['a', 'login', 'copy', 'next', 'z']);
-});
 
 test('planDuplicatePlacement: renumbers siblings when no free slot exists', () => {
   const siblings = [ep('login', 'Login', 0), ep('login-a', 'Login (a)', 0), ep('next', 'Next', 1)];
@@ -371,14 +319,6 @@ test('breadcrumb menu: reflection collection shows Sync Reflection then Settings
   assert.deepEqual(items[0].action, { type: 'sync-reflection', folderId: 'f-rf' });
 });
 
-test('breadcrumb menu: mixed collection lists both sync actions', () => {
-  const items = resolveBreadcrumbMenuItems(
-    { kind: 'collection', collectionId: 'c1' },
-    [SWAGGER_ROOT, REFLECT_ROOT]
-  );
-  assert.deepEqual(items.map((i) => i.id), ['sync-swagger', 'sync-reflection', 'settings']);
-});
-
 test('breadcrumb menu: sync targets the root folder on the endpoint path', () => {
   const items = resolveBreadcrumbMenuItems(
     { kind: 'collection', collectionId: 'c1' },
@@ -422,17 +362,6 @@ test('breadcrumb menu: folder segment shows Settings for the right dialog', () =
     [REFLECT_ROOT]
   );
   assert.deepEqual(rf[0].action, { type: 'folder-settings', variant: 'reflection', folderId: 'f-rf' });
-});
-
-test('breadcrumb menu: unknown folder yields no menu', () => {
-  assert.deepEqual(
-    resolveBreadcrumbMenuItems({ kind: 'folder', collectionId: 'c1', folderId: 'ghost' }, FOLDERS),
-    []
-  );
-  assert.deepEqual(
-    resolveBreadcrumbMenuItems({ kind: 'folder', collectionId: 'c1', folderId: 'f-auth' }, null),
-    []
-  );
 });
 
 /* ------------------------------ styles ------------------------------- */

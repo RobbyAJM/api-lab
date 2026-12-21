@@ -1,162 +1,65 @@
+// Glue tests plus the recipe examples run against real Web Crypto. The dictionary content,
+// filtering, Markdown and its sync with the completion catalog are tested in Rust
+// (packages/app-logic/src/editor/tests.rs).
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  SCRIPT_DICTIONARY,
-  SCRIPT_DICTIONARY_LIMITS,
-  SCRIPT_PHASES,
-  SCRIPT_PROTOCOLS,
   allScriptDictionaryEntries,
   filterScriptDictionary,
-  isScriptDictionaryShortcut,
-  scriptDictionaryShortcutAction,
-  scriptDictionaryEntryLabel,
   formatScriptScope,
-  matchesScriptDictionaryEntry,
+  getScriptDictionary,
+  isScriptDictionaryShortcut,
+  scriptDictionaryEntryLabel,
   scriptDictionaryEntryToMarkdown,
   scriptDictionarySectionToMarkdown,
+  scriptDictionaryShortcutAction,
   scriptDictionaryToMarkdown,
+  SCRIPT_PHASES,
+  SCRIPT_PROTOCOLS,
 } from './scriptDictionary.ts';
-import { BUILTIN_SCRIPT_COMPLETIONS } from './scriptCompletions.ts';
 
-/**
- * Scripts v2 APIs documented in the dictionary before `scriptCompletions.ts` offers them.
- * Remove each path here once its completion entry lands; the last test fails on stale items.
- */
-const UPCOMING_NOT_IN_COMPLETIONS: readonly string[] = [];
-
+const dictionary = getScriptDictionary();
 const entries = allScriptDictionaryEntries();
-const documentedPaths = new Set(entries.flatMap((e) => e.paths));
-const catalogPaths = new Set(BUILTIN_SCRIPT_COMPLETIONS.map((e) => e.path));
 
-test('every entry has an id, signature, description, example, phases and protocols', () => {
+test('the dictionary loads once, with typed sections and entries', () => {
+  assert.equal(getScriptDictionary(), dictionary);
+  assert.equal(dictionary[0].id, 'basics');
+  assert.ok(dictionary[0].notes!.length >= 5);
   assert.ok(entries.length > 40);
-  for (const e of entries) {
-    assert.ok(e.id.trim(), `entry without id: ${e.signature}`);
-    assert.ok(e.signature.trim(), `${e.id}: empty signature`);
-    assert.ok(e.description.trim(), `${e.id}: empty description`);
-    assert.ok(e.example.trim(), `${e.id}: empty example`);
-    assert.ok(e.phases.length > 0, `${e.id}: no phases`);
-    assert.ok(e.protocols.length > 0, `${e.id}: no protocols`);
-    for (const p of e.phases) assert.ok(SCRIPT_PHASES.includes(p), `${e.id}: unknown phase ${p}`);
-    for (const p of e.protocols) assert.ok(SCRIPT_PROTOCOLS.includes(p), `${e.id}: unknown protocol ${p}`);
-  }
+  const payload = entries.find((e) => e.id === 'pm.request.payload')!;
+  assert.deepEqual(payload.protocols, ['grpc']);
+  assert.ok(payload.paths.includes('pm.request.payload'));
+  assert.ok(entries.some((e) => e.kind === 'recipe'));
+  assert.ok(!entries.some((e) => 'kind' in e && e.kind !== 'recipe'));
 });
 
-test('entry and section ids are unique', () => {
-  const ids = entries.map((e) => e.id);
-  assert.equal(new Set(ids).size, ids.length);
-  const sectionIds = SCRIPT_DICTIONARY.map((s) => s.id);
-  assert.equal(new Set(sectionIds).size, sectionIds.length);
-});
-
-test('dictionary covers the execution order, every phase and complete examples per phase', () => {
-  const order = SCRIPT_DICTIONARY.find((s) => s.id === 'basics');
-  assert.ok(order?.notes && order.notes.length >= 5);
-  const recipes = entries.filter((e) => e.kind === 'recipe');
-  for (const phase of SCRIPT_PHASES) {
-    assert.ok(entries.some((e) => e.phases.includes(phase)), `no entries for ${phase}`);
-    assert.ok(recipes.some((e) => e.phases.includes(phase)), `no example for ${phase}`);
-  }
-});
-
-test('scope line omits parts that cover every phase / protocol', () => {
-  assert.equal(formatScriptScope({ phases: SCRIPT_PHASES, protocols: SCRIPT_PROTOCOLS }), '');
-  assert.equal(formatScriptScope({ phases: ['before-response'], protocols: SCRIPT_PROTOCOLS }), 'Before Response');
-  assert.equal(formatScriptScope({ phases: SCRIPT_PHASES, protocols: ['grpc'] }), 'gRPC');
-  assert.equal(formatScriptScope({ phases: ['pre', 'workflow'], protocols: ['http'] }), 'Pre Request, Workflow · HTTP');
-});
-
-test('method index label is the bare API name', () => {
-  assert.equal(scriptDictionaryEntryLabel({ signature: 'pm.variables.get(key: string): string | undefined' }), 'pm.variables.get');
-  assert.equal(scriptDictionaryEntryLabel({ signature: 'pm.request.body = string | object' }), 'pm.request.body');
-  assert.equal(scriptDictionaryEntryLabel({ signature: 'pm.context: Record<string, any>' }), 'pm.context');
-  assert.equal(scriptDictionaryEntryLabel({ signature: 'Workflow: carry a cursor', kind: 'recipe' }), 'Workflow: carry a cursor');
-});
-
-test('descriptions, section intros and notes stay short enough to read', () => {
-  const { description, note } = SCRIPT_DICTIONARY_LIMITS;
-  for (const s of SCRIPT_DICTIONARY) {
-    assert.ok(s.description.length <= description, `${s.id} intro is ${s.description.length} chars`);
-    for (const n of s.notes ?? []) assert.ok(n.length <= note, `${s.id} note is ${n.length} chars: ${n}`);
-  }
-  for (const e of entries) {
-    assert.ok(e.description.length <= description, `${e.id} description is ${e.description.length} chars`);
-  }
-});
-
-test('filter by protocol drops entries of the other protocol only', () => {
-  const grpc = filterScriptDictionary({ protocol: 'grpc' }).flatMap((s) => s.entries);
-  assert.ok(grpc.some((e) => e.id === 'pm.request.payload'));
-  assert.ok(grpc.some((e) => e.id === 'pm.test'));
-  assert.ok(!grpc.some((e) => e.id === 'pm.request.body.update'));
-  const http = filterScriptDictionary({ protocol: 'http' }).flatMap((s) => s.entries);
-  assert.ok(!http.some((e) => e.id === 'pm.request.payload'));
-});
-
-test('text filter is case-insensitive, matches every term and drops empty sections', () => {
-  const sections = filterScriptDictionary({ query: 'UPSERT headers' });
-  const ids = sections.flatMap((s) => s.entries.map((e) => e.id));
-  assert.ok(ids.includes('pm.request.headers.upsert'));
-  assert.ok(ids.includes('pm.response.headers.upsert'));
-  assert.ok(sections.every((s) => s.entries.length > 0));
+test('filtering returns the loaded sections and entries', () => {
+  const grpc = filterScriptDictionary({ protocol: 'grpc' });
+  const basics = grpc.find((s) => s.id === 'basics');
+  assert.equal(basics, dictionary[0], 'notes-only sections are kept whole');
+  const ids = grpc.flatMap((s) => s.entries.map((e) => e.id));
+  assert.ok(ids.includes('pm.request.payload') && !ids.includes('pm.request.body.update'));
+  const hit = filterScriptDictionary({ query: 'UPSERT headers' }).flatMap((s) => s.entries);
+  assert.ok(hit.length > 0 && hit.every((e) => entries.includes(e)));
   assert.deepEqual(filterScriptDictionary({ query: 'zzzz-no-such-thing' }), []);
+  assert.equal(filterScriptDictionary({}).length, dictionary.length);
 });
 
-test('basics section stays visible without a query and matches its prose', () => {
-  assert.ok(filterScriptDictionary({}).some((s) => s.id === 'basics'));
-  assert.ok(filterScriptDictionary({ query: 'priority' }).some((s) => s.id === 'basics'));
-  assert.ok(!filterScriptDictionary({ query: 'toObject' }).some((s) => s.id === 'basics'));
-});
-
-test('combined filters', () => {
-  const entry = entries.find((e) => e.id === 'pm.request.payload')!;
-  assert.equal(matchesScriptDictionaryEntry(entry, { protocol: 'grpc', query: 'payload' }), true);
-  assert.equal(matchesScriptDictionaryEntry(entry, { protocol: 'http' }), false);
-  assert.equal(matchesScriptDictionaryEntry(entry, { protocol: 'all' }), true);
-});
-
-test('markdown contains every signature, description and example', () => {
-  const md = scriptDictionaryToMarkdown();
-  assert.ok(md.startsWith('# API Lab Script Dictionary'));
-  for (const section of SCRIPT_DICTIONARY) assert.ok(md.includes(`## ${section.title}`), section.title);
-  for (const e of entries) {
-    assert.ok(md.includes(e.signature), `missing signature ${e.signature}`);
-    assert.ok(md.includes(e.description), `missing description of ${e.id}`);
-    assert.ok(md.includes(e.example), `missing example of ${e.id}`);
-  }
-});
-
-test('markdown code fences are balanced and survive backticks in examples', () => {
-  const entry = entries.find((e) => e.example.includes('`'))!;
-  assert.ok(entry, 'expected an example containing a template literal');
-  const md = scriptDictionaryEntryToMarkdown({ ...entry, example: 'const s = ```x```;' });
+test('labels, scope and Markdown go through the bridge', () => {
+  assert.equal(scriptDictionaryEntryLabel({ signature: 'pm.variables.get(key: string)' }), 'pm.variables.get');
+  assert.equal(scriptDictionaryEntryLabel({ signature: 'Workflow: carry a cursor', kind: 'recipe' }), 'Workflow: carry a cursor');
+  assert.equal(formatScriptScope({ phases: SCRIPT_PHASES, protocols: SCRIPT_PROTOCOLS }), '');
+  assert.equal(formatScriptScope({ phases: ['pre', 'workflow'], protocols: ['http'] }), 'Pre Request, Workflow · HTTP');
+  const entry = entries.find((e) => e.id === 'pm.test')!;
+  const md = scriptDictionaryEntryToMarkdown({ ...entry, example: 'const s = ```x```;' }, 4);
+  assert.ok(md.startsWith('#### `pm.test'));
   assert.match(md, /^````js$/m);
-  assert.match(md, /^````$/m);
-  const fences = scriptDictionaryToMarkdown().match(/^`{3,}/gm) ?? [];
-  assert.equal(fences.length % 2, 0);
-});
-
-test('section markdown lists phases and protocols per entry', () => {
-  const section = SCRIPT_DICTIONARY.find((s) => s.id === 'request')!;
-  const md = scriptDictionarySectionToMarkdown(section);
-  assert.match(md, /^## Request$/m);
-  assert.match(md, /^### `pm\.request\.payload/m);
-  assert.match(md, /Protocols: gRPC\./);
-  assert.match(md, /Phases: Pre Request, Before Response, After Response, Workflow\./);
-});
-
-test('every scriptCompletions catalog path has a dictionary entry', () => {
-  const missing = [...catalogPaths].filter((p) => !documentedPaths.has(p));
-  assert.deepEqual(missing, [], `add dictionary entries (paths) for: ${missing.join(', ')}`);
-});
-
-test('every documented pm.* path exists in scriptCompletions or is an allow-listed upcoming API', () => {
-  const extra = [...documentedPaths].filter(
-    (p) => p.startsWith('pm') && !catalogPaths.has(p) && !UPCOMING_NOT_IN_COMPLETIONS.includes(p)
-  );
-  assert.deepEqual(extra, [], `unknown pm paths documented: ${extra.join(', ')}`);
-  const stale = UPCOMING_NOT_IN_COMPLETIONS.filter((p) => catalogPaths.has(p) || !documentedPaths.has(p));
-  assert.deepEqual(stale, [], `remove from UPCOMING_NOT_IN_COMPLETIONS: ${stale.join(', ')}`);
+  const request = scriptDictionarySectionToMarkdown(dictionary.find((s) => s.id === 'request')!);
+  assert.match(request, /^## Request$/m);
+  assert.match(request, /^### `pm\.request\.payload/m);
+  const all = scriptDictionaryToMarkdown();
+  assert.ok(all.startsWith('# API Lab Script Dictionary'));
+  assert.ok(all.includes(md.split('\n')[4]), 'entry description');
 });
 
 test('F1 without modifiers is the dictionary shortcut', () => {
@@ -165,29 +68,8 @@ test('F1 without modifiers is the dictionary shortcut', () => {
   assert.equal(isScriptDictionaryShortcut({ key: 'F2' }), false);
 });
 
-const encryptionSection = SCRIPT_DICTIONARY.find((sec) => sec.id === 'recipe-encrypted-payloads')!;
+const encryptionSection = dictionary.find((sec) => sec.id === 'recipe-encrypted-payloads')!;
 const recipeCode = (id: string) => encryptionSection.entries.find((e) => e.id === id)!.example;
-
-test('encrypted payloads recipe is documented with global-script priorities', () => {
-  assert.ok(encryptionSection);
-  const prose = [encryptionSection.description, ...(encryptionSection.notes ?? [])].join('\n');
-  assert.match(prose, /-100/);
-  assert.match(prose, /priority \(e\.g\. 100\)/);
-  assert.match(prose, /Negative priorities are allowed/);
-  assert.ok(SCRIPT_DICTIONARY.some((sec) => sec.id === 'web-apis'));
-  for (const id of ['pm.context', 'pm.variables.replaceIn', 'web.crypto.subtle', 'web.base64']) {
-    assert.ok(entries.some((e) => e.id === id), id);
-  }
-});
-
-test('Copy all as Markdown contains the encryption recipe verbatim', () => {
-  const md = scriptDictionaryToMarkdown();
-  assert.ok(md.includes('## Encrypted payloads'));
-  for (const entry of encryptionSection.entries) {
-    assert.ok(md.includes('```js\n' + entry.example + '\n```'), `recipe ${entry.id} not verbatim`);
-  }
-  for (const note of encryptionSection.notes ?? []) assert.ok(md.includes(note));
-});
 
 // ---------------------------------------------------------------------------
 // Generic crypto recipes executed against real Web Crypto with a mock `pm`.

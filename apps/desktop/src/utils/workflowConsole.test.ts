@@ -1,8 +1,9 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import type { WorkflowStepTrace } from './workflowRunner.ts';
+// Status summaries, byte sizes, header rows, Vars rows and the auto-open decision are
+// computed in Rust (packages/app-logic/src/workflow); see workflowBridge.test.ts.
 import {
-  buildConsoleVariableRows,
   buildStepCopyPayload,
   clampConsoleHeight,
   CONSOLE_DEFAULT_HEIGHT,
@@ -10,16 +11,11 @@ import {
   CONSOLE_MIN_HEIGHT,
   filterTimelineSteps,
   findPrimaryFailedStep,
-  formatBytes,
   formatStepRequestBody,
   formatStepResponseBody,
   getDefaultStepDetailTab,
   getStepAssertionItems,
-  getStepHeaderEntries,
-  getStepRequestHeaderEntries,
-  getStepStatusSummary,
   orderTimelineSteps,
-  resolveConsoleFailureAutoOpen,
 } from './workflowConsole.ts';
 
 function makeStep(overrides: Partial<WorkflowStepTrace> = {}): WorkflowStepTrace {
@@ -79,7 +75,7 @@ describe('workflowConsole', () => {
     assert.equal(onlyFailed[0].step.id, 'step_2');
   });
 
-  it('identifies the chronologically earliest failing step and deduplicates auto-open per run', () => {
+  it('identifies the chronologically earliest failing step', () => {
     // Newest-first: downstream Display failed after root HTTP node failed
     const steps = [
       makeStep({ id: 'step_display', nodeType: 'display', status: 'failed', error: 'Upstream error' }),
@@ -88,65 +84,9 @@ describe('workflowConsole', () => {
     ];
 
     assert.equal(findPrimaryFailedStep(steps)?.id, 'step_http');
-
-    // Idle run never auto-opens
-    assert.deepEqual(
-      resolveConsoleFailureAutoOpen(
-        { runId: null, mode: 'test', status: 'idle', steps: [] },
-        null
-      ),
-      { shouldOpen: false, autoOpenKey: null, failedStepId: null }
-    );
-
-    // Passing run never auto-opens
-    assert.deepEqual(
-      resolveConsoleFailureAutoOpen(
-        { runId: 'run_ok', mode: 'test', status: 'passed', steps: [makeStep()] },
-        null
-      ),
-      { shouldOpen: false, autoOpenKey: null, failedStepId: null }
-    );
-
-    // First failure in test run opens console and focuses root failing step
-    const first = resolveConsoleFailureAutoOpen(
-      { runId: 'run_fail_1', mode: 'test', status: 'failed', steps },
-      null
-    );
-    assert.equal(first.shouldOpen, true);
-    assert.equal(first.failedStepId, 'step_http');
-    assert.equal(first.autoOpenKey, 'run:run_fail_1');
-
-    // Same test run does not re-open if user dismissed it
-    const repeat = resolveConsoleFailureAutoOpen(
-      { runId: 'run_fail_1', mode: 'test', status: 'failed', steps },
-      first.autoOpenKey
-    );
-    assert.equal(repeat.shouldOpen, false);
-
-    // Next test run opens again
-    const nextRun = resolveConsoleFailureAutoOpen(
-      { runId: 'run_fail_2', mode: 'test', status: 'failed', steps },
-      first.autoOpenKey
-    );
-    assert.equal(nextRun.shouldOpen, true);
-
-    // Live mode opens for each new failed step id
-    const live1 = resolveConsoleFailureAutoOpen(
-      { runId: 'live_1', mode: 'live', status: 'running', steps: [steps[1]] },
-      null
-    );
-    assert.equal(live1.shouldOpen, true);
-    assert.equal(live1.failedStepId, 'step_http');
-
-    const live2 = resolveConsoleFailureAutoOpen(
-      { runId: 'live_1', mode: 'live', status: 'running', steps },
-      live1.autoOpenKey
-    );
-    assert.equal(live2.shouldOpen, true);
-    assert.equal(live2.failedStepId, 'step_display');
   });
 
-  it('formats HTTP JSON response body, headers, status summary, and copy payload', () => {
+  it('formats HTTP JSON response body and copy payload', () => {
     const step = makeStep({
       status: 'failed',
       durationMs: 245,
@@ -181,26 +121,12 @@ describe('workflowConsole', () => {
       logs: ['[Pre] attached token', '[Post] received 500'],
     });
 
-    const summary = getStepStatusSummary(step);
-    assert.equal(summary.statusLabel, 'FAILED');
-    assert.equal(summary.statusCodeLabel, '500 Internal Server Error');
-    assert.equal(summary.tone, 'fail');
-    assert.equal(summary.durationLabel, '238ms');
-    assert.equal(summary.sizeLabel, '2.0 KB');
-
     const body = formatStepResponseBody(step);
     assert.equal(body.label, 'Response');
     assert.equal(body.format, 'json');
     assert.equal(body.isJson, true);
     assert.equal(body.isEmpty, false);
     assert.match(body.text, /"DB_TIMEOUT"/);
-
-    const headers = getStepHeaderEntries(step.output);
-    assert.deepEqual(headers, [
-      ['content-type', 'application/json'],
-      ['set-cookie', 'a=1, b=2'],
-      ['x-trace-id', 'abc-123'],
-    ]);
 
     assert.equal(getDefaultStepDetailTab(step), 'response');
     assert.match(buildStepCopyPayload(step, 'response'), /DB_TIMEOUT/);
@@ -222,8 +148,6 @@ describe('workflowConsole', () => {
         body_text: '{"detail":"upstream down"}',
       },
     });
-    assert.equal(getStepStatusSummary(grpcStep).statusCodeLabel, 'gRPC 14 UNAVAILABLE');
-    assert.deepEqual(getStepHeaderEntries(grpcStep.output), [['grpc-status', '14']]);
     assert.equal(formatStepResponseBody(grpcStep).isJson, true);
 
     const fixStep = makeStep({
@@ -268,9 +192,6 @@ describe('workflowConsole', () => {
     });
     assert.equal(getStepAssertionItems(displayStep).length, 1);
     assert.equal(getStepAssertionItems(displayStep)[0].name, 'Status is 200');
-    assert.equal(formatBytes(512), '512 B');
-    assert.equal(formatBytes(1024 * 1024 * 1.5), '1.50 MB');
-    assert.equal(formatBytes(undefined), null);
 
     // HTML detection & formatting for syntax highlighting
     const htmlStep = makeStep({
@@ -318,10 +239,6 @@ describe('workflowConsole', () => {
       },
     });
 
-    assert.deepEqual(getStepRequestHeaderEntries(httpStep.request), [
-      ['Content-Type', 'application/json'],
-      ['Idempotency-Key', 'uuid-123'],
-    ]);
     const reqBody = formatStepRequestBody(httpStep.request);
     assert.equal(reqBody.format, 'json');
     assert.equal(reqBody.isEmpty, false);
@@ -345,10 +262,6 @@ describe('workflowConsole', () => {
         payload: { qty: 3 },
       },
     });
-    assert.deepEqual(getStepRequestHeaderEntries(grpcStep.request), [
-      ['authorization', 'Bearer tok'],
-      ['x-idem', 'g-1'],
-    ]);
     const grpcReqBody = formatStepRequestBody(grpcStep.request);
     assert.equal(grpcReqBody.format, 'json');
     assert.match(grpcReqBody.text, /"qty": 3/);
@@ -367,60 +280,5 @@ describe('workflowConsole', () => {
     assert.equal(fixReqBody.format, 'text');
     assert.equal(fixReqBody.text, '35=D|55=XAUUSD|38=10');
     assert.equal(buildStepCopyPayload(fixStep, 'request'), '35=D|55=XAUUSD|38=10');
-  });
-
-  it('builds sorted and filtered Console Vars rows distinguishing ENV vs LOCAL scopes', () => {
-    const vars = {
-      Z_LOCAL: '1',
-      A_LOCAL: '2',
-      IDEMPOTENCY_KEY: 'uuid-9',
-      AUTH_TOKEN: 'jwt-1',
-    };
-    const entries = {
-      IDEMPOTENCY_KEY: {
-        key: 'IDEMPOTENCY_KEY',
-        value: 'uuid-9',
-        scope: 'environment' as const,
-        source: 'Pre-script · Create Order',
-        syncedToEnvironment: true,
-      },
-      AUTH_TOKEN: {
-        key: 'AUTH_TOKEN',
-        value: 'jwt-1',
-        scope: 'environment' as const,
-        source: 'Post-script · Login',
-        syncedToEnvironment: false,
-      },
-      Z_LOCAL: {
-        key: 'Z_LOCAL',
-        value: '1',
-        scope: 'local' as const,
-        source: 'Extract · Login',
-      },
-    };
-
-    const allRows = buildConsoleVariableRows(vars, entries, 'all');
-    // ENV rows sorted first alphabetically, then LOCAL rows alphabetically
-    assert.deepEqual(
-      allRows.map((r) => [r.key, r.scope, r.source, r.syncedToEnvironment]),
-      [
-        ['AUTH_TOKEN', 'environment', 'Post-script · Login', false],
-        ['IDEMPOTENCY_KEY', 'environment', 'Pre-script · Create Order', true],
-        ['A_LOCAL', 'local', 'Workflow', undefined],
-        ['Z_LOCAL', 'local', 'Extract · Login', undefined],
-      ]
-    );
-
-    const envOnly = buildConsoleVariableRows(vars, entries, 'environment');
-    assert.deepEqual(
-      envOnly.map((r) => r.key),
-      ['AUTH_TOKEN', 'IDEMPOTENCY_KEY']
-    );
-
-    const localOnly = buildConsoleVariableRows(vars, entries, 'local');
-    assert.deepEqual(
-      localOnly.map((r) => r.key),
-      ['A_LOCAL', 'Z_LOCAL']
-    );
   });
 });

@@ -1,4 +1,5 @@
 import type { WorkflowRunMode, WorkflowRunStatus } from '@api-lab/api-types';
+import { appLogic, unwrapAppLogic } from './appLogic.ts';
 import {
   detectResponseFormat,
   formatResponseBody,
@@ -182,46 +183,19 @@ export function resolveConsoleFailureAutoOpen(
   },
   lastAutoOpenedKey: string | null
 ): ConsoleFailureAutoOpenDecision {
-  if (runtime.status === 'idle') {
-    return { shouldOpen: false, autoOpenKey: null, failedStepId: null };
-  }
-
-  const rootFailed = findPrimaryFailedStep(runtime.steps);
-  const newestFailed = runtime.steps.find((s) => s.status === 'failed') ?? null;
-  const runFailed = runtime.status === 'failed' || runtime.status === 'error';
-
-  if (!runFailed && !rootFailed) {
-    return { shouldOpen: false, autoOpenKey: null, failedStepId: null };
-  }
-
-  const targetStep = runtime.mode === 'live' ? newestFailed ?? rootFailed : rootFailed;
-  const autoOpenKey =
-    runtime.mode === 'live'
-      ? `live:${targetStep?.id ?? runtime.runId ?? runtime.startedAt ?? 'fail'}`
-      : `run:${runtime.runId ?? runtime.startedAt ?? targetStep?.id ?? 'fail'}`;
-
-  if (autoOpenKey === lastAutoOpenedKey) {
-    return {
-      shouldOpen: false,
-      autoOpenKey,
-      failedStepId: targetStep?.id ?? null,
-    };
-  }
-
-  return {
-    shouldOpen: true,
-    autoOpenKey,
-    failedStepId: targetStep?.id ?? null,
-  };
+  const { runId, startedAt, mode, status } = runtime;
+  return unwrapAppLogic(
+    appLogic.workflowFailureAutoOpen(
+      JSON.stringify({
+        runtime: { runId, startedAt, mode, status, steps: runtime.steps.map(({ id, status }) => ({ id, status })) },
+        lastKey: lastAutoOpenedKey,
+      })
+    )
+  );
 }
 
 export function formatBytes(bytes?: number): string | null {
-  if (bytes === undefined || bytes === null || !Number.isFinite(bytes) || bytes < 0) {
-    return null;
-  }
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  return unwrapAppLogic(appLogic.workflowFormatBytes(typeof bytes === 'number' ? bytes : NaN));
 }
 
 export interface StepStatusSummary {
@@ -232,70 +206,33 @@ export interface StepStatusSummary {
   sizeLabel: string | null;
 }
 
+/** The step output fields the Rust side reads (bodies stay here). */
+export function slimStepOutput(output: WorkflowNodeOutput | undefined) {
+  if (!output) return undefined;
+  const { protocol, status_code, status_text, status_message, response_time_ms, response_size_bytes, error } =
+    output;
+  return { protocol, status_code, status_text, status_message, response_time_ms, response_size_bytes, error };
+}
+
 export function getStepStatusSummary(step: WorkflowStepTrace): StepStatusSummary {
-  const out = step.output;
-  let statusCodeLabel: string | null = null;
-
-  if (out) {
-    if (out.protocol === 'http' && out.status_code !== undefined) {
-      statusCodeLabel = `${out.status_code}${out.status_text ? ` ${out.status_text}` : ''}`;
-    } else if (out.protocol === 'grpc' && out.status_code !== undefined) {
-      statusCodeLabel = `gRPC ${out.status_code}${out.status_message ? ` ${out.status_message}` : ''}`;
-    } else if (out.protocol === 'fix' && out.status_text) {
-      statusCodeLabel = out.status_text;
-    } else if (out.status_text) {
-      statusCodeLabel = out.status_text;
-    }
-  }
-
-  const tone: StepStatusSummary['tone'] =
-    step.status === 'passed'
-      ? 'pass'
-      : step.status === 'failed'
-      ? 'fail'
-      : 'neutral';
-
-  const durationMs = out?.response_time_ms ?? step.durationMs;
-  const durationLabel = `${Math.max(0, Math.round(durationMs))}ms`;
-  const sizeLabel = formatBytes(out?.response_size_bytes);
-
-  return {
-    statusLabel: step.status.toUpperCase(),
-    statusCodeLabel,
-    tone,
-    durationLabel,
-    sizeLabel,
-  };
+  const { status, durationMs } = step;
+  return unwrapAppLogic(
+    appLogic.workflowStepStatus(JSON.stringify({ status, durationMs, output: slimStepOutput(step.output) }))
+  );
 }
 
 export function getStepHeaderEntries(
   output?: WorkflowNodeOutput
 ): Array<[string, string]> {
-  if (!output) return [];
-  const source = output.headers ?? output.metadata;
-  if (!source || typeof source !== 'object') return [];
-
-  return Object.entries(source)
-    .map(([key, value]): [string, string] => [
-      key,
-      Array.isArray(value) ? value.join(', ') : String(value ?? ''),
-    ])
-    .sort((a, b) => a[0].localeCompare(b[0]));
+  const source = output && { headers: output.headers, metadata: output.metadata };
+  return unwrapAppLogic(appLogic.workflowOutputHeaders(JSON.stringify(source ?? null)));
 }
 
 export function getStepRequestHeaderEntries(
   request?: WorkflowStepRequestSnapshot
 ): Array<[string, string]> {
-  if (!request) return [];
-  const source = request.protocol === 'grpc' ? request.metadata : request.headers;
-  if (!source || typeof source !== 'object') return [];
-
-  return Object.entries(source)
-    .map(([key, value]): [string, string] => [
-      key,
-      Array.isArray(value) ? value.join(', ') : String(value ?? ''),
-    ])
-    .sort((a, b) => a[0].localeCompare(b[0]));
+  const source = request && { protocol: request.protocol, headers: request.headers, metadata: request.metadata };
+  return unwrapAppLogic(appLogic.workflowRequestHeaders(JSON.stringify(source ?? null)));
 }
 
 function getRequestContentType(request?: WorkflowStepRequestSnapshot): string | undefined {
@@ -376,44 +313,11 @@ export function buildConsoleVariableRows(
   variableEntries?: Record<string, WorkflowRuntimeVariableEntry>,
   filter: ConsoleVarsFilter = 'all'
 ): ConsoleVariableRow[] {
-  const entries = variableEntries || {};
-  // Plain variable names already represented by a (possibly Start-scoped) entry
-  const coveredNames = new Set<string>();
-  for (const [entryKey, entry] of Object.entries(entries)) {
-    coveredNames.add(entry?.key || entryKey);
-  }
-  const rowIds = new Set<string>(Object.keys(entries));
-  for (const key of Object.keys(variables || {})) {
-    if (!coveredNames.has(key)) rowIds.add(key);
-  }
-  const rows: ConsoleVariableRow[] = [];
-
-  for (const rowId of rowIds) {
-    const entry = entries[rowId];
-    const key = entry?.key || rowId;
-    const scope: WorkflowVariableScope = entry?.scope ?? 'local';
-    if (filter !== 'all' && scope !== filter) continue;
-    const scoped = Boolean(entry?.startNodeId);
-    rows.push({
-      rowId,
-      key,
-      // Scoped entries carry their own value; the flat map only holds the last write per name
-      value: scoped ? entry?.value ?? '' : variables[key] ?? entry?.value ?? '',
-      scope,
-      source: entry?.source || 'Workflow',
-      syncedToEnvironment: entry?.syncedToEnvironment,
-      ...(entry?.startNodeLabel && scoped ? { startNodeLabel: entry.startNodeLabel } : {}),
-    });
-  }
-
-  return rows.sort((a, b) => {
-    if (a.scope !== b.scope) {
-      return a.scope === 'environment' ? -1 : 1;
-    }
-    const byKey = a.key.localeCompare(b.key);
-    if (byKey !== 0) return byKey;
-    return (a.startNodeLabel || '').localeCompare(b.startNodeLabel || '');
-  });
+  return unwrapAppLogic(
+    appLogic.workflowConsoleVariableRows(
+      JSON.stringify({ variables: variables || {}, entries: variableEntries || {}, filter })
+    )
+  );
 }
 
 export interface StepAssertionDisplayItem {

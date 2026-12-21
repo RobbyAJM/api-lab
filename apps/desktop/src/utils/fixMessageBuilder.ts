@@ -1,21 +1,11 @@
 import type { FixEndpointConfig } from '@api-lab/api-types';
-import type {
-  FixDictionary,
-  FixFieldDefinition,
-  FixMemberRef,
-  FixReqd,
+import { appLogic, unwrapAppLogic } from './appLogic.ts';
+import {
+  fixDictionaryHandle,
+  type FixDictionary,
+  type FixFieldDefinition,
+  type FixReqd,
 } from './fixDictionary.ts';
-import {
-  parseFixMessageForDisplay,
-  type FixParsedGroupNode,
-  type FixParsedNode,
-} from './fixParsedMessage.ts';
-import {
-  FIX_ADMIN_MESSAGE_TYPES,
-  formatFixMessageName,
-  parseFixDraftFields,
-  validateFixDraft,
-} from './fixSession.ts';
 
 export type FixMessageEditorMode = 'raw' | 'advanced';
 
@@ -44,34 +34,6 @@ export const FIX_COMMON_APP_MESSAGE_TYPES = [
   'x', // Security List Request
   'AE', // Trade Capture Report
 ] as const;
-
-const COMMON_MSG_ORDER = new Map<string, number>(
-  FIX_COMMON_APP_MESSAGE_TYPES.map((msgType, index) => [msgType, index])
-);
-
-const ID_LIKE_TAGS = new Set([
-  11, // ClOrdID
-  41, // OrigClOrdID
-  66, // ListID
-  70, // AllocID
-  117, // QuoteID
-  131, // QuoteReqID
-  262, // MDReqID
-  320, // SecurityReqID
-  322, // SecurityResponseID
-  335, // TradSesReqID
-  514, // OrderCancelRequest / OrderMassCancelRequest
-  526, // SecondaryClOrdID
-  530, // MassCancelRequestType (not ID - excluded below)
-  568, // TradeRequestID
-  571, // TradeReportID
-  584, // MassStatusReqID
-  644, // RFQReqID
-  690, // QuoteRespID
-  710, // PosReqID
-  790, // OrdStatusReqID
-]);
-ID_LIKE_TAGS.delete(530);
 
 export interface FixApplicationMessageOption {
   msgType: string;
@@ -193,11 +155,9 @@ export interface FixAddableMemberOption {
   fromSchema: boolean;
 }
 
-let entryIdSequence = 0;
-
+/** A session-unique repeating-group entry id (`fix-entry-<base36>`). */
 export function createFixGroupEntryId(): string {
-  entryIdSequence += 1;
-  return `fix-entry-${entryIdSequence.toString(36)}`;
+  return appLogic.fixNextEntryId();
 }
 
 /**
@@ -304,30 +264,7 @@ export function clampComposerHeightPct(percent: number): number {
 export function listFixApplicationMessages(
   dictionary: FixDictionary
 ): FixApplicationMessageOption[] {
-  const seen = new Set<string>();
-  const options: FixApplicationMessageOption[] = [];
-
-  for (const message of dictionary.data.messages) {
-    if (message.category !== 'app') continue;
-    if (FIX_ADMIN_MESSAGE_TYPES.has(message.msgType)) continue;
-    if (seen.has(message.msgType)) continue;
-    seen.add(message.msgType);
-    options.push({
-      msgType: message.msgType,
-      name: message.name,
-      label: formatFixMessageName(message.name),
-      isCommon: COMMON_MSG_ORDER.has(message.msgType),
-    });
-  }
-
-  return options.sort((a, b) => {
-    const aCommon = COMMON_MSG_ORDER.get(a.msgType);
-    const bCommon = COMMON_MSG_ORDER.get(b.msgType);
-    if (aCommon !== undefined && bCommon !== undefined) return aCommon - bCommon;
-    if (aCommon !== undefined) return -1;
-    if (bCommon !== undefined) return 1;
-    return a.label.localeCompare(b.label);
-  });
+  return unwrapAppLogic(appLogic.fixApplicationMessages(dictionary.handle));
 }
 
 /**
@@ -338,41 +275,23 @@ export function searchFixApplicationMessages(
   dictionary: FixDictionary,
   query: string
 ): FixApplicationMessageOption[] {
-  const all = listFixApplicationMessages(dictionary);
-  const trimmed = query.trim();
-  if (!trimmed) return all;
+  return unwrapAppLogic(appLogic.fixSearchApplicationMessages(dictionary.handle, query));
+}
 
-  const lower = trimmed.toLowerCase();
-  const scored: Array<{ option: FixApplicationMessageOption; score: number }> = [];
+type BridgeSchemaField = Omit<FixSchemaField, 'kind' | 'definition'>;
 
-  for (const option of all) {
-    const codeLower = option.msgType.toLowerCase();
-    const labelLower = option.label.toLowerCase();
-    const nameLower = option.name.toLowerCase();
-    const initials = option.label
-      .split(/\s+/)
-      .map((word) => word[0] || '')
-      .join('')
-      .toLowerCase();
+interface BridgeSchemaGroup
+  extends Omit<FixSchemaGroup, 'kind' | 'fields' | 'groups' | 'fieldByTag' | 'groupByCounterTag' | 'definition'> {
+  fields: BridgeSchemaField[];
+  groups: BridgeSchemaGroup[];
+}
 
-    let score = -1;
-    if (option.msgType === trimmed) score = 1000;
-    else if (codeLower === lower) score = 950;
-    else if (codeLower.startsWith(lower)) score = 850;
-    else if (labelLower.startsWith(lower) || nameLower.startsWith(lower)) score = 750;
-    else if (initials === lower) score = 700;
-    else if (initials.startsWith(lower)) score = 650;
-    else if (labelLower.includes(lower) || nameLower.includes(lower)) score = 500;
-    else if (codeLower.includes(lower)) score = 400;
-
-    if (score >= 0) {
-      if (option.isCommon) score += 25;
-      scored.push({ option, score });
-    }
-  }
-
-  scored.sort((a, b) => b.score - a.score || a.option.label.localeCompare(b.option.label));
-  return scored.map((entry) => entry.option);
+interface BridgeMessageSchema
+  extends Omit<FixMessageSchema, 'fields' | 'groups' | 'fieldByTag' | 'groupByCounterTag' | 'conditionalFields' | 'requiredComponentTags'> {
+  fields: BridgeSchemaField[];
+  groups: BridgeSchemaGroup[];
+  conditionalFields: number[];
+  requiredComponentTags: Array<[string, number[]]>;
 }
 
 const schemaCache = new WeakMap<FixDictionary, Map<string, FixMessageSchema | null>>();
@@ -391,48 +310,67 @@ export function getFixMessageSchema(
     perDict = new Map();
     schemaCache.set(dictionary, perDict);
   }
-  if (perDict.has(msgType)) {
-    return perDict.get(msgType) || null;
-  }
+  const cached = perDict.get(msgType);
+  if (cached !== undefined) return cached;
 
-  const message = dictionary.messageByMsgType(msgType);
-  if (!message) {
-    perDict.set(msgType, null);
-    return null;
-  }
-
-  const requiredComponentTags = new Map<string, Set<number>>();
-  const expanded = expandMembers(
-    dictionary,
-    message.members,
-    'Y',
-    undefined,
-    undefined,
-    new Set(),
-    { value: 0 },
-    requiredComponentTags,
-    false
+  const raw = unwrapAppLogic<BridgeMessageSchema | null>(
+    appLogic.fixMessageSchema(dictionary.handle, msgType)
   );
-
-  const conditionalFields = expanded.fields.filter(
-    (field) => field.reqd === 'C' && !field.isStarter
-  );
-
-  const schema: FixMessageSchema = {
-    msgType: message.msgType,
-    name: message.name,
-    label: formatFixMessageName(message.name),
-    fields: expanded.fields,
-    groups: expanded.groups,
-    fieldByTag: expanded.fieldByTag,
-    groupByCounterTag: expanded.groupByCounterTag,
-    orderedSlots: expanded.orderedSlots,
-    conditionalFields,
-    requiredComponentTags,
-  };
+  const schema = raw ? toMessageSchema(raw, dictionary) : null;
   perDict.set(msgType, schema);
   return schema;
 }
+
+/** Gives a bridged schema its lookup maps and the dictionary's own definitions. */
+function toMessageSchema(raw: BridgeMessageSchema, dictionary: FixDictionary): FixMessageSchema {
+  const fields = raw.fields.map((field) => toSchemaField(field, dictionary));
+  const groups = raw.groups.map((group) => toSchemaGroup(group, dictionary));
+  return {
+    ...raw,
+    fields,
+    groups,
+    fieldByTag: new Map(fields.map((field) => [field.tag, field])),
+    groupByCounterTag: new Map(groups.map((group) => [group.counterTag, group])),
+    conditionalFields: raw.conditionalFields.map((index) => fields[index]),
+    requiredComponentTags: new Map(raw.requiredComponentTags.map(([name, tags]) => [name, new Set(tags)])),
+  };
+}
+
+function toSchemaField(raw: BridgeSchemaField, dictionary: FixDictionary): FixSchemaField {
+  return { kind: 'field', ...raw, definition: dictionary.fieldByTag(raw.tag) };
+}
+
+function toSchemaGroup(raw: BridgeSchemaGroup, dictionary: FixDictionary): FixSchemaGroup {
+  const fields = raw.fields.map((field) => toSchemaField(field, dictionary));
+  const groups = raw.groups.map((group) => toSchemaGroup(group, dictionary));
+  return {
+    kind: 'group',
+    ...raw,
+    fields,
+    groups,
+    fieldByTag: new Map(fields.map((field) => [field.tag, field])),
+    groupByCounterTag: new Map(groups.map((group) => [group.counterTag, group])),
+    definition: dictionary.fieldByTag(raw.counterTag),
+  };
+}
+
+/** The members of a schema scope the bridge reads (no maps or definitions). */
+const SCHEMA_KEYS = [
+  'tag',
+  'counterTag',
+  'name',
+  'reqd',
+  'isStarter',
+  'isDelimiter',
+  'delimiterTag',
+  'componentPath',
+  'requiredComponent',
+  'wireOrder',
+  'fields',
+  'groups',
+  'orderedSlots',
+  'kind',
+];
 
 /**
  * Creates a clean starter draft for one application MsgType containing its
@@ -442,33 +380,7 @@ export function createEmptyBuilderDraft(
   dictionary: FixDictionary,
   msgType: string
 ): FixBuilderDraft {
-  const schema = getFixMessageSchema(dictionary, msgType);
-  if (!schema) {
-    return {
-      msgType,
-      fields: [],
-      groups: [],
-      strippedEnvelopeFields: [],
-    };
-  }
-
-  const fields: FixBuilderField[] = schema.fields
-    .filter((field) => field.isStarter)
-    .map((field) => ({ tag: field.tag, value: '' }));
-
-  const groups: FixBuilderGroup[] = schema.groups
-    .filter((group) => group.isStarter)
-    .map((group) => ({
-      counterTag: group.counterTag,
-      entries: [createEmptyGroupEntry(group)],
-    }));
-
-  return {
-    msgType: schema.msgType,
-    fields,
-    groups,
-    strippedEnvelopeFields: [],
-  };
+  return unwrapAppLogic(appLogic.fixEmptyDraft(dictionary.handle, msgType));
 }
 
 /**
@@ -476,33 +388,7 @@ export function createEmptyBuilderDraft(
  * first plus any required child fields and nested required groups.
  */
 export function createEmptyGroupEntry(groupSchema: FixSchemaGroup): FixBuilderGroupEntry {
-  const fields: FixBuilderField[] = [];
-  const seen = new Set<number>();
-
-  if (groupSchema.delimiterTag !== undefined) {
-    fields.push({ tag: groupSchema.delimiterTag, value: '' });
-    seen.add(groupSchema.delimiterTag);
-  }
-
-  for (const field of groupSchema.fields) {
-    if (field.isStarter && !seen.has(field.tag)) {
-      fields.push({ tag: field.tag, value: '' });
-      seen.add(field.tag);
-    }
-  }
-
-  const groups: FixBuilderGroup[] = groupSchema.groups
-    .filter((nested) => nested.isStarter)
-    .map((nested) => ({
-      counterTag: nested.counterTag,
-      entries: [createEmptyGroupEntry(nested)],
-    }));
-
-  return {
-    id: createFixGroupEntryId(),
-    fields,
-    groups,
-  };
+  return unwrapAppLogic(appLogic.fixEmptyGroupEntry(JSON.stringify(groupSchema, SCHEMA_KEYS)));
 }
 
 /**
@@ -515,131 +401,7 @@ export function hydrateBuilderDraftFromRaw(
   raw: string,
   dictionary: FixDictionary | null | undefined
 ): FixBuilderDraft {
-  const trimmed = raw.trim();
-  if (!trimmed) {
-    return {
-      msgType: '',
-      fields: [],
-      groups: [],
-      strippedEnvelopeFields: [],
-    };
-  }
-
-  let rawFields: [string, string][];
-  try {
-    rawFields = parseFixDraftFields(trimmed, { maskSensitive: false });
-  } catch (error) {
-    return {
-      msgType: '',
-      fields: [],
-      groups: [],
-      strippedEnvelopeFields: [],
-      parseError: error instanceof Error ? error.message : 'Invalid FIX message.',
-    };
-  }
-
-  const strippedEnvelopeFields: Array<[number, string]> = [];
-  const msgTypes: string[] = [];
-  const bodyFields: [string, string][] = [];
-
-  for (const [tagText, value] of rawFields) {
-    const tag = Number(tagText);
-    if (FIX_SESSION_ENVELOPE_TAGS.has(tag)) {
-      strippedEnvelopeFields.push([tag, value]);
-      continue;
-    }
-    if (tag === 35) {
-      msgTypes.push(value);
-      continue;
-    }
-    bodyFields.push([tagText, value]);
-  }
-
-  if (msgTypes.length === 0) {
-    return {
-      msgType: '',
-      fields: bodyFields.map(([tagText, value]) => ({
-        tag: Number(tagText),
-        value,
-        isExtra: true,
-      })),
-      groups: [],
-      strippedEnvelopeFields,
-      parseError: 'Message is missing MsgType tag 35.',
-    };
-  }
-
-  if (msgTypes.length > 1) {
-    return {
-      msgType: '',
-      fields: [],
-      groups: [],
-      strippedEnvelopeFields,
-      parseError: 'Message contains more than one MsgType tag 35.',
-    };
-  }
-
-  const msgType = msgTypes[0].trim();
-  if (!msgType) {
-    return {
-      msgType: '',
-      fields: [],
-      groups: [],
-      strippedEnvelopeFields,
-      parseError: 'MsgType cannot be empty.',
-    };
-  }
-
-  const dictMessage = dictionary?.messageByMsgType(msgType);
-  if (FIX_ADMIN_MESSAGE_TYPES.has(msgType) || dictMessage?.category === 'admin') {
-    return {
-      msgType: '',
-      fields: [],
-      groups: [],
-      strippedEnvelopeFields,
-      adminMsgType: msgType,
-    };
-  }
-
-  if (!dictionary) {
-    return {
-      msgType,
-      fields: bodyFields.map(([tagText, value]) => ({
-        tag: Number(tagText),
-        value,
-        isExtra: true,
-      })),
-      groups: [],
-      strippedEnvelopeFields,
-    };
-  }
-
-  const schema = getFixMessageSchema(dictionary, msgType);
-  if (!schema) {
-    return {
-      msgType,
-      fields: bodyFields.map(([tagText, value]) => ({
-        tag: Number(tagText),
-        value,
-        isExtra: true,
-      })),
-      groups: [],
-      strippedEnvelopeFields,
-    };
-  }
-
-  const parsed = parseFixMessageForDisplay([['35', msgType], ...bodyFields], dictionary);
-  const { fields, groups } = hydrateScopeFromNodes(
-    parsed.nodes.filter((node) => !(node.kind === 'field' && node.tag === 35)),
-    schema
-  );
-
-  return {
-    msgType,
-    fields,
-    groups,
-    strippedEnvelopeFields,
-  };
+  return unwrapAppLogic(appLogic.fixHydrateDraft(raw, fixDictionaryHandle(dictionary)));
 }
 
 /**
@@ -653,98 +415,9 @@ export function changeBuilderMsgType(
   nextMsgType: string,
   dictionary: FixDictionary
 ): FixBuilderDraft {
-  const schema = getFixMessageSchema(dictionary, nextMsgType);
-  if (!schema) {
-    return {
-      ...current,
-      msgType: nextMsgType,
-      parseError: undefined,
-      adminMsgType: undefined,
-    };
-  }
-
-  const topLevelNonEmpty = new Map<number, string>();
-  const extraOrder: number[] = [];
-  for (const field of current.fields) {
-    if (field.value !== '') {
-      if (!topLevelNonEmpty.has(field.tag)) {
-        topLevelNonEmpty.set(field.tag, field.value);
-        extraOrder.push(field.tag);
-      }
-    }
-  }
-
-  const anyTagNonEmpty = new Map<number, string>(topLevelNonEmpty);
-  const existingGroupsByCounter = new Map<number, FixBuilderGroup>();
-  collectNonEmptyFromGroups(current.groups, anyTagNonEmpty, existingGroupsByCounter);
-
-  const consumedTopLevelTags = new Set<number>();
-  const fields: FixBuilderField[] = [];
-
-  for (const schemaField of schema.fields) {
-    const carried = anyTagNonEmpty.get(schemaField.tag);
-    if (carried !== undefined) {
-      fields.push({ tag: schemaField.tag, value: carried });
-      consumedTopLevelTags.add(schemaField.tag);
-    } else if (schemaField.isStarter) {
-      fields.push({ tag: schemaField.tag, value: '' });
-    }
-  }
-
-  const groups: FixBuilderGroup[] = [];
-  for (const groupSchema of schema.groups) {
-    const existingGroup = existingGroupsByCounter.get(groupSchema.counterTag);
-    const nonEmptyExisting = existingGroup
-      ? existingGroup.entries.filter(hasNonEmptyGroupEntry)
-      : [];
-
-    if (nonEmptyExisting.length > 0) {
-      const remappedEntries = nonEmptyExisting.map((entry) =>
-        alignGroupEntryToSchema(entry, groupSchema)
-      );
-      groups.push({
-        counterTag: groupSchema.counterTag,
-        entries: remappedEntries,
-      });
-      for (const entry of remappedEntries) {
-        for (const f of entry.fields) {
-          if (f.value !== '') consumedTopLevelTags.add(f.tag);
-        }
-      }
-    } else if (groupSchema.isStarter) {
-      const starterEntry = createEmptyGroupEntry(groupSchema);
-      for (const entryField of starterEntry.fields) {
-        const carried = anyTagNonEmpty.get(entryField.tag);
-        if (carried !== undefined) {
-          entryField.value = carried;
-          consumedTopLevelTags.add(entryField.tag);
-        }
-      }
-      groups.push({
-        counterTag: groupSchema.counterTag,
-        entries: [starterEntry],
-      });
-    }
-  }
-
-  // Keep any non-empty top-level values that weren't matched in the new schema
-  // as editable extra fields (dropping unmatched empty fields cleanly).
-  for (const tag of extraOrder) {
-    if (consumedTopLevelTags.has(tag)) continue;
-    const value = topLevelNonEmpty.get(tag);
-    if (value !== undefined && value !== '') {
-      fields.push({ tag, value, isExtra: true });
-    }
-  }
-
-  return {
-    msgType: schema.msgType,
-    fields,
-    groups,
-    strippedEnvelopeFields: current.strippedEnvelopeFields,
-    parseError: undefined,
-    adminMsgType: undefined,
-  };
+  return unwrapAppLogic(
+    appLogic.fixChangeMsgType(JSON.stringify(current), nextMsgType, dictionary.handle)
+  );
 }
 
 /**
@@ -756,75 +429,9 @@ export function serializeBuilderDraft(
   draft: FixBuilderDraft,
   dictionary?: FixDictionary | null
 ): string {
-  const msgType = draft.msgType.trim();
-  if (!msgType) return '';
-
-  const pairs: Array<[number, string]> = [[35, msgType]];
-  const schema = dictionary ? getFixMessageSchema(dictionary, msgType) : null;
-
-  if (!schema) {
-    for (const field of draft.fields) {
-      if (field.value !== '' && field.tag !== 35) {
-        pairs.push([field.tag, field.value]);
-      }
-    }
-    for (const group of draft.groups) {
-      appendGroupPairs(group, undefined, pairs);
-    }
-    return pairs.map(([tag, value]) => `${tag}=${value}`).join('|');
-  }
-
-  const schemaFieldsByTag = new Map<number, FixBuilderField[]>();
-  const extraFields: FixBuilderField[] = [];
-  for (const field of draft.fields) {
-    if (field.tag === 35) continue;
-    if (!field.isExtra && schema.fieldByTag.has(field.tag)) {
-      const bucket = schemaFieldsByTag.get(field.tag) || [];
-      bucket.push(field);
-      schemaFieldsByTag.set(field.tag, bucket);
-    } else {
-      extraFields.push(field);
-    }
-  }
-
-  const groupsByCounter = new Map<number, FixBuilderGroup>();
-  const extraGroups: FixBuilderGroup[] = [];
-  for (const group of draft.groups) {
-    if (schema.groupByCounterTag.has(group.counterTag)) {
-      groupsByCounter.set(group.counterTag, group);
-    } else {
-      extraGroups.push(group);
-    }
-  }
-
-  for (const slot of schema.orderedSlots) {
-    if (slot.kind === 'field') {
-      const bucket = schemaFieldsByTag.get(slot.tag);
-      if (!bucket) continue;
-      for (const field of bucket) {
-        if (field.value !== '') {
-          pairs.push([field.tag, field.value]);
-        }
-      }
-    } else {
-      const group = groupsByCounter.get(slot.counterTag);
-      const groupSchema = schema.groupByCounterTag.get(slot.counterTag);
-      if (group) {
-        appendGroupPairs(group, groupSchema, pairs);
-      }
-    }
-  }
-
-  for (const group of extraGroups) {
-    appendGroupPairs(group, undefined, pairs);
-  }
-  for (const field of extraFields) {
-    if (field.value !== '') {
-      pairs.push([field.tag, field.value]);
-    }
-  }
-
-  return pairs.map(([tag, value]) => `${tag}=${value}`).join('|');
+  return unwrapAppLogic(
+    appLogic.fixSerializeDraft(JSON.stringify(draft), fixDictionaryHandle(dictionary))
+  );
 }
 
 /**
@@ -836,80 +443,9 @@ export function validateBuilderDraft(
   draft: FixBuilderDraft,
   dictionary?: FixDictionary | null
 ): FixBuilderValidation {
-  if (draft.parseError) {
-    return {
-      blockingError: draft.parseError,
-      missingRequired: [],
-      delimiterWarnings: [],
-    };
-  }
-  if (draft.adminMsgType) {
-    return {
-      blockingError:
-        'Administrative FIX messages are managed automatically by the session.',
-      missingRequired: [],
-      delimiterWarnings: [],
-    };
-  }
-  if (!draft.msgType.trim()) {
-    return {
-      blockingError: 'Select a MsgType (tag 35) before sending.',
-      missingRequired: [],
-      delimiterWarnings: [],
-    };
-  }
-
-  const serialized = serializeBuilderDraft(draft, dictionary);
-  const blockingError = validateFixDraft(serialized);
-  const missingRequired: FixBuilderValidationIssue[] = [];
-  const delimiterWarnings: FixBuilderValidationIssue[] = [];
-
-  const schema = dictionary ? getFixMessageSchema(dictionary, draft.msgType) : null;
-  if (!schema) {
-    return { blockingError, missingRequired, delimiterWarnings };
-  }
-
-  const filledTopTags = new Set(
-    draft.fields.filter((f) => f.value.trim() !== '').map((f) => f.tag)
+  return unwrapAppLogic(
+    appLogic.fixValidateBuilderDraft(JSON.stringify(draft), fixDictionaryHandle(dictionary))
   );
-  const groupsByCounter = new Map(draft.groups.map((g) => [g.counterTag, g]));
-
-  for (const schemaField of schema.fields) {
-    if (!schemaField.isStarter) continue;
-    if (filledTopTags.has(schemaField.tag)) continue;
-
-    // If this field was promoted from a required component (e.g. 55 Symbol in
-    // Instrument or 38 OrderQty in OrderQtyData), treat the component as satisfied
-    // if ANY member tag of that component is filled.
-    if (schemaField.reqd !== 'Y' && schemaField.requiredComponent) {
-      const compTags = schema.requiredComponentTags.get(schemaField.requiredComponent);
-      if (compTags && [...compTags].some((tag) => filledTopTags.has(tag))) {
-        continue;
-      }
-    }
-
-    missingRequired.push({
-      tag: schemaField.tag,
-      name: schemaField.name,
-      reason:
-        schemaField.reqd === 'Y'
-          ? 'Required field is empty'
-          : `Required component ${schemaField.requiredComponent || ''} has no fields filled`.trim(),
-    });
-  }
-
-  for (const groupSchema of schema.groups) {
-    const groupState = groupsByCounter.get(groupSchema.counterTag);
-    validateGroupState(
-      groupSchema,
-      groupState,
-      missingRequired,
-      delimiterWarnings,
-      undefined
-    );
-  }
-
-  return { blockingError, missingRequired, delimiterWarnings };
 }
 
 /**
@@ -923,122 +459,31 @@ export function searchAddableSchemaMembers(
   existingGroupTags: Set<number>,
   query: string
 ): FixAddableMemberOption[] {
-  const trimmed = query.trim();
-  const lower = trimmed.toLowerCase();
-  const options: Array<{ option: FixAddableMemberOption; score: number }> = [];
-  const seenTags = new Set<number>();
-
-  // 1. Unused fields from the active message/group schema
-  for (const field of scope.fields) {
-    if (existingFieldTags.has(field.tag) || seenTags.has(field.tag)) continue;
-    const matchScore = scoreFieldSearch(
-      field.tag,
-      field.name,
-      field.componentPath,
-      trimmed,
-      lower
-    );
-    if (matchScore < 0) continue;
-    seenTags.add(field.tag);
-    const reqBoost = field.reqd === 'Y' ? 80 : field.reqd === 'C' ? 50 : 20;
-    options.push({
-      option: {
-        kind: 'field',
-        tag: field.tag,
-        name: field.name,
-        reqd: field.reqd,
-        componentPath: field.componentPath,
-        type: field.definition?.type,
-        description: field.definition?.description,
-        fromSchema: true,
-      },
-      score: matchScore + reqBoost,
-    });
-  }
-
-  // 2. Unused repeating groups from the active message/group schema
-  for (const group of scope.groups) {
-    if (existingGroupTags.has(group.counterTag) || seenTags.has(group.counterTag)) continue;
-    const matchScore = scoreFieldSearch(
-      group.counterTag,
-      group.name,
-      group.componentPath,
-      trimmed,
-      lower
-    );
-    if (matchScore < 0) continue;
-    seenTags.add(group.counterTag);
-    const reqBoost = group.reqd === 'Y' ? 85 : group.reqd === 'C' ? 55 : 25;
-    options.push({
-      option: {
-        kind: 'group',
-        tag: group.counterTag,
-        name: group.name,
-        reqd: group.reqd,
-        componentPath: group.componentPath,
-        type: 'NumInGroup',
-        description: group.definition?.description,
-        fromSchema: true,
-      },
-      score: matchScore + reqBoost,
-    });
-  }
-
-  // 3. When user types a query, also search global dictionary fields (e.g. optional
-  // header tags like 50 SenderSubID or 57 TargetSubID)
-  if (trimmed.length >= 1) {
-    for (const field of dictionary.fieldsByTag.values()) {
-      if (
-        field.tag === 35 ||
-        FIX_SESSION_ENVELOPE_TAGS.has(field.tag) ||
-        existingFieldTags.has(field.tag) ||
-        existingGroupTags.has(field.tag) ||
-        seenTags.has(field.tag)
-      ) {
-        continue;
-      }
-      const matchScore = scoreFieldSearch(field.tag, field.name, undefined, trimmed, lower);
-      if (matchScore < 0) continue;
-      seenTags.add(field.tag);
-      options.push({
-        option: {
-          kind: 'field',
-          tag: field.tag,
-          name: field.name,
-          type: field.type,
-          description: field.description,
-          fromSchema: false,
-        },
-        score: matchScore - 40,
-      });
-    }
-  }
-
-  // 4. Custom numeric tag creation (e.g. proprietary broker tags 5000+)
-  if (/^\d+$/.test(trimmed)) {
-    const numericTag = Number(trimmed);
-    if (
-      numericTag > 0 &&
-      numericTag !== 35 &&
-      !FIX_SESSION_ENVELOPE_TAGS.has(numericTag) &&
-      !existingFieldTags.has(numericTag) &&
-      !existingGroupTags.has(numericTag) &&
-      !seenTags.has(numericTag)
-    ) {
-      options.push({
-        option: {
-          kind: 'custom_tag',
-          tag: numericTag,
-          name: `Custom tag ${numericTag}`,
-          fromSchema: false,
-        },
-        score: 900,
-      });
-    }
-  }
-
-  options.sort((a, b) => b.score - a.score || a.option.tag - b.option.tag);
-  return options.slice(0, 60).map((entry) => entry.option);
+  const field = ({ tag, name, reqd, isStarter, componentPath }: FixSchemaField) => ({
+    tag,
+    name,
+    reqd,
+    isStarter,
+    componentPath,
+  });
+  const group = ({ counterTag, name, reqd, isStarter, componentPath }: FixSchemaGroup) => ({
+    counterTag,
+    name,
+    reqd,
+    isStarter,
+    componentPath,
+  });
+  return unwrapAppLogic(
+    appLogic.fixSearchAddable(
+      dictionary.handle,
+      JSON.stringify({
+        scope: { fields: scope.fields.map(field), groups: scope.groups.map(group) },
+        fieldTags: [...existingFieldTags],
+        groupTags: [...existingGroupTags],
+        query,
+      })
+    )
+  );
 }
 
 /**
@@ -1049,69 +494,15 @@ export function buildFixEnvelopePreview(
   config: Pick<FixEndpointConfig, 'begin_string' | 'sender_comp_id' | 'target_comp_id'>,
   strippedEnvelopeFields: Array<[number, string]>
 ): FixEnvelopeFieldPreview[] {
-  const pasted = new Map<number, string>();
-  for (const [tag, value] of strippedEnvelopeFields) {
-    if (!pasted.has(tag)) pasted.set(tag, value);
-  }
-
-  return [
-    {
-      tag: 8,
-      name: 'BeginString',
-      section: 'header',
-      effectiveValue: config.begin_string || 'FIX.4.4',
-      isAutoGenerated: false,
-      pastedValue: pasted.get(8),
-    },
-    {
-      tag: 9,
-      name: 'BodyLength',
-      section: 'header',
-      effectiveValue: 'auto-calculated',
-      isAutoGenerated: true,
-      pastedValue: pasted.get(9),
-    },
-    {
-      tag: 49,
-      name: 'SenderCompID',
-      section: 'header',
-      effectiveValue: config.sender_comp_id || '(unset)',
-      isAutoGenerated: false,
-      pastedValue: pasted.get(49),
-    },
-    {
-      tag: 56,
-      name: 'TargetCompID',
-      section: 'header',
-      effectiveValue: config.target_comp_id || '(unset)',
-      isAutoGenerated: false,
-      pastedValue: pasted.get(56),
-    },
-    {
-      tag: 34,
-      name: 'MsgSeqNum',
-      section: 'header',
-      effectiveValue: 'auto-incremented',
-      isAutoGenerated: true,
-      pastedValue: pasted.get(34),
-    },
-    {
-      tag: 52,
-      name: 'SendingTime',
-      section: 'header',
-      effectiveValue: 'auto UTC on send',
-      isAutoGenerated: true,
-      pastedValue: pasted.get(52),
-    },
-    {
-      tag: 10,
-      name: 'CheckSum',
-      section: 'trailer',
-      effectiveValue: 'auto mod-256',
-      isAutoGenerated: true,
-      pastedValue: pasted.get(10),
-    },
-  ];
+  const { begin_string, sender_comp_id, target_comp_id } = config;
+  return unwrapAppLogic(
+    appLogic.fixEnvelopePreview(
+      JSON.stringify({
+        config: { begin_string, sender_comp_id, target_comp_id },
+        stripped: strippedEnvelopeFields,
+      })
+    )
+  );
 }
 
 /**
@@ -1158,9 +549,7 @@ export function generateFixFieldId(uuidFactory?: () => string): string {
  * Returns whether a field benefits from a 1-click unique ID generator.
  */
 export function isIdLikeFixField(tag: number, name?: string): boolean {
-  if (ID_LIKE_TAGS.has(tag)) return true;
-  if (!name) return false;
-  return /(?:ReqID|OrdID|ReportID|QuoteID|AllocID|ListID)$/i.test(name);
+  return appLogic.fixIsIdLike(tag, name ?? '');
 }
 
 /**
@@ -1169,54 +558,21 @@ export function isIdLikeFixField(tag: number, name?: string): boolean {
 export function getFixTemporalKind(
   type?: string
 ): 'timestamp' | 'date' | 'time' | null {
-  if (!type) return null;
-  if (type === 'UTCTimestamp') return 'timestamp';
-  if (type === 'UTCDateOnly' || type === 'UTCDate' || type === 'LocalMktDate') {
-    return 'date';
-  }
-  if (type === 'UTCTimeOnly') return 'time';
-  return null;
+  return (appLogic.fixTemporalKind(type ?? '') || null) as 'timestamp' | 'date' | 'time' | null;
 }
 
 /**
  * Produces a concise placeholder hint for a FIX field input based on its datatype.
  */
 export function getFixFieldPlaceholder(definition?: FixFieldDefinition): string {
-  if (!definition) return 'Value or {{VAR}}';
-  if (definition.enumValues && definition.enumValues.length > 0) {
-    const first = definition.enumValues[0];
-    return `Select or type (e.g. ${first.value})`;
-  }
-  switch (definition.type) {
-    case 'UTCTimestamp':
-      return 'YYYYMMDD-HH:MM:SS.sss';
-    case 'UTCDateOnly':
-    case 'UTCDate':
-    case 'LocalMktDate':
-      return 'YYYYMMDD';
-    case 'UTCTimeOnly':
-      return 'HH:MM:SS.sss';
-    case 'MonthYear':
-      return 'YYYYMM';
-    case 'Boolean':
-      return 'Y or N';
-    case 'Price':
-    case 'PriceOffset':
-    case 'Amt':
-    case 'Qty':
-    case 'float':
-    case 'Percentage':
-      return `${definition.type} (e.g. 10.5)`;
-    case 'int':
-    case 'SeqNum':
-    case 'Length':
-    case 'NumInGroup':
-      return `${definition.type} (e.g. 1)`;
-    case 'Currency':
-      return 'ISO 4217 (e.g. USD)';
-    default:
-      return `${definition.type || 'String'} or {{VAR}}`;
-  }
+  // The placeholder reads only the type and the first enum value.
+  const summary = definition && {
+    tag: definition.tag,
+    name: definition.name,
+    type: definition.type,
+    enumValues: definition.enumValues?.slice(0, 1),
+  };
+  return appLogic.fixFieldPlaceholder(-1, summary ? JSON.stringify(summary) : '');
 }
 
 /**
@@ -1226,592 +582,5 @@ export function buildBuilderEntrySummary(
   entry: FixBuilderGroupEntry,
   dictionary?: FixDictionary | null
 ): string {
-  const parts: string[] = [];
-  for (const field of entry.fields) {
-    const raw = field.value.trim();
-    if (!raw) continue;
-    const def = dictionary?.fieldByTag(field.tag);
-    const enumMatch = def?.enumValues?.find((candidate) => candidate.value === raw);
-    parts.push(
-      enumMatch
-        ? `${raw} · ${enumMatch.name.replace(/_+/g, ' ')}`
-        : raw
-    );
-    if (parts.length >= 3) break;
-  }
-  return parts.join(' · ') || 'Empty entry';
-}
-
-// ---------------------------------------------------------------------------
-// Internal helpers
-// ---------------------------------------------------------------------------
-
-interface ExpandedScope {
-  fields: FixSchemaField[];
-  groups: FixSchemaGroup[];
-  fieldByTag: Map<number, FixSchemaField>;
-  groupByCounterTag: Map<number, FixSchemaGroup>;
-  orderedSlots: Array<{ kind: 'field'; tag: number } | { kind: 'group'; counterTag: number }>;
-}
-
-function expandMembers(
-  dictionary: FixDictionary,
-  members: FixMemberRef[],
-  parentReqd: FixReqd,
-  componentPath: string | undefined,
-  requiredComponent: string | undefined,
-  seenComponents: Set<string>,
-  orderCounter: { value: number },
-  requiredComponentTags: Map<string, Set<number>>,
-  promoteFirstAsStarter: boolean
-): ExpandedScope {
-  const fields: FixSchemaField[] = [];
-  const groups: FixSchemaGroup[] = [];
-  const fieldByTag = new Map<number, FixSchemaField>();
-  const groupByCounterTag = new Map<number, FixSchemaGroup>();
-  const orderedSlots: Array<
-    { kind: 'field'; tag: number } | { kind: 'group'; counterTag: number }
-  > = [];
-
-  let promotedDone = !promoteFirstAsStarter;
-
-  for (const member of members) {
-    if (member.kind === 'component') {
-      if (isEnvelopeComponent(member.name)) continue;
-      if (seenComponents.has(member.name)) continue;
-      const component = dictionary.componentByName(member.name);
-      if (!component) continue;
-
-      const effReqd = combineReqd(parentReqd, member.reqd);
-      const nextSeen = new Set(seenComponents);
-      nextSeen.add(member.name);
-      const nextPath = componentPath ? `${componentPath} · ${member.name}` : member.name;
-
-      // Determine whether this required component has any direct reqd='Y' members.
-      // If not (e.g. FIX 4.4 Instrument or OrderQtyData), promote its first wire
-      // member as starter and track all its tags as satisfying the component.
-      const needsStarterPromotion =
-        (effReqd === 'Y' || !promotedDone) &&
-        !componentHasRequiredDirectMember(dictionary, component.members, new Set(nextSeen));
-
-      const nextRequiredComp =
-        effReqd === 'Y' && needsStarterPromotion ? member.name : requiredComponent;
-
-      const sub = expandMembers(
-        dictionary,
-        component.members,
-        effReqd,
-        nextPath,
-        nextRequiredComp,
-        nextSeen,
-        orderCounter,
-        requiredComponentTags,
-        needsStarterPromotion
-      );
-
-      if (effReqd === 'Y' && needsStarterPromotion) {
-        const compTagSet = requiredComponentTags.get(member.name) || new Set<number>();
-        for (const f of sub.fields) compTagSet.add(f.tag);
-        for (const g of sub.groups) compTagSet.add(g.counterTag);
-        requiredComponentTags.set(member.name, compTagSet);
-      }
-
-      if (!promotedDone && (sub.fields.length > 0 || sub.groups.length > 0)) {
-        promotedDone = true;
-      }
-
-      for (const slot of sub.orderedSlots) {
-        if (slot.kind === 'field') {
-          const subField = sub.fieldByTag.get(slot.tag);
-          if (!subField) continue;
-          addOrMergeField(fields, fieldByTag, orderedSlots, subField);
-        } else {
-          const subGroup = sub.groupByCounterTag.get(slot.counterTag);
-          if (!subGroup) continue;
-          addOrMergeGroup(groups, groupByCounterTag, orderedSlots, subGroup);
-        }
-      }
-      continue;
-    }
-
-    if (member.kind === 'field') {
-      if (FIX_SESSION_ENVELOPE_TAGS.has(member.tag) || member.tag === 35) continue;
-      const effReqd = combineReqd(parentReqd, member.reqd);
-      const definition = dictionary.fieldByTag(member.tag);
-      const isStarter = effReqd === 'Y' || !promotedDone;
-      if (!promotedDone) promotedDone = true;
-
-      const schemaField: FixSchemaField = {
-        kind: 'field',
-        tag: member.tag,
-        name: definition?.name || `Tag ${member.tag}`,
-        reqd: effReqd,
-        isStarter,
-        componentPath,
-        requiredComponent: isStarter && effReqd !== 'Y' ? requiredComponent : undefined,
-        wireOrder: orderCounter.value++,
-        definition,
-      };
-      addOrMergeField(fields, fieldByTag, orderedSlots, schemaField);
-      continue;
-    }
-
-    if (member.kind === 'group') {
-      const effReqd = combineReqd(parentReqd, member.reqd);
-      const counterDef = dictionary.fieldByTag(member.counterTag);
-      const delimiterTag = dictionary.groupDelimiter(member);
-      const isStarter = effReqd === 'Y' || !promotedDone;
-      if (!promotedDone) promotedDone = true;
-
-      const childRequiredCompTags = new Map<string, Set<number>>();
-      const nested = expandMembers(
-        dictionary,
-        member.members,
-        'Y',
-        undefined,
-        undefined,
-        new Set(seenComponents),
-        { value: 0 },
-        childRequiredCompTags,
-        false
-      );
-
-      // Ensure delimiter tag is marked as delimiter and starter inside the group.
-      if (delimiterTag !== undefined) {
-        const delimField = nested.fieldByTag.get(delimiterTag);
-        if (delimField) {
-          delimField.isDelimiter = true;
-          delimField.isStarter = true;
-        }
-      }
-
-      const schemaGroup: FixSchemaGroup = {
-        kind: 'group',
-        counterTag: member.counterTag,
-        name: counterDef?.name || `Group ${member.counterTag}`,
-        reqd: effReqd,
-        isStarter,
-        delimiterTag,
-        componentPath,
-        requiredComponent: isStarter && effReqd !== 'Y' ? requiredComponent : undefined,
-        wireOrder: orderCounter.value++,
-        fields: nested.fields,
-        groups: nested.groups,
-        fieldByTag: nested.fieldByTag,
-        groupByCounterTag: nested.groupByCounterTag,
-        orderedSlots: nested.orderedSlots,
-        definition: counterDef,
-      };
-      addOrMergeGroup(groups, groupByCounterTag, orderedSlots, schemaGroup);
-    }
-  }
-
-  return { fields, groups, fieldByTag, groupByCounterTag, orderedSlots };
-}
-
-function addOrMergeField(
-  fields: FixSchemaField[],
-  fieldByTag: Map<number, FixSchemaField>,
-  orderedSlots: Array<{ kind: 'field'; tag: number } | { kind: 'group'; counterTag: number }>,
-  candidate: FixSchemaField
-): void {
-  const existing = fieldByTag.get(candidate.tag);
-  if (!existing) {
-    fields.push(candidate);
-    fieldByTag.set(candidate.tag, candidate);
-    orderedSlots.push({ kind: 'field', tag: candidate.tag });
-  } else {
-    existing.reqd = maxReqd(existing.reqd, candidate.reqd);
-    existing.isStarter = existing.isStarter || candidate.isStarter;
-    existing.isDelimiter = existing.isDelimiter || candidate.isDelimiter;
-  }
-}
-
-function addOrMergeGroup(
-  groups: FixSchemaGroup[],
-  groupByCounterTag: Map<number, FixSchemaGroup>,
-  orderedSlots: Array<{ kind: 'field'; tag: number } | { kind: 'group'; counterTag: number }>,
-  candidate: FixSchemaGroup
-): void {
-  const existing = groupByCounterTag.get(candidate.counterTag);
-  if (!existing) {
-    groups.push(candidate);
-    groupByCounterTag.set(candidate.counterTag, candidate);
-    orderedSlots.push({ kind: 'group', counterTag: candidate.counterTag });
-  } else {
-    existing.reqd = maxReqd(existing.reqd, candidate.reqd);
-    existing.isStarter = existing.isStarter || candidate.isStarter;
-  }
-}
-
-function combineReqd(parent: FixReqd, child: FixReqd): FixReqd {
-  if (parent === 'Y') return child;
-  if (parent === 'C') return child === 'N' ? 'N' : 'C';
-  return 'N';
-}
-
-function maxReqd(a: FixReqd, b: FixReqd): FixReqd {
-  if (a === 'Y' || b === 'Y') return 'Y';
-  if (a === 'C' || b === 'C') return 'C';
-  return 'N';
-}
-
-function isEnvelopeComponent(name: string): boolean {
-  return /standard.*header|message header|standard.*trailer|message trailer/i.test(name);
-}
-
-function componentHasRequiredDirectMember(
-  dictionary: FixDictionary,
-  members: FixMemberRef[],
-  seen: Set<string>
-): boolean {
-  for (const member of members) {
-    if (member.kind === 'field' && member.reqd === 'Y') return true;
-    if (member.kind === 'group' && member.reqd === 'Y') return true;
-    if (
-      member.kind === 'component' &&
-      member.reqd === 'Y' &&
-      !isEnvelopeComponent(member.name) &&
-      !seen.has(member.name)
-    ) {
-      const nested = dictionary.componentByName(member.name);
-      if (!nested) continue;
-      const nextSeen = new Set(seen);
-      nextSeen.add(member.name);
-      if (componentHasRequiredDirectMember(dictionary, nested.members, nextSeen)) {
-        return true;
-      }
-    }
-  }
-  return false;
-}
-
-function hydrateScopeFromNodes(
-  nodes: FixParsedNode[],
-  scope: Pick<FixMessageSchema, 'fields' | 'groups' | 'fieldByTag' | 'groupByCounterTag'>,
-  delimiterTag?: number
-): { fields: FixBuilderField[]; groups: FixBuilderGroup[] } {
-  const matchedSchemaFields = new Map<number, string>();
-  const extraFields: FixBuilderField[] = [];
-  const parsedGroups = new Map<number, FixParsedGroupNode>();
-
-  for (const node of nodes) {
-    if (node.kind === 'field') {
-      if (scope.fieldByTag.has(node.tag) && !matchedSchemaFields.has(node.tag)) {
-        matchedSchemaFields.set(node.tag, node.value);
-      } else {
-        extraFields.push({ tag: node.tag, value: node.value, isExtra: true });
-      }
-    } else if (node.kind === 'group') {
-      parsedGroups.set(node.counterTag, node);
-    }
-  }
-
-  const fields: FixBuilderField[] = [];
-  const addedTags = new Set<number>();
-
-  // If inside a repeating group, pin delimiter tag first unconditionally.
-  if (delimiterTag !== undefined) {
-    fields.push({
-      tag: delimiterTag,
-      value: matchedSchemaFields.get(delimiterTag) ?? '',
-    });
-    addedTags.add(delimiterTag);
-  }
-
-  for (const schemaField of scope.fields) {
-    if (addedTags.has(schemaField.tag)) continue;
-    if (matchedSchemaFields.has(schemaField.tag)) {
-      fields.push({
-        tag: schemaField.tag,
-        value: matchedSchemaFields.get(schemaField.tag)!,
-      });
-      addedTags.add(schemaField.tag);
-    } else if (schemaField.isStarter) {
-      fields.push({ tag: schemaField.tag, value: '' });
-      addedTags.add(schemaField.tag);
-    }
-  }
-
-  for (const extra of extraFields) {
-    fields.push(extra);
-  }
-
-  const groups: FixBuilderGroup[] = [];
-  for (const groupSchema of scope.groups) {
-    const parsedGroup = parsedGroups.get(groupSchema.counterTag);
-    if (parsedGroup && parsedGroup.entries.length > 0) {
-      groups.push({
-        counterTag: groupSchema.counterTag,
-        entries: parsedGroup.entries.map((entry) => {
-          const hydrated = hydrateScopeFromNodes(
-            entry.nodes,
-            groupSchema,
-            groupSchema.delimiterTag
-          );
-          return {
-            id: createFixGroupEntryId(),
-            fields: hydrated.fields,
-            groups: hydrated.groups,
-          };
-        }),
-      });
-    } else if (groupSchema.isStarter) {
-      groups.push({
-        counterTag: groupSchema.counterTag,
-        entries: [createEmptyGroupEntry(groupSchema)],
-      });
-    }
-  }
-
-  return { fields, groups };
-}
-
-function collectNonEmptyFromGroups(
-  groups: FixBuilderGroup[],
-  tagValues: Map<number, string>,
-  groupsByCounter: Map<number, FixBuilderGroup>
-): void {
-  for (const group of groups) {
-    if (!groupsByCounter.has(group.counterTag)) {
-      groupsByCounter.set(group.counterTag, group);
-    }
-    for (const entry of group.entries) {
-      for (const field of entry.fields) {
-        if (field.value !== '' && !tagValues.has(field.tag)) {
-          tagValues.set(field.tag, field.value);
-        }
-      }
-      collectNonEmptyFromGroups(entry.groups, tagValues, groupsByCounter);
-    }
-  }
-}
-
-function hasNonEmptyGroupEntry(entry: FixBuilderGroupEntry): boolean {
-  if (entry.fields.some((f) => f.value !== '')) return true;
-  return entry.groups.some((g) => g.entries.some(hasNonEmptyGroupEntry));
-}
-
-function alignGroupEntryToSchema(
-  entry: FixBuilderGroupEntry,
-  groupSchema: FixSchemaGroup
-): FixBuilderGroupEntry {
-  const existingByTag = new Map<number, string>();
-  const extras: FixBuilderField[] = [];
-  for (const field of entry.fields) {
-    if (groupSchema.fieldByTag.has(field.tag) && !existingByTag.has(field.tag)) {
-      existingByTag.set(field.tag, field.value);
-    } else if (field.value !== '') {
-      extras.push({ tag: field.tag, value: field.value, isExtra: true });
-    }
-  }
-
-  const fields: FixBuilderField[] = [];
-  const added = new Set<number>();
-  if (groupSchema.delimiterTag !== undefined) {
-    fields.push({
-      tag: groupSchema.delimiterTag,
-      value: existingByTag.get(groupSchema.delimiterTag) ?? '',
-    });
-    added.add(groupSchema.delimiterTag);
-  }
-  for (const schemaField of groupSchema.fields) {
-    if (added.has(schemaField.tag)) continue;
-    if (existingByTag.has(schemaField.tag)) {
-      fields.push({ tag: schemaField.tag, value: existingByTag.get(schemaField.tag)! });
-      added.add(schemaField.tag);
-    } else if (schemaField.isStarter) {
-      fields.push({ tag: schemaField.tag, value: '' });
-      added.add(schemaField.tag);
-    }
-  }
-  fields.push(...extras);
-
-  const existingNested = new Map(entry.groups.map((g) => [g.counterTag, g]));
-  const groups: FixBuilderGroup[] = [];
-  for (const nestedSchema of groupSchema.groups) {
-    const existing = existingNested.get(nestedSchema.counterTag);
-    if (existing && existing.entries.some(hasNonEmptyGroupEntry)) {
-      groups.push({
-        counterTag: nestedSchema.counterTag,
-        entries: existing.entries
-          .filter(hasNonEmptyGroupEntry)
-          .map((nestedEntry) => alignGroupEntryToSchema(nestedEntry, nestedSchema)),
-      });
-    } else if (nestedSchema.isStarter) {
-      groups.push({
-        counterTag: nestedSchema.counterTag,
-        entries: [createEmptyGroupEntry(nestedSchema)],
-      });
-    }
-  }
-
-  return {
-    id: entry.id || createFixGroupEntryId(),
-    fields,
-    groups,
-  };
-}
-
-function appendGroupPairs(
-  group: FixBuilderGroup,
-  groupSchema: FixSchemaGroup | undefined,
-  pairs: Array<[number, string]>
-): void {
-  const serializedEntries: Array<Array<[number, string]>> = [];
-
-  for (const entry of group.entries) {
-    const entryPairs: Array<[number, string]> = [];
-    if (!groupSchema) {
-      for (const field of entry.fields) {
-        if (field.value !== '') entryPairs.push([field.tag, field.value]);
-      }
-      for (const nested of entry.groups) {
-        appendGroupPairs(nested, undefined, entryPairs);
-      }
-    } else {
-      const byTag = new Map<number, FixBuilderField[]>();
-      const extras: FixBuilderField[] = [];
-      for (const field of entry.fields) {
-        if (!field.isExtra && groupSchema.fieldByTag.has(field.tag)) {
-          const list = byTag.get(field.tag) || [];
-          list.push(field);
-          byTag.set(field.tag, list);
-        } else {
-          extras.push(field);
-        }
-      }
-      const nestedByCounter = new Map(entry.groups.map((g) => [g.counterTag, g]));
-
-      // Emit delimiter tag strictly first when non-empty.
-      const emittedDelimiter = new Set<number>();
-      if (groupSchema.delimiterTag !== undefined) {
-        const delimFields = byTag.get(groupSchema.delimiterTag);
-        if (delimFields) {
-          for (const f of delimFields) {
-            if (f.value !== '') entryPairs.push([f.tag, f.value]);
-          }
-          emittedDelimiter.add(groupSchema.delimiterTag);
-        }
-      }
-
-      for (const slot of groupSchema.orderedSlots) {
-        if (slot.kind === 'field') {
-          if (emittedDelimiter.has(slot.tag)) continue;
-          const list = byTag.get(slot.tag);
-          if (!list) continue;
-          for (const f of list) {
-            if (f.value !== '') entryPairs.push([f.tag, f.value]);
-          }
-        } else {
-          const nested = nestedByCounter.get(slot.counterTag);
-          const nestedSchema = groupSchema.groupByCounterTag.get(slot.counterTag);
-          if (nested) {
-            appendGroupPairs(nested, nestedSchema, entryPairs);
-          }
-        }
-      }
-
-      for (const extra of extras) {
-        if (extra.value !== '') entryPairs.push([extra.tag, extra.value]);
-      }
-    }
-
-    if (entryPairs.length > 0) {
-      serializedEntries.push(entryPairs);
-    }
-  }
-
-  if (serializedEntries.length === 0) return;
-
-  pairs.push([group.counterTag, String(serializedEntries.length)]);
-  for (const entryPairs of serializedEntries) {
-    pairs.push(...entryPairs);
-  }
-}
-
-function validateGroupState(
-  groupSchema: FixSchemaGroup,
-  groupState: FixBuilderGroup | undefined,
-  missingRequired: FixBuilderValidationIssue[],
-  delimiterWarnings: FixBuilderValidationIssue[],
-  parentContext: string | undefined
-): void {
-  const nonEmptyEntries = (groupState?.entries || []).filter(hasNonEmptyGroupEntry);
-  if (groupSchema.isStarter && nonEmptyEntries.length === 0) {
-    missingRequired.push({
-      tag: groupSchema.counterTag,
-      name: groupSchema.name,
-      reason: 'Required repeating group has no filled entries',
-      context: parentContext,
-    });
-    return;
-  }
-
-  (groupState?.entries || []).forEach((entry, index) => {
-    if (!hasNonEmptyGroupEntry(entry)) return;
-    const entryContext = parentContext
-      ? `${parentContext} › ${groupSchema.name}[${index + 1}]`
-      : `${groupSchema.name}[${index + 1}]`;
-    const filledTags = new Set(
-      entry.fields.filter((f) => f.value.trim() !== '').map((f) => f.tag)
-    );
-
-    if (
-      groupSchema.delimiterTag !== undefined &&
-      !filledTags.has(groupSchema.delimiterTag)
-    ) {
-      const delimDef = groupSchema.fieldByTag.get(groupSchema.delimiterTag);
-      delimiterWarnings.push({
-        tag: groupSchema.delimiterTag,
-        name: delimDef?.name || `Tag ${groupSchema.delimiterTag}`,
-        reason: 'Group delimiter field must be populated first for valid FIX framing',
-        context: entryContext,
-      });
-    }
-
-    for (const schemaField of groupSchema.fields) {
-      if (schemaField.reqd === 'Y' && !filledTags.has(schemaField.tag)) {
-        missingRequired.push({
-          tag: schemaField.tag,
-          name: schemaField.name,
-          reason: 'Required group field is empty',
-          context: entryContext,
-        });
-      }
-    }
-
-    const nestedByCounter = new Map(entry.groups.map((g) => [g.counterTag, g]));
-    for (const nestedSchema of groupSchema.groups) {
-      validateGroupState(
-        nestedSchema,
-        nestedByCounter.get(nestedSchema.counterTag),
-        missingRequired,
-        delimiterWarnings,
-        entryContext
-      );
-    }
-  });
-}
-
-function scoreFieldSearch(
-  tag: number,
-  name: string,
-  componentPath: string | undefined,
-  rawQuery: string,
-  lowerQuery: string
-): number {
-  if (!rawQuery) return 100;
-  const tagText = String(tag);
-  const nameLower = name.toLowerCase();
-  const compLower = (componentPath || '').toLowerCase();
-
-  if (tagText === rawQuery) return 1000;
-  if (tagText.startsWith(rawQuery)) return 800;
-  if (nameLower === lowerQuery) return 900;
-  if (nameLower.startsWith(lowerQuery)) return 700;
-  if (nameLower.includes(lowerQuery)) return 500;
-  if (compLower.includes(lowerQuery)) return 300;
-  if (tagText.includes(rawQuery)) return 250;
-  return -1;
+  return appLogic.fixEntrySummary(JSON.stringify(entry), fixDictionaryHandle(dictionary));
 }

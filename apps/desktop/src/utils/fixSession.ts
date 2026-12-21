@@ -6,8 +6,8 @@ import type {
   FixMessageEvent,
   FixSessionEvent,
   FixSessionStatus,
-  FixTransport,
 } from '@api-lab/api-types';
+import { appLogic, unwrapAppLogic } from './appLogic.ts';
 import type { FixDictionary } from './fixDictionary';
 
 export const FIX_ADMIN_MESSAGE_TYPES = new Set(['0', '1', '2', '3', '4', '5', 'A']);
@@ -137,28 +137,7 @@ export function applyFixTranscriptEvent(
  * Creates the persisted configuration for a new FIX endpoint.
  */
 export function createDefaultFixEndpointConfig(): FixEndpointConfig {
-  return {
-    host: '127.0.0.1',
-    port: '9876',
-    begin_string: 'FIX.4.4',
-    sender_comp_id: 'CLIENT',
-    target_comp_id: 'SERVER',
-    heartbeat_seconds: 30,
-    username: '',
-    password: '',
-    reset_seq_num_on_logon: true,
-    transport: 'direct',
-    stunnel: {
-      executable: '',
-      local_host: '127.0.0.1',
-      local_port: '',
-      ca_file: '',
-      client_cert_file: '',
-      client_key_file: '',
-      verify_peer: true,
-    },
-    message_draft: '35=D|11=ORDER-1|55=AAPL|54=1|38=10|40=2',
-  };
+  return unwrapAppLogic<FixEndpointConfig>(appLogic.fixDefaultConfig());
 }
 
 /**
@@ -166,40 +145,7 @@ export function createDefaultFixEndpointConfig(): FixEndpointConfig {
  * Unknown and missing values fall back to safe defaults.
  */
 export function normalizeFixEndpointConfig(raw?: Record<string, any> | null): FixEndpointConfig {
-  const defaults = createDefaultFixEndpointConfig();
-  const config = raw || {};
-  const stunnel = config.stunnel || {};
-  const heartbeat = Number(config.heartbeat_seconds);
-  const transport = config.transport;
-
-  return {
-    host: stringValue(config.host, defaults.host),
-    port: stringValue(config.port, defaults.port),
-    begin_string: stringValue(config.begin_string, defaults.begin_string),
-    sender_comp_id: stringValue(config.sender_comp_id, defaults.sender_comp_id),
-    target_comp_id: stringValue(config.target_comp_id, defaults.target_comp_id),
-    heartbeat_seconds:
-      Number.isFinite(heartbeat) && heartbeat >= 1 && heartbeat <= 3600
-        ? Math.trunc(heartbeat)
-        : defaults.heartbeat_seconds,
-    username: stringValue(config.username, defaults.username),
-    password: stringValue(config.password, defaults.password),
-    reset_seq_num_on_logon: config.reset_seq_num_on_logon !== false,
-    transport: isFixTransport(transport) ? transport : defaults.transport,
-    stunnel: {
-      executable: stringValue(stunnel.executable, defaults.stunnel.executable),
-      local_host: stringValue(stunnel.local_host, defaults.stunnel.local_host),
-      local_port: stringValue(stunnel.local_port, defaults.stunnel.local_port),
-      ca_file: stringValue(stunnel.ca_file, defaults.stunnel.ca_file),
-      client_cert_file: stringValue(
-        stunnel.client_cert_file,
-        defaults.stunnel.client_cert_file
-      ),
-      client_key_file: stringValue(stunnel.client_key_file, defaults.stunnel.client_key_file),
-      verify_peer: stunnel.verify_peer !== false,
-    },
-    message_draft: stringValue(config.message_draft, defaults.message_draft || ''),
-  };
+  return unwrapAppLogic<FixEndpointConfig>(appLogic.fixNormalizeConfig(JSON.stringify(raw ?? null)));
 }
 
 /**
@@ -214,13 +160,7 @@ export function toFixConnectRequest(config: FixEndpointConfig): FixConnectReques
  * Formats SOH-delimited FIX content for readable display.
  */
 export function formatFixRaw(raw: string, delimiter = '|'): string {
-  return raw
-    .replace(/\u0001/g, delimiter)
-    .replace(/\\x01/g, delimiter)
-    .replace(/\^A/g, delimiter)
-    .replace(/\r?\n/g, delimiter)
-    .replace(new RegExp(`\\${delimiter}+`, 'g'), delimiter)
-    .replace(new RegExp(`\\${delimiter}$`), '');
+  return appLogic.fixFormatRaw(raw, delimiter);
 }
 
 /**
@@ -239,120 +179,30 @@ export function parseFixDraftFields(
   raw: string,
   options?: { maskSensitive?: boolean }
 ): [string, string][] {
-  const maskSensitive = options?.maskSensitive !== false;
-  const normalized = raw
-    .replace(/\u0001/g, '|')
-    .replace(/\\x01/g, '|')
-    .replace(/\^A/g, '|')
-    .replace(/\r?\n/g, '|');
-  const fields: [string, string][] = [];
-  for (const part of normalized.split('|')) {
-    const trimmed = part.trim();
-    if (!trimmed) continue;
-    const separator = trimmed.indexOf('=');
-    if (separator <= 0) {
-      throw new Error(`Field "${trimmed}" is missing '='.`);
-    }
-    const tag = trimmed.slice(0, separator).trim();
-    if (!/^\d+$/.test(tag)) {
-      throw new Error(`Tag "${tag}" must be numeric.`);
-    }
-    const value = trimmed.slice(separator + 1);
-    const isSensitive = tag === '554' || tag === '925';
-    fields.push([tag, maskSensitive && isSensitive ? '********' : value]);
-  }
-  return fields;
+  return unwrapAppLogic<[string, string][]>(
+    appLogic.fixParseDraftFields(raw, options?.maskSensitive !== false)
+  );
 }
 
 /**
  * Validates a draft application message without requiring a native round trip.
  */
 export function validateFixDraft(raw: string): string | null {
-  if (!raw.trim()) return 'Enter a FIX message before sending.';
-  let fields: [string, string][];
-  try {
-    fields = parseFixDraftFields(raw);
-  } catch (error) {
-    return error instanceof Error ? error.message : 'Invalid FIX message.';
-  }
-  const messageTypes = fields.filter(([tag]) => tag === '35');
-  if (messageTypes.length === 0) return 'Message is missing MsgType tag 35.';
-  if (messageTypes.length > 1) return 'Message contains more than one MsgType tag 35.';
-  if (!messageTypes[0][1].trim()) return 'MsgType cannot be empty.';
-  if (FIX_ADMIN_MESSAGE_TYPES.has(messageTypes[0][1])) {
-    return 'Administrative FIX messages are managed automatically by the session.';
-  }
-  return null;
+  return appLogic.fixValidateDraft(raw) || null;
 }
 
 /**
  * Returns the display state and styling for a FIX session.
  */
 export function getFixStatusMeta(status: FixSessionStatus | undefined): FixStatusMeta {
-  switch (status) {
-    case 'logged_on':
-      return {
-        label: 'Logged On',
-        className: 'text-emerald-300 bg-emerald-950/50 border-emerald-800/60',
-        dotClassName: 'bg-emerald-400',
-        active: true,
-      };
-    case 'connecting':
-    case 'transport_ready':
-    case 'logon_sent':
-      return {
-        label:
-          status === 'logon_sent'
-            ? 'Logon Sent'
-            : status === 'transport_ready'
-            ? 'Transport Ready'
-            : 'Connecting',
-        className: 'text-amber-300 bg-amber-950/50 border-amber-800/60',
-        dotClassName: 'bg-amber-400 animate-pulse',
-        active: true,
-      };
-    case 'disconnecting':
-      return {
-        label: 'Disconnecting',
-        className: 'text-amber-300 bg-amber-950/50 border-amber-800/60',
-        dotClassName: 'bg-amber-400 animate-pulse',
-        active: true,
-      };
-    case 'error':
-      return {
-        label: 'Session Error',
-        className: 'text-red-300 bg-red-950/40 border-red-800/60',
-        dotClassName: 'bg-red-400',
-        active: false,
-      };
-    case 'disconnected':
-      return {
-        label: 'Disconnected',
-        className: 'text-zinc-400 bg-zinc-900 border-zinc-700/70',
-        dotClassName: 'bg-zinc-500',
-        active: false,
-      };
-    default:
-      return {
-        label: 'Idle',
-        className: 'text-zinc-500 bg-zinc-900 border-zinc-800',
-        dotClassName: 'bg-zinc-600',
-        active: false,
-      };
-  }
+  return unwrapAppLogic<FixStatusMeta>(appLogic.fixStatusMeta(status ?? ''));
 }
 
 /**
  * Whether a status represents a live native session.
  */
 export function isFixSessionActive(status: FixSessionStatus | undefined): boolean {
-  return (
-    status === 'connecting' ||
-    status === 'transport_ready' ||
-    status === 'logon_sent' ||
-    status === 'logged_on' ||
-    status === 'disconnecting'
-  );
+  return appLogic.fixIsSessionActive(status ?? '');
 }
 
 /**
@@ -432,28 +282,7 @@ export function setStoredFixTranscriptOrder(
  * Returns the human-readable MsgType name for common FIX messages.
  */
 export function getFixMessageTypeLabel(messageType: string): string {
-  const labels: Record<string, string> = {
-    '0': 'Heartbeat',
-    '1': 'Test Request',
-    '2': 'Resend Request',
-    '3': 'Reject',
-    '4': 'Sequence Reset',
-    '5': 'Logout',
-    A: 'Logon',
-    D: 'New Order Single',
-    F: 'Order Cancel Request',
-    G: 'Order Cancel/Replace',
-    '8': 'Execution Report',
-    '9': 'Order Cancel Reject',
-    R: 'Quote Request',
-    S: 'Quote',
-    V: 'Market Data Request',
-    W: 'Market Data Snapshot',
-    X: 'Market Data Incremental Refresh',
-    Y: 'Market Data Request Reject',
-    AE: 'Trade Capture Report',
-  };
-  return labels[messageType] || messageType;
+  return appLogic.fixMessageTypeLabel(messageType);
 }
 
 /**
@@ -461,10 +290,7 @@ export function getFixMessageTypeLabel(messageType: string): string {
  * (e.g. `MarketDataRequest` -> `Market Data Request`, `IOI` -> `IOI`).
  */
 export function formatFixMessageName(name: string): string {
-  return name
-    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
-    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
-    .trim();
+  return appLogic.fixFormatMessageName(name);
 }
 
 /**
@@ -487,21 +313,8 @@ export function resolveFixMessageTypeLabel(
  * Compact inbound/outbound summary for the transcript.
  */
 export function getFixMessageSummary(message: FixMessageEvent): string {
-  if (message.is_admin) {
-    if (message.message_type === 'A') {
-      return message.direction === 'out' ? 'Logon request' : 'Logon acknowledged';
-    }
-    if (message.message_type === '5') return 'Logout';
-    if (message.message_type === '1') return 'Test Request';
-    if (message.message_type === '0') return 'Heartbeat';
-    return getFixMessageTypeLabel(message.message_type);
-  }
-  const fields = new Map(message.fields);
-  const identifier =
-    fields.get('11') || fields.get('37') || fields.get('17') || fields.get('112') || '';
-  return identifier
-    ? `${getFixMessageTypeLabel(message.message_type)} · ${identifier}`
-    : getFixMessageTypeLabel(message.message_type);
+  const { is_admin, message_type, direction, fields } = message;
+  return appLogic.fixMessageSummary(JSON.stringify({ is_admin, message_type, direction, fields }));
 }
 
 /**
@@ -535,21 +348,7 @@ function createFixMessageId(): string {
   return `fix-${Date.now().toString(36)}-${fixMessageSequence.toString(36)}`;
 }
 
-function stringValue(value: unknown, fallback: string): string {
-  return typeof value === 'string' ? value : fallback;
-}
-
-function isFixTransport(value: unknown): value is FixTransport {
-  return (
-    value === 'direct' || value === 'stunnel_managed' || value === 'stunnel_external'
-  );
-}
-
 /** Short badge label for a BeginString: "FIX.4.4" → "FIX 4.4"; unknown values pass through. */
 export function formatFixBeginStringLabel(beginString: string | null | undefined): string {
-  const value = (beginString || '').trim();
-  if (!value) return 'FIX';
-  const match = /^FIXT?\.(.+)$/i.exec(value);
-  if (!match) return value;
-  return `${value.slice(0, value.indexOf('.')).toUpperCase()} ${match[1]}`;
+  return appLogic.fixBeginStringLabel(beginString || '');
 }

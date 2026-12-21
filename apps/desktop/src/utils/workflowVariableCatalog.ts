@@ -1,11 +1,10 @@
 import type {
   WorkflowDefinition,
-  WorkflowNode,
   WorkflowVariableItem,
   WorkflowVariableRule,
   WorkflowVariableType,
 } from '@api-lab/api-types';
-import { getWorkflowVariableType } from './workflowPersistentVariables.ts';
+import { appLogic, unwrapAppLogic } from './appLogic.ts';
 import type { WorkflowVariableHoverInfo, WorkflowVariableLookup } from './variableHover.ts';
 
 /**
@@ -63,168 +62,56 @@ export interface WorkflowVariableRuntimeView {
   nodeStates?: Record<string, { status: string }>;
 }
 
-const EXTRACTING_NODE_TYPES = new Set<WorkflowNode['type']>([
-  'http_request',
-  'grpc_unary',
-  'grpc_stream',
-  'fix_session',
-  'transform',
-]);
-
-const FINISHED_STATUSES = new Set(['passed', 'failed', 'listening', 'stopped']);
-
-function nodeLabel(node: WorkflowNode): string {
-  return node.data?.label?.trim() || node.type;
-}
-
 export function pendingNoteForNode(label: string): string {
   return `Filled when ${label} runs`;
 }
 
-function nodeHasRun(runtime: WorkflowVariableRuntimeView | undefined, nodeId: string): boolean {
-  const status = runtime?.nodeStates?.[nodeId]?.status;
-  return Boolean(status && FINISHED_STATUSES.has(status));
-}
-
-function extractorsOf(node: WorkflowNode) {
-  if (!EXTRACTING_NODE_TYPES.has(node.type)) return [];
-  if (node.type === 'transform') {
-    const mode = node.data?.transform_mode || 'map';
-    if (mode === 'delay' || mode === 'script') return [];
-  }
-  return (node.data?.extractors || []).filter((r) => r.enabled !== false && r.variable?.trim());
-}
-
-function definedEntries(
-  items: WorkflowVariableItem[] | undefined,
-  origin: 'workflow' | 'start',
-  groupId: string,
-  lastRun: (key: string) => string | undefined,
-  source?: { id: string; label: string }
-): WorkflowVariableCatalogEntry[] {
-  const out: WorkflowVariableCatalogEntry[] = [];
-  for (const item of items || []) {
-    if (item.enabled === false) continue;
-    const key = item.key?.trim();
-    if (!key) continue;
-    const type = getWorkflowVariableType(item);
-    const definedValue = item.value ?? '';
-    const runValue = lastRun(key);
-    // Persistent values are written back after a run, so the definition is the current value.
-    const value = type === 'temporary' && runValue !== undefined ? runValue : definedValue;
-    out.push({
-      id: `${groupId}:${item.id}`,
-      key,
-      origin,
-      type,
-      value,
-      pending: false,
-      definedValue,
-      lastRunValue: runValue !== undefined && runValue !== value ? runValue : undefined,
-      sourceNodeId: source?.id,
-      sourceNodeLabel: source?.label,
-      item,
-      rule: type === 'persistent' ? item.rule ?? null : null,
-    });
-  }
-  return out;
+interface BridgedCatalogEntry extends Omit<WorkflowVariableCatalogEntry, 'item'> {
+  itemRef?: { nodeIndex?: number; index: number };
 }
 
 export function buildWorkflowVariableCatalog(
   definition: Pick<WorkflowDefinition, 'nodes' | 'variables'>,
   runtime?: WorkflowVariableRuntimeView
 ): WorkflowVariableCatalogGroup[] {
-  const groups: WorkflowVariableCatalogGroup[] = [];
-  const runVars = runtime?.variables || {};
-  const runEntries = runtime?.variableEntries || {};
   const nodes = definition.nodes || [];
-  const known = new Set<string>();
-
-  groups.push({
-    id: 'workflow',
-    origin: 'workflow',
-    label: 'Workflow',
-    entries: definedEntries(definition.variables, 'workflow', 'workflow', (k) =>
-      Object.prototype.hasOwnProperty.call(runVars, k) ? runVars[k] : undefined
+  const slim = {
+    variables: definition.variables,
+    nodes: nodes.map((node) => ({
+      id: node.id,
+      type: node.type,
+      data: node.data && {
+        label: node.data.label,
+        variables: node.data.variables,
+        extractors: node.data.extractors,
+        transform_mode: node.data.transform_mode,
+      },
+    })),
+  };
+  const nodeStates = runtime?.nodeStates
+    ? Object.fromEntries(Object.entries(runtime.nodeStates).map(([id, state]) => [id, { status: state?.status }]))
+    : undefined;
+  const groups = unwrapAppLogic<Array<Omit<WorkflowVariableCatalogGroup, 'entries'> & { entries: BridgedCatalogEntry[] }>>(
+    appLogic.workflowVariableCatalog(
+      JSON.stringify({
+        definition: slim,
+        runtime: runtime && {
+          variables: runtime.variables,
+          variableEntries: runtime.variableEntries,
+          nodeStates,
+        },
+      })
+    )
+  );
+  // Entries for defined variables point back at the caller's own definition items.
+  const itemsOf = (nodeIndex: number | undefined) =>
+    nodeIndex === undefined ? definition.variables : nodes[nodeIndex]?.data?.variables;
+  return groups.map((group) => ({
+    ...group,
+    entries: group.entries.map(({ itemRef, ...entry }) =>
+      itemRef ? { ...entry, item: itemsOf(itemRef.nodeIndex)?.[itemRef.index] } : entry
     ),
-  });
-
-  for (const node of nodes) {
-    if (node.type !== 'start') continue;
-    const label = nodeLabel(node);
-    const entries = definedEntries(
-      node.data?.variables,
-      'start',
-      `start:${node.id}`,
-      (k) => runEntries[`${node.id}::${k}`]?.value,
-      { id: node.id, label }
-    );
-    groups.push({ id: `start:${node.id}`, origin: 'start', label, nodeId: node.id, entries });
-  }
-
-  for (const node of nodes) {
-    const extractors = extractorsOf(node);
-    if (extractors.length === 0) continue;
-    const label = nodeLabel(node);
-    const ran = nodeHasRun(runtime, node.id);
-    const sources = new Set([`Extract · ${node.data?.label}`, `Transform · ${node.data?.label}`]);
-    const entries: WorkflowVariableCatalogEntry[] = [];
-    for (const rule of extractors) {
-      const key = rule.variable.trim();
-      let runValue: string | undefined;
-      for (const entry of Object.values(runEntries)) {
-        if (entry.key === key && entry.source && sources.has(entry.source)) runValue = entry.value;
-      }
-      if (runValue === undefined && ran && Object.prototype.hasOwnProperty.call(runVars, key)) {
-        runValue = runVars[key];
-      }
-      entries.push({
-        id: `extract:${node.id}:${rule.id}`,
-        key,
-        origin: 'extracted',
-        type: 'temporary',
-        value: runValue ?? '',
-        pending: runValue === undefined,
-        note:
-          runValue !== undefined
-            ? undefined
-            : ran
-            ? `Not found in the last ${label} run`
-            : pendingNoteForNode(label),
-        sourceNodeId: node.id,
-        sourceNodeLabel: label,
-        sourcePath: rule.source?.trim() || undefined,
-      });
-    }
-    groups.push({ id: `extract:${node.id}`, origin: 'extracted', label, nodeId: node.id, entries });
-  }
-
-  for (const group of groups) for (const e of group.entries) known.add(e.key);
-
-  // Values the last run set from scripts (pm.variables.set / pm.workflow.variables.set) that
-  // are not declared anywhere above.
-  const scriptEntries: WorkflowVariableCatalogEntry[] = [];
-  const seen = new Set<string>();
-  for (const [entryKey, entry] of Object.entries(runEntries)) {
-    if (entry.scope !== 'local' || known.has(entry.key) || seen.has(entry.key)) continue;
-    seen.add(entry.key);
-    const sourceLabel = entry.source?.split(' · ').slice(1).join(' · ') || undefined;
-    scriptEntries.push({
-      id: `script:${entryKey}`,
-      key: entry.key,
-      origin: 'script',
-      type: 'temporary',
-      value: runVars[entry.key] ?? entry.value,
-      pending: false,
-      sourceNodeLabel: sourceLabel,
-      sourceDetail: entry.source,
-    });
-  }
-  if (scriptEntries.length > 0) {
-    groups.push({ id: 'script', origin: 'script', label: 'Set by scripts (last run)', entries: scriptEntries });
-  }
-
-  return groups.filter((g) => g.entries.length > 0 || g.origin === 'workflow' || g.origin === 'start');
+  }));
 }
 
 /**

@@ -4,11 +4,8 @@ import type {
   SavedResponse,
   WorkflowNodeType,
 } from '@api-lab/api-types';
-import {
-  parsePathSegments,
-  resolveWorkflowValue,
-  type WorkflowNodeOutput,
-} from './workflowExpressions.ts';
+import { appLogic, unwrapAppLogic } from './appLogic.ts';
+import { resolveWorkflowValue, type WorkflowNodeOutput } from './workflowExpressions.ts';
 
 export type ResponseSampleSource = 'live' | 'tab' | 'saved';
 
@@ -34,7 +31,6 @@ export interface ResponsePathSuggestion {
   leafKey: string;
   category: ResponsePathCategory;
   valueType: ResponseValueType;
-  rawValue: unknown;
   previewValue: string;
 }
 
@@ -44,8 +40,6 @@ export interface ExtractorValuePreview {
   fullValue: string;
   valueType: ResponseValueType;
 }
-
-const SIMPLE_IDENTIFIER_RE = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
 
 function parseJsonSafe(raw: unknown): unknown {
   if (raw === undefined || raw === null) return undefined;
@@ -218,257 +212,39 @@ export function resolveNodeSampleResponse(params: {
   return null;
 }
 
-function appendPropertySegment(parentPath: string, key: string): string {
-  if (SIMPLE_IDENTIFIER_RE.test(key)) {
-    return `${parentPath}.${key}`;
-  }
-  const escaped = key.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
-  return `${parentPath}["${escaped}"]`;
-}
-
 /**
- * Extracts autofill path suggestions (body JSON fields, headers/metadata, FIX tags, status)
- * from a sample WorkflowNodeOutput. Bounded for performance on large payloads.
+ * Extracts autofill path suggestions (FIX tags, body JSON fields, headers/metadata, status)
+ * from a sample WorkflowNodeOutput. Bounded for large payloads: 6 levels deep, 3 items per
+ * array, 250 suggestions.
  */
 export function extractResponsePathSuggestions(
-  output: WorkflowNodeOutput | null | undefined,
-  options?: {
-    maxDepth?: number;
-    maxArrayItems?: number;
-    maxSuggestions?: number;
-  }
+  output: WorkflowNodeOutput | null | undefined
 ): ResponsePathSuggestion[] {
   if (!output) return [];
-
-  const maxDepth = options?.maxDepth ?? 6;
-  const maxArrayItems = options?.maxArrayItems ?? 3;
-  const maxSuggestions = options?.maxSuggestions ?? 250;
-
-  const suggestions: ResponsePathSuggestion[] = [];
-  const seenPaths = new Set<string>();
-
-  const pushSuggestion = (item: ResponsePathSuggestion) => {
-    if (suggestions.length >= maxSuggestions) return;
-    if (seenPaths.has(item.path)) return;
-    seenPaths.add(item.path);
-    suggestions.push(item);
+  const sample = {
+    protocol: output.protocol,
+    body: output.body,
+    body_text: output.body_text,
+    headers: output.headers,
+    metadata: output.metadata,
+    status_code: output.status_code,
+    status_text: output.status_text,
+    status_message: output.status_message,
+    response_time_ms: output.response_time_ms,
+    fix_message: output.fix_message
+      ? { fields: output.fix_message.fields, message_type: output.fix_message.message_type }
+      : output.fix_message,
   };
-
-  // 1. FIX message tags (highest priority for FIX nodes)
-  if (output.fix_message) {
-    const tagCounts = new Map<string, number>();
-    for (const [tag, value] of output.fix_message.fields || []) {
-      const idx = tagCounts.get(tag) ?? 0;
-      tagCounts.set(tag, idx + 1);
-      const path = idx === 0 ? `tag.${tag}` : `tag.${tag}[${idx}]`;
-      pushSuggestion({
-        path,
-        leafKey: `tag_${tag}`,
-        category: 'fix',
-        valueType: 'string',
-        rawValue: value,
-        previewValue: formatSuggestionValuePreview(value),
-      });
-    }
-    if (output.fix_message.message_type) {
-      pushSuggestion({
-        path: 'msg_type',
-        leafKey: 'msg_type',
-        category: 'fix',
-        valueType: 'string',
-        rawValue: output.fix_message.message_type,
-        previewValue: formatSuggestionValuePreview(output.fix_message.message_type),
-      });
-    }
+  // Suggestions are optional and the inspector asks for them while rendering: a response the
+  // Rust side cannot read (for example JSON nested past its depth limit) gets no suggestions
+  // instead of an error that would take down the view.
+  try {
+    return unwrapAppLogic<ResponsePathSuggestion[]>(appLogic.workflowPathSuggestions(JSON.stringify(sample)));
+  } catch (error) {
+    console.warn('Response path suggestions unavailable:', error);
+    return [];
   }
-
-  // 2. JSON body fields
-  const parsedBody = parseJsonSafe(output.body ?? output.body_text);
-  const bodyPrefix = output.protocol === 'grpc' ? 'body' : 'body.json';
-
-  if (parsedBody !== undefined && parsedBody !== null && typeof parsedBody === 'object') {
-    const visited = new Set<unknown>();
-
-    const walk = (val: unknown, currentPath: string, leafKey: string, depth: number) => {
-      if (suggestions.length >= maxSuggestions) return;
-      if (val === undefined) return;
-
-      if (val === null || typeof val !== 'object') {
-        pushSuggestion({
-          path: currentPath,
-          leafKey,
-          category: 'body',
-          valueType: getValueType(val),
-          rawValue: val,
-          previewValue: formatSuggestionValuePreview(val),
-        });
-        return;
-      }
-
-      if (visited.has(val)) return;
-      visited.add(val);
-
-      if (Array.isArray(val)) {
-        if (currentPath !== bodyPrefix) {
-          pushSuggestion({
-            path: currentPath,
-            leafKey,
-            category: 'body',
-            valueType: 'array',
-            rawValue: val,
-            previewValue: formatSuggestionValuePreview(val),
-          });
-        }
-        if (depth < maxDepth) {
-          const limit = Math.min(val.length, maxArrayItems);
-          for (let i = 0; i < limit; i++) {
-            walk(val[i], `${currentPath}[${i}]`, leafKey || `item_${i}`, depth + 1);
-          }
-        }
-        return;
-      }
-
-      const entries = Object.entries(val as Record<string, unknown>);
-      if (currentPath !== bodyPrefix && entries.length === 0) {
-        pushSuggestion({
-          path: currentPath,
-          leafKey,
-          category: 'body',
-          valueType: 'object',
-          rawValue: val,
-          previewValue: '{}',
-        });
-        return;
-      }
-
-      // Walk primitive properties first so leaf values are prioritized under maxSuggestions cap
-      const primitiveEntries: Array<[string, unknown]> = [];
-      const nestedEntries: Array<[string, unknown]> = [];
-      for (const entry of entries) {
-        if (entry[1] !== null && typeof entry[1] === 'object') {
-          nestedEntries.push(entry);
-        } else {
-          primitiveEntries.push(entry);
-        }
-      }
-
-      for (const [key, childVal] of primitiveEntries) {
-        walk(childVal, appendPropertySegment(currentPath, key), key, depth + 1);
-      }
-
-      if (depth < maxDepth) {
-        for (const [key, childVal] of nestedEntries) {
-          const childPath = appendPropertySegment(currentPath, key);
-          walk(childVal, childPath, key, depth + 1);
-        }
-      } else {
-        for (const [key, childVal] of nestedEntries) {
-          pushSuggestion({
-            path: appendPropertySegment(currentPath, key),
-            leafKey: key,
-            category: 'body',
-            valueType: getValueType(childVal),
-            rawValue: childVal,
-            previewValue: formatSuggestionValuePreview(childVal),
-          });
-        }
-      }
-    };
-
-    walk(parsedBody, bodyPrefix, '', 0);
-  } else if (typeof output.body_text === 'string' && output.body_text.length > 0) {
-    pushSuggestion({
-      path: 'body.text',
-      leafKey: 'body_text',
-      category: 'body',
-      valueType: 'string',
-      rawValue: output.body_text,
-      previewValue: formatSuggestionValuePreview(output.body_text),
-    });
-  }
-
-  // 3. Headers / gRPC Metadata
-  if (output.headers && typeof output.headers === 'object') {
-    for (const [key, val] of Object.entries(output.headers).sort((a, b) =>
-      a[0].localeCompare(b[0])
-    )) {
-      pushSuggestion({
-        path: `headers.${key}`,
-        leafKey: key,
-        category: 'header',
-        valueType: 'string',
-        rawValue: val,
-        previewValue: formatSuggestionValuePreview(val),
-      });
-    }
-  }
-  if (output.metadata && typeof output.metadata === 'object') {
-    for (const [key, val] of Object.entries(output.metadata).sort((a, b) =>
-      a[0].localeCompare(b[0])
-    )) {
-      pushSuggestion({
-        path: `metadata.${key}`,
-        leafKey: key,
-        category: 'metadata',
-        valueType: 'string',
-        rawValue: val,
-        previewValue: formatSuggestionValuePreview(val),
-      });
-    }
-  }
-
-  // 4. Status metadata
-  if (output.status_code !== undefined) {
-    pushSuggestion({
-      path: 'status_code',
-      leafKey: 'status_code',
-      category: 'status',
-      valueType: 'number',
-      rawValue: output.status_code,
-      previewValue: String(output.status_code),
-    });
-  }
-  if (output.status_text) {
-    pushSuggestion({
-      path: 'status_text',
-      leafKey: 'status_text',
-      category: 'status',
-      valueType: 'string',
-      rawValue: output.status_text,
-      previewValue: formatSuggestionValuePreview(output.status_text),
-    });
-  }
-  if (output.status_message) {
-    pushSuggestion({
-      path: 'status_message',
-      leafKey: 'status_message',
-      category: 'status',
-      valueType: 'string',
-      rawValue: output.status_message,
-      previewValue: formatSuggestionValuePreview(output.status_message),
-    });
-  }
-  if (output.response_time_ms !== undefined) {
-    pushSuggestion({
-      path: 'response_time_ms',
-      leafKey: 'response_time_ms',
-      category: 'status',
-      valueType: 'number',
-      rawValue: output.response_time_ms,
-      previewValue: String(output.response_time_ms),
-    });
-  }
-
-  return suggestions;
 }
-
-const CATEGORY_PRIORITY: Record<ResponsePathCategory, number> = {
-  fix: 4,
-  body: 3,
-  header: 2,
-  metadata: 2,
-  status: 1,
-};
 
 /**
  * Filters response path suggestions by query tokens, ranking leaf-key and body matches highest.
@@ -477,60 +253,16 @@ export function filterResponsePathSuggestions(
   suggestions: readonly ResponsePathSuggestion[],
   query: string
 ): ResponsePathSuggestion[] {
-  const trimmed = query.trim().toLowerCase();
-  if (!trimmed) return [...suggestions];
-
-  const tokens = Array.from(new Set(trimmed.split(/\s+/).filter(Boolean)));
-  const scored: Array<{
-    item: ResponsePathSuggestion;
-    matchedCount: number;
-    score: number;
-    index: number;
-  }> = [];
-
-  for (let i = 0; i < suggestions.length; i++) {
-    const item = suggestions[i];
-    const pathLower = item.path.toLowerCase();
-    const leafLower = item.leafKey.toLowerCase();
-    const previewLower = item.previewValue.toLowerCase();
-
-    let matchedCount = 0;
-    let score = CATEGORY_PRIORITY[item.category] * 2;
-
-    if (pathLower === trimmed || leafLower === trimmed) {
-      score += 120;
-    } else if (leafLower.startsWith(trimmed)) {
-      score += 70;
-    } else if (pathLower.startsWith(trimmed)) {
-      score += 50;
-    }
-
-    for (const token of tokens) {
-      const inLeaf = leafLower.includes(token);
-      const inPath = pathLower.includes(token);
-      const inPreview = previewLower.includes(token);
-      if (inLeaf || inPath || inPreview) {
-        matchedCount++;
-        if (leafLower === token) score += 45;
-        else if (leafLower.startsWith(token)) score += 30;
-        else if (inLeaf) score += 20;
-        if (inPath) score += 12;
-        if (inPreview) score += 5;
-      }
-    }
-
-    if (matchedCount > 0) {
-      scored.push({ item, matchedCount, score, index: i });
-    }
-  }
-
-  scored.sort((a, b) => {
-    if (b.matchedCount !== a.matchedCount) return b.matchedCount - a.matchedCount;
-    if (b.score !== a.score) return b.score - a.score;
-    return a.index - b.index;
-  });
-
-  return scored.map((s) => s.item);
+  const slim = suggestions.map(({ path, leafKey, category, previewValue }) => ({
+    path,
+    leafKey,
+    category,
+    previewValue,
+  }));
+  const order = unwrapAppLogic<number[]>(
+    appLogic.workflowRankPaths(JSON.stringify({ suggestions: slim, query }))
+  );
+  return order.map((index) => suggestions[index]);
 }
 
 /**
@@ -608,20 +340,5 @@ export function resolveExtractorPreview(
  * (e.g. `body.json.data.accessToken` -> `access_token`, `headers.x-request-id` -> `x_request_id`).
  */
 export function suggestVariableNameFromPath(path: string): string {
-  const trimmed = path.trim();
-  if (!trimmed) return '';
-
-  if (trimmed.startsWith('tag.')) {
-    const tagNum = trimmed.slice(4).replace(/\[.*\]$/, '');
-    return tagNum ? `tag_${tagNum}` : '';
-  }
-
-  const segments = parsePathSegments(trimmed).filter((seg) => !/^\d+$/.test(seg));
-  const rawLeaf = segments[segments.length - 1] || trimmed;
-
-  return rawLeaf
-    .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
-    .replace(/[^a-zA-Z0-9]+/g, '_')
-    .replace(/^_+|_+$/g, '')
-    .toLowerCase();
+  return appLogic.workflowVariableNameForPath(path);
 }

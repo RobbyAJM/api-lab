@@ -1,7 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { CollectionFolder, Endpoint, GrpcServiceSummary } from '@api-lab/api-types';
-import { planReflectionSync, executeReflectionSync } from './grpcReflectionSync.ts';
+import {
+  planReflectionSync,
+  executeReflectionSync,
+  getFolderDotPath,
+  findServiceFolder,
+  reconcilePayload,
+  computePayloadFieldDiff,
+} from './grpcReflectionSync.ts';
 
 const ROOT = 'root';
 
@@ -38,46 +45,51 @@ const services: GrpcServiceSummary[] = [
   } as GrpcServiceSummary,
 ];
 
-test('reflection sync: duplicate methods are removed, customized one kept and merged', () => {
-  const plain = grpcEp('plain', 'f-auth', 'Login', { metadata: {} }, { updated_at: '2026-06-01T00:00:00Z' });
+// The planning itself is tested in Rust (packages/app-logic/src/sync/tests.rs); these
+// cover the wrapper: indices from Rust come back as the caller's own objects.
+
+test('planReflectionSync: plan items reference the caller\'s objects', () => {
   const custom = grpcEp('custom', 'f-auth', 'Login', { auth: { auth_type: 'bearer', token: 't' } });
-  const scripted = grpcEp('scripted', 'f-auth', 'Login copy', { method: 'Login', post_response_script: 'ok()' });
+  const copy = grpcEp('copy', 'f-auth', 'Login', { pre_request_script: 'x()' }, { updated_at: '2025-01-01T00:00:00Z' });
+  const fresh = [
+    ...services,
+    { name: 'pkg.Orders', methods: [{ name: 'List', input_type: 'A', output_type: 'B' }] } as GrpcServiceSummary,
+  ];
+  const plan = planReflectionSync(ROOT, folders, [custom, copy], fresh, { 'pkg.Auth/Login': { a: 1 } }, ' {{GRPC}} ');
 
-  const plan = planReflectionSync(ROOT, folders, [plain, custom, scripted], services, { 'pkg.Auth/Login': {} });
-
-  assert.equal(plan.methodsToCreate.length, 0);
-  const dupes = plan.methodsToDelete.filter((m) => m.reason === 'duplicate');
-  assert.deepEqual(dupes.map((d) => d.endpointId).sort(), ['plain', 'scripted']);
-  assert.ok(dupes.every((d) => d.duplicateOfId === 'custom'));
-  assert.equal(plan.methodsToDelete.filter((m) => m.reason === 'stale').length, 0);
-
-  const u = plan.methodsToUpdate.find((x) => x.endpoint.id === 'custom');
-  assert.ok(u);
-  assert.equal(u!.configOverrides?.post_response_script, 'ok()');
+  assert.equal(plan.servicesToCreate.length, 1);
+  assert.equal(plan.servicesToCreate[0], fresh[1]);
+  assert.deepEqual(plan.methodsToDelete, [{ endpointId: 'copy', methodName: 'Login', reason: 'duplicate', duplicateOfId: 'custom' }]);
+  assert.equal(plan.methodsToUpdate.length, 1);
+  const u = plan.methodsToUpdate[0];
+  assert.equal(u.endpoint, custom);
+  assert.deepEqual(u.newPayload, { a: 1 });
+  assert.equal(u.newStreamType, 'unary');
+  assert.equal(u.newServerAddress, '{{GRPC}}');
+  assert.equal(u.oldServerAddress, undefined);
+  assert.deepEqual(u.configOverrides, { pre_request_script: 'x()' });
+  assert.deepEqual(u.mergedDuplicates, [{ endpointId: 'copy', methodName: 'Login' }]);
+  assert.deepEqual(u.diff, { added: ['a'], removed: [], changed: [] });
 });
 
-test('reflection sync: renamed endpoint matches by configured method, not by name', () => {
-  const renamed = grpcEp('renamed', 'f-auth', 'My login', { method: 'Login' });
-  const plan = planReflectionSync(ROOT, folders, [renamed], services, { 'pkg.Auth/Login': {} });
-  assert.equal(plan.methodsToCreate.length, 0);
-  assert.equal(plan.methodsToDelete.length, 0);
-});
-
-test('reflection sync: stale method removed, no-op otherwise', () => {
-  const login = grpcEp('login', 'f-auth', 'Login');
-  const old = grpcEp('old', 'f-auth', 'Logout');
-  const plan = planReflectionSync(ROOT, folders, [login, old], services, { 'pkg.Auth/Login': {} });
-  assert.deepEqual(plan.methodsToDelete.map((m) => [m.endpointId, m.reason]), [['old', 'stale']]);
-  assert.equal(plan.methodsToUpdate.length, 0);
-  assert.equal(plan.methodsToCreate.length, 0);
-});
-
-test('reflection sync: stray copy of a service method elsewhere in the tree is a duplicate', () => {
-  const misc = folder('f-misc', 'Misc', ROOT);
-  const kept = grpcEp('kept', 'f-auth', 'Login', { pre_request_script: 'a()' });
-  const stray = grpcEp('stray', 'f-misc', 'Login');
-  const plan = planReflectionSync(ROOT, [...folders, misc], [kept, stray], services, { 'pkg.Auth/Login': {} });
-  assert.deepEqual(plan.methodsToDelete.map((m) => [m.endpointId, m.reason]), [['stray', 'duplicate']]);
+test('folder lookup and payload helpers cross the bridge', () => {
+  const byId = new Map(folders.map((f) => [f.id, f]));
+  assert.equal(getFolderDotPath('f-auth', ROOT, byId), 'pkg.Auth');
+  assert.equal(findServiceFolder('pkg.Auth', ROOT, folders, []), folders[2]);
+  assert.equal(findServiceFolder('pkg.Missing', ROOT, folders, []), undefined);
+  assert.deepEqual(reconcilePayload({ m: { mine: 1 } }, { m: { key: 0 }, n: true }), {
+    updatedPayload: { m: { mine: 1 }, n: true },
+    changed: true,
+  });
+  assert.deepEqual(reconcilePayload({ m: { mine: 1 } }, { m: { other: 0 } }, { knownMapFields: new Set(['m']) }), {
+    updatedPayload: { m: { mine: 1 } },
+    changed: false,
+  });
+  assert.deepEqual(computePayloadFieldDiff({ a: 1, b: { c: 1 } }, { b: { c: 2 }, d: 0 }), {
+    added: ['d'],
+    removed: ['a'],
+    changed: ['b.c'],
+  });
 });
 
 test('executeReflectionSync: applies merged overrides and tolerates already-deleted duplicates', async () => {

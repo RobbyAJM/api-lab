@@ -10,10 +10,10 @@ import { errorToastAllowed, isApiError } from './utils/apiError.ts';
 import { installUnhandledApiErrorToasts, notifyApiError } from './api/client';
 import { setMcpQueryClient, startMcpBridge } from './utils/mcpRuntime.ts';
 import { McpApprovalPrompt } from './components/settings/McpApprovalPrompt';
+import { initAppLogic } from './utils/appLogic.ts';
 
 void initDesktopLogging();
 installUnhandledApiErrorToasts(window);
-void startMcpBridge();
 
 /**
  * Server failures are already logged by `apiRequest`; here they only add the query or
@@ -51,13 +51,25 @@ const queryClient = new QueryClient({
 
 setMcpQueryClient(queryClient);
 
-ReactDOM.createRoot(document.getElementById('root') as HTMLElement).render(
-  <React.StrictMode>
-    <ErrorBoundary>
-      <QueryClientProvider client={queryClient}>
-        <App />
-        <McpApprovalPrompt />
-      </QueryClientProvider>
-    </ErrorBoundary>
-  </React.StrictMode>
-);
+const rootElement = document.getElementById('root') as HTMLElement;
+
+// Request, protocol and spec logic is Rust compiled to WebAssembly (packages/app-logic).
+// It must be loaded before anything calls it: the UI and the MCP bridge.
+initAppLogic()
+  .then(() => {
+    void startMcpBridge();
+    ReactDOM.createRoot(rootElement).render(
+      <React.StrictMode>
+        <ErrorBoundary>
+          <QueryClientProvider client={queryClient}>
+            <App />
+            <McpApprovalPrompt />
+          </QueryClientProvider>
+        </ErrorBoundary>
+      </React.StrictMode>
+    );
+  })
+  .catch((error: unknown) => {
+    logger.error('app', 'Could not load the app logic module', { error });
+    rootElement.textContent = `API Lab could not start: ${error instanceof Error ? error.message : String(error)}`;
+  });

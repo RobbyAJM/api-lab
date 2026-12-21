@@ -1,5 +1,8 @@
 import type { CollectionFolder, Endpoint } from '@api-lab/api-types';
+import { appLogic, unwrapAppLogic } from './appLogic.ts';
 import { isReflectionFolder, isSwaggerFolder } from './folderTree.ts';
+
+// Reveal, rename, duplicate and breadcrumb-menu logic lives in packages/app-logic/src/sidebar.
 
 /* -------------------------------------------------------------------------- */
 /* Node keys                                                                  */
@@ -80,6 +83,21 @@ export function collapseAllNodes(): TreeExpansionState {
 /* Breadcrumb reveal                                                          */
 /* -------------------------------------------------------------------------- */
 
+/** The fields of a folder the Rust sidebar logic reads; the folder kind is decided here. */
+function sidebarFolders(
+  folders: readonly CollectionFolder[] | null | undefined,
+  kinds?: { collectionSettings?: Record<string, any> }
+): string {
+  return JSON.stringify(
+    (folders ?? []).map((f) => ({
+      id: f.id,
+      parent_folder_id: f.parent_folder_id ?? null,
+      reflection: kinds ? isReflectionFolder(f, kinds.collectionSettings) : false,
+      swagger: kinds ? isSwaggerFolder(f, kinds.collectionSettings) : false,
+    }))
+  );
+}
+
 /**
  * Ordered folder ids from the root folder down to (and including) `folderId`.
  * Cycle-safe; stops at unknown parents.
@@ -89,20 +107,7 @@ export function resolveFolderIdPath(
   folderId: string | null | undefined
 ): string[] {
   if (!folderId || !folders || folders.length === 0) return [];
-  const byId = new Map<string, CollectionFolder>();
-  for (const f of folders) byId.set(f.id, f);
-  if (!byId.has(folderId)) return [];
-  const path: string[] = [];
-  const visited = new Set<string>();
-  let curr: string | null | undefined = folderId;
-  while (curr && !visited.has(curr)) {
-    visited.add(curr);
-    const node = byId.get(curr);
-    if (!node) break;
-    path.push(node.id);
-    curr = node.parent_folder_id;
-  }
-  return path.reverse();
+  return unwrapAppLogic<string[]>(appLogic.sidebarFolderIdPath(sidebarFolders(folders), folderId));
 }
 
 export interface SidebarRevealPlan {
@@ -122,14 +127,9 @@ export function planSidebarReveal(
   folders: readonly CollectionFolder[] | null | undefined,
   folderId?: string | null
 ): SidebarRevealPlan {
-  const collectionKey = sidebarItemKey('collection', collectionId);
-  const folderPath = resolveFolderIdPath(folders, folderId);
-  const expandKeys = [collectionKey, ...folderPath.map((id) => sidebarItemKey('folder', id))];
-  const selectKey =
-    folderPath.length > 0
-      ? sidebarItemKey('folder', folderPath[folderPath.length - 1])
-      : collectionKey;
-  return { expandKeys, selectKey };
+  return unwrapAppLogic<SidebarRevealPlan>(
+    appLogic.sidebarRevealPlan(collectionId, sidebarFolders(folders), folderId || undefined)
+  );
 }
 
 /* -------------------------------------------------------------------------- */
@@ -144,12 +144,7 @@ export type RenameValidation =
 
 /** Validates an inline rename. Empty names are rejected; unchanged names are a no-op. */
 export function validateItemRename(value: string, currentName: string): RenameValidation {
-  const name = (value ?? '').trim();
-  if (!name) return { ok: false, error: 'Name cannot be empty' };
-  if (name.length > MAX_ITEM_NAME_LENGTH) {
-    return { ok: false, error: `Name must be ${MAX_ITEM_NAME_LENGTH} characters or fewer` };
-  }
-  return { ok: true, name, changed: name !== (currentName ?? '').trim() };
+  return unwrapAppLogic<RenameValidation>(appLogic.sidebarValidateRename(value ?? '', currentName ?? ''));
 }
 
 /** True for a bare F2 press (no modifiers). */
@@ -182,16 +177,9 @@ export function isTextEntryTarget(
  * `Login (copy 2)`, `Login (copy 3)`… Duplicating a copy reuses its base name.
  */
 export function buildDuplicateName(name: string, siblingNames: readonly string[]): string {
-  const trimmed = (name || '').trim() || 'Untitled';
-  const base = trimmed.replace(/\s\(copy(?: \d+)?\)$/, '') || trimmed;
-  const taken = new Set(siblingNames.map((n) => n.trim()));
-  const first = `${base} (copy)`;
-  if (!taken.has(first)) return first;
-  for (let i = 2; i < 10_000; i += 1) {
-    const candidate = `${base} (copy ${i})`;
-    if (!taken.has(candidate)) return candidate;
-  }
-  return `${base} (copy ${Date.now()})`;
+  return unwrapAppLogic<string>(
+    appLogic.sidebarDuplicateName(name || '', JSON.stringify(siblingNames.map((n) => String(n))), Date.now())
+  );
 }
 
 type Sortable = Pick<Endpoint, 'id' | 'name' | 'sort_order'>;
@@ -209,18 +197,6 @@ export interface DuplicatePlacementPlan {
   siblingUpdates: { id: string; sort_order: number }[];
 }
 
-const COPY_PLACEHOLDER_ID = '__api_lab_copy__';
-
-function landsRightAfter(
-  siblings: readonly Sortable[],
-  originalId: string,
-  copy: Sortable
-): boolean {
-  const ordered = [...siblings, copy].sort(compareEndpointOrder);
-  const idx = ordered.findIndex((s) => s.id === originalId);
-  return idx >= 0 && ordered[idx + 1]?.id === copy.id;
-}
-
 /**
  * Plans where a duplicated endpoint goes so it renders immediately after the original
  * within the same parent. Prefers touching no siblings (reusing the original's
@@ -231,36 +207,10 @@ export function planDuplicatePlacement(
   originalId: string,
   copyName: string
 ): DuplicatePlacementPlan {
-  const original = siblings.find((s) => s.id === originalId);
-  if (!original) {
-    const max = siblings.reduce((m, s) => Math.max(m, s.sort_order), 0);
-    return { sortOrder: max + 1, siblingUpdates: [] };
-  }
-  // Sharing the original's sort_order works whenever no sibling name sorts between
-  // "Name" and "Name (copy)" (the common case): no sibling is touched.
-  const copy = { id: COPY_PLACEHOLDER_ID, name: copyName, sort_order: original.sort_order };
-  if (landsRightAfter(siblings, originalId, copy)) {
-    return { sortOrder: original.sort_order, siblingUpdates: [] };
-  }
-
-  // No free slot: renumber everything sequentially with the copy inserted after the original.
-  const ordered = [...siblings].sort(compareEndpointOrder);
-  const insertAt = ordered.findIndex((s) => s.id === originalId) + 1;
-  const sequence: (Sortable | null)[] = [
-    ...ordered.slice(0, insertAt),
-    null,
-    ...ordered.slice(insertAt),
-  ];
-  let sortOrder = 0;
-  const siblingUpdates: { id: string; sort_order: number }[] = [];
-  sequence.forEach((item, index) => {
-    if (item === null) {
-      sortOrder = index;
-    } else if (item.sort_order !== index) {
-      siblingUpdates.push({ id: item.id, sort_order: index });
-    }
-  });
-  return { sortOrder, siblingUpdates };
+  const rows = siblings.map((s) => ({ id: s.id, name: s.name, sort_order: s.sort_order }));
+  return unwrapAppLogic<DuplicatePlacementPlan>(
+    appLogic.sidebarDuplicatePlacement(JSON.stringify(rows), originalId, copyName)
+  );
 }
 
 /** Body for POST /collections/{id}/endpoints that clones an endpoint under a new name. */
@@ -319,52 +269,14 @@ export function resolveBreadcrumbMenuItems(
   folders: readonly CollectionFolder[] | null | undefined,
   options: { collectionSettings?: Record<string, any>; endpointFolderId?: string | null } = {}
 ): BreadcrumbMenuItem[] {
-  const list = folders ?? [];
   const { collectionSettings, endpointFolderId } = options;
-
-  if (segment.kind === 'folder') {
-    const folder = list.find((f) => f.id === segment.folderId);
-    if (!folder) return [];
-    return [
-      {
-        id: 'settings',
-        label: 'Settings',
-        action: {
-          type: 'folder-settings',
-          variant: resolveFolderSettingsVariant(folder, collectionSettings),
-          folderId: folder.id,
-        },
-      },
-    ];
-  }
-
-  const roots = list.filter((f) => !f.parent_folder_id);
-  const endpointRootId = resolveFolderIdPath(list, endpointFolderId)[0];
-  const pick = (match: (f: CollectionFolder) => boolean): CollectionFolder | undefined => {
-    const own = roots.find((f) => f.id === endpointRootId);
-    if (own && match(own)) return own;
-    return roots.find(match);
-  };
-
-  const items: BreadcrumbMenuItem[] = [];
-  const swaggerRoot = pick((f) => isSwaggerFolder(f, collectionSettings));
-  if (swaggerRoot) {
-    items.push({
-      id: 'sync-swagger',
-      label: 'Sync Swagger',
-      action: { type: 'sync-swagger', folderId: swaggerRoot.id },
-    });
-  }
-  const reflectionRoot = pick((f) => isReflectionFolder(f, collectionSettings));
-  if (reflectionRoot) {
-    items.push({
-      id: 'sync-reflection',
-      label: 'Sync Reflection',
-      action: { type: 'sync-reflection', folderId: reflectionRoot.id },
-    });
-  }
-  items.push({ id: 'settings', label: 'Settings', action: { type: 'collection-settings' } });
-  return items;
+  return unwrapAppLogic<BreadcrumbMenuItem[]>(
+    appLogic.sidebarBreadcrumbMenu(
+      JSON.stringify(segment),
+      sidebarFolders(folders, { collectionSettings }),
+      endpointFolderId || undefined
+    )
+  );
 }
 
 /* -------------------------------------------------------------------------- */

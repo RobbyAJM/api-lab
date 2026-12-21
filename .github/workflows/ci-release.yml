@@ -41,6 +41,23 @@ jobs:
       - name: Install JavaScript dependencies
         run: pnpm install --frozen-lockfile
 
+      # The desktop UI loads packages/app-logic as WebAssembly (scripts/build-app-logic.mjs).
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: wasm
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Install wasm-bindgen CLI
+        uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-bindgen-cli@0.2.130
+
       - name: Run desktop TypeScript tests
         run: pnpm run test:ts
 
@@ -103,7 +120,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Run desktop and package Rust unit tests
-        run: cargo test --locked --lib --no-default-features -p api-lab-desktop -p rust-core -p grpc-client -p fix-client
+        run: cargo test --locked --lib --no-default-features -p api-lab-desktop -p rust-core -p grpc-client -p fix-client -p app-logic
 
   build:
     name: Build ${{ matrix.name }}
@@ -174,12 +191,17 @@ jobs:
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ runner.os == 'macOS' && 'x86_64-apple-darwin,aarch64-apple-darwin' || matrix.target }}
+          targets: ${{ runner.os == 'macOS' && 'x86_64-apple-darwin,aarch64-apple-darwin,wasm32-unknown-unknown' || format('{0},wasm32-unknown-unknown', matrix.target) }}
 
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.target }}
+
+      - name: Install wasm-bindgen CLI
+        uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-bindgen-cli@0.2.130
 
       - name: Verify updater signing configuration
         shell: bash

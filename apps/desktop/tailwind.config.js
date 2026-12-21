@@ -3,6 +3,8 @@ export default {
   content: [
     "./index.html",
     "./src/**/*.{js,ts,jsx,tsx}",
+    // Class names that Rust (packages/app-logic, loaded as WebAssembly) hands to the UI.
+    "../../packages/app-logic/src/**/*.rs",
   ],
   darkMode: 'class',
   theme: {

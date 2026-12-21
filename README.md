@@ -6,7 +6,7 @@
 
 <p align="center">
   <b>A fast, lightweight, Rust-native API client for HTTP/REST, gRPC and FIX.</b><br>
-  Open-source, self-hosted alternative to Postman, Insomnia, Bruno and Hoppscotch, with a 7.9 MB Windows installer.
+  Open-source, self-hosted alternative to Postman, Insomnia, Bruno and Hoppscotch, with a 10.4 MB Windows installer.
 </p>
 
 <p align="center">
@@ -39,7 +39,7 @@ API Lab uses the operating system's built-in WebView (WebView2 on Windows, WebKi
 
 | API client (latest release) | Built with | Windows installer | macOS installer | Linux `.deb` |
 |---|---|---|---|---|
-| **API Lab 0.1.209** | **Rust + Tauri v2** | **7.9 MB** (`.exe`) · 10.3 MB (`.msi`) | **23.0 MB** (universal `.dmg`) | **12.1 MB** |
+| **API Lab 0.1.274** | **Rust + Tauri v2** | **10.4 MB** (`.exe`) · 13.7 MB (`.msi`) | **31.7 MB** (universal `.dmg`) | **16.2 MB** |
 | Hoppscotch Desktop 26.11.1 | Tauri | 45.4 MB (`.msi`) | 46.7 MB (Apple silicon `.dmg`) | 47.4 MB |
 | Bruno 4.4.0 | Electron | 143.0 MB (`.exe`) · 150.5 MB (`.msi`) | 174.8 MB (Apple silicon `.dmg`) | 134.1 MB |
 | Insomnia 13.5.0 | Electron | 548.8 MB (NSIS `.exe`) | 386.9 MB (`.dmg`) | 463.6 MB |
@@ -49,6 +49,7 @@ API Lab uses the operating system's built-in WebView (WebView2 on Windows, WebKi
 ### Rust from the socket to the server
 
 - **Requests run in Rust, not in the UI.** HTTP uses `reqwest` with `rustls`, gRPC uses `tonic` with `prost-reflect`, and FIX uses a dedicated Rust session engine (`packages/fix-client`), all on the `tokio` async runtime. No JavaScript sits in the request path, and no browser CORS rules, proxy or browser extension apply.
+- **The UI's logic is Rust too.** cURL import and export, OpenAPI parsing and spec sync, FIX message parsing and building, workflow run history and variables, editor autocomplete, script chaining and the response viewer's formatting live in `packages/app-logic`, a Rust crate the UI loads as WebAssembly and calls synchronously. React components stay in TypeScript; the logic behind them is tested natively with `cargo test`.
 - **Small native core.** The Rust host process uses about 13 MB of private memory on Windows 11. The UI renders in a separate system WebView; see [performance](docs/performance.md) for full numbers.
 - **The server is Rust too.** Workspace sync is one Axum + SQLx binary in front of PostgreSQL. It needs no Node.js, Java or container orchestration.
 - **Keyboard-first.** `Ctrl+Enter` sends, `Ctrl+S` saves, `Ctrl+K` searches endpoints, `Ctrl+P` opens the command palette, `Ctrl+E` switches environments and `Ctrl+B` toggles the sidebar. The flat, high-density layout keeps payloads on screen instead of padding.
@@ -94,7 +95,7 @@ Tabs that persist across restarts, unsaved-change tracking, light and dark theme
 |---|---|---|---|---|---|
 | License | **MIT / Apache-2.0** | Proprietary | Apache-2.0 | MIT | MIT |
 | Desktop runtime | **Rust + Tauri v2** | Electron | Electron | Electron | Tauri |
-| Windows installer | **7.9 MB** | n/a | 548.8 MB | 143.0 MB | 45.4 MB |
+| Windows installer | **10.4 MB** | n/a | 548.8 MB | 143.0 MB | 45.4 MB |
 | HTTP / REST | ✅ | ✅ | ✅ | ✅ | ✅ |
 | gRPC (incl. streaming) | ✅ | ✅ | ✅ | ✅ | ❌ |
 | gRPC server reflection | ✅ | ✅ | ✅ | ✅ | ❌ |
@@ -151,7 +152,12 @@ Not yet. API Lab focuses on HTTP/REST, gRPC and FIX.
 
 ## Build from source
 
-Requires Rust (stable), Node.js with pnpm, and Docker (or PostgreSQL 14+).
+Requires Rust (stable), Node.js with pnpm, and Docker (or PostgreSQL 14+). Most of the UI's logic (cURL, specs, FIX, workflows, editor autocomplete, script chains and the response viewer) is Rust compiled to WebAssembly (`packages/app-logic`), so add the wasm target and the `wasm-bindgen` CLI once:
+
+```bash
+rustup target add wasm32-unknown-unknown
+cargo install wasm-bindgen-cli --version 0.2.130 --locked
+```
 
 ```bash
 cp .env.example .env            # set ENV_ENCRYPTION_KEY=$(openssl rand -hex 32)
@@ -172,6 +178,7 @@ api-lab/
 │   │   └── src-tauri/           # Native request runner (HTTP, gRPC, FIX + stunnel lifecycle)
 │   └── server/                  # Axum sync server + WebSocket rooms + PostgreSQL
 ├── packages/
+│   ├── app-logic/               # UI logic in Rust, loaded as WebAssembly (cURL, specs, FIX, workflows, editor, scripts)
 │   ├── rust-core/               # Shared Rust models, AES-256-GCM crypto, variable engine
 │   ├── grpc-client/             # Tonic reflection gRPC caller
 │   ├── fix-client/              # FIX framing, initiator session state, stunnel config

@@ -5,9 +5,9 @@
   "type": "module",
   "scripts": {
     "tauri": "tauri",
-    "dev": "vite",
-    "build": "tsc && vite build",
-    "test": "node --experimental-strip-types --test src/utils/*.test.ts",
+    "dev": "node ../../scripts/build-app-logic.mjs --debug && vite",
+    "build": "node ../../scripts/build-app-logic.mjs && tsc && vite build",
+    "test": "node ../../scripts/build-app-logic.mjs && node --experimental-strip-types --import ../../scripts/app-logic-node-init.mjs --test src/utils/*.test.ts",
     "preview": "vite preview"
   },
   "dependencies": {

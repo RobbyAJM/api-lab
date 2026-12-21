@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom';
 import { BookOpen, Check, Copy, Search, X } from 'lucide-react';
 import {
-  SCRIPT_DICTIONARY,
+  getScriptDictionary,
   SCRIPT_DICTIONARY_SHORTCUT_LABEL,
   SCRIPT_PROTOCOLS,
   SCRIPT_PROTOCOL_LABELS,
@@ -453,7 +453,7 @@ export interface ScriptDictionaryButtonProps {
  */
 export const ScriptDictionaryButton: React.FC<ScriptDictionaryButtonProps> = ({ protocol, className }) => {
   const [open, setOpen] = useState(false);
-  const [topic, setTopic] = useState(SCRIPT_DICTIONARY[0].id);
+  const [topic, setTopic] = useState(() => getScriptDictionary()[0].id);
   const [protocolFilter, setProtocolFilter] = useState<ScriptProtocol | 'all'>(protocol ?? 'all');
   const [query, setQuery] = useState('');
   const buttonRef = useRef<HTMLButtonElement>(null);
