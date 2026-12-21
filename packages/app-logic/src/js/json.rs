@@ -5,9 +5,11 @@
 //! last value. OpenAPI documents rely on that order (paths, response codes), and bodies the
 //! UI pretty-prints must come out byte-for-byte as `JSON.stringify(JSON.parse(x), null, 2)`.
 
+use std::borrow::Cow;
+use std::collections::HashMap;
 use std::fmt;
 
-use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
+use serde::de::{self, Deserialize, DeserializeOwned, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde::ser::{Serialize, SerializeMap, SerializeSeq, Serializer};
 
 use super::number::to_js_string;
@@ -26,10 +28,20 @@ pub enum Value {
 
 /// A map with JavaScript object property order: array-index keys first in ascending order,
 /// then other keys in insertion order. A repeated key keeps its position, takes the value.
-#[derive(Debug, Clone, PartialEq)]
+///
+/// Index keys live in their own sorted list (found by binary search) and other keys in
+/// insertion order, with a hash index once an object grows past a few dozen keys, so
+/// building an object stays linear in its size like a JavaScript object.
+#[derive(Debug, Clone)]
 pub struct JsMap<V> {
-    entries: Vec<(String, V)>,
+    indexed: Vec<(u32, String, V)>,
+    named: Vec<(String, V)>,
+    /// Position in `named` by key; built once `named` grows past [`LOOKUP_FROM`].
+    lookup: Option<HashMap<String, usize>>,
 }
+
+/// Below this many named keys a linear scan is faster than hashing.
+const LOOKUP_FROM: usize = 32;
 
 /// An ordered JSON object.
 pub type Object = JsMap<Value>;
@@ -37,8 +49,16 @@ pub type Object = JsMap<Value>;
 impl<V> Default for JsMap<V> {
     fn default() -> Self {
         Self {
-            entries: Vec::new(),
+            indexed: Vec::new(),
+            named: Vec::new(),
+            lookup: None,
         }
+    }
+}
+
+impl<V: PartialEq> PartialEq for JsMap<V> {
+    fn eq(&self, other: &Self) -> bool {
+        self.indexed == other.indexed && self.named == other.named
     }
 }
 
@@ -54,48 +74,89 @@ fn array_index(key: &str) -> Option<u32> {
     (n < u64::from(u32::MAX)).then_some(n as u32)
 }
 
+/// Where a key is, or would go.
+enum Slot {
+    Indexed(Result<usize, usize>),
+    Named(Option<usize>),
+}
+
 impl<V> JsMap<V> {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
+    fn slot(&self, key: &str) -> Slot {
+        match array_index(key) {
+            Some(n) => Slot::Indexed(self.indexed.binary_search_by_key(&n, |(i, _, _)| *i)),
+            None => Slot::Named(match &self.lookup {
+                Some(lookup) => lookup.get(key).copied(),
+                None => self.named.iter().position(|(k, _)| k == key),
+            }),
+        }
+    }
+
     /// Sets `key` like a JavaScript property assignment.
     pub fn insert(&mut self, key: impl Into<String>, value: V) {
         let key = key.into();
-        if let Some(slot) = self.entries.iter_mut().find(|(k, _)| *k == key) {
-            slot.1 = value;
-            return;
-        }
-        match array_index(&key) {
-            Some(index) => {
-                // Index keys sit before every other key, in ascending order.
-                let at = self
-                    .entries
-                    .iter()
-                    .position(|(k, _)| array_index(k).is_none_or(|other| other > index))
-                    .unwrap_or(self.entries.len());
-                self.entries.insert(at, (key, value));
+        match self.slot(&key) {
+            Slot::Indexed(Ok(at)) => self.indexed[at].2 = value,
+            Slot::Indexed(Err(at)) => {
+                let n = array_index(&key).unwrap_or_default();
+                self.indexed.insert(at, (n, key, value));
             }
-            None => self.entries.push((key, value)),
+            Slot::Named(Some(at)) => self.named[at].1 = value,
+            Slot::Named(None) => {
+                if let Some(lookup) = &mut self.lookup {
+                    lookup.insert(key.clone(), self.named.len());
+                }
+                self.named.push((key, value));
+                if self.lookup.is_none() && self.named.len() > LOOKUP_FROM {
+                    self.rebuild_lookup();
+                }
+            }
         }
+    }
+
+    fn rebuild_lookup(&mut self) {
+        self.lookup = Some(
+            self.named
+                .iter()
+                .enumerate()
+                .map(|(i, (k, _))| (k.clone(), i))
+                .collect(),
+        );
     }
 
     #[must_use]
     pub fn get(&self, key: &str) -> Option<&V> {
-        self.entries.iter().find(|(k, _)| k == key).map(|(_, v)| v)
+        match self.slot(key) {
+            Slot::Indexed(Ok(at)) => Some(&self.indexed[at].2),
+            Slot::Named(Some(at)) => Some(&self.named[at].1),
+            _ => None,
+        }
     }
 
     pub fn get_mut(&mut self, key: &str) -> Option<&mut V> {
-        self.entries
-            .iter_mut()
-            .find(|(k, _)| k == key)
-            .map(|(_, v)| v)
+        match self.slot(key) {
+            Slot::Indexed(Ok(at)) => Some(&mut self.indexed[at].2),
+            Slot::Named(Some(at)) => Some(&mut self.named[at].1),
+            _ => None,
+        }
     }
 
     pub fn remove(&mut self, key: &str) -> Option<V> {
-        let at = self.entries.iter().position(|(k, _)| k == key)?;
-        Some(self.entries.remove(at).1)
+        match self.slot(key) {
+            Slot::Indexed(Ok(at)) => Some(self.indexed.remove(at).2),
+            Slot::Named(Some(at)) => {
+                let (_, value) = self.named.remove(at);
+                if self.lookup.is_some() {
+                    self.rebuild_lookup();
+                }
+                Some(value)
+            }
+            _ => None,
+        }
     }
 
     #[must_use]
@@ -104,31 +165,37 @@ impl<V> JsMap<V> {
     }
 
     pub fn iter(&self) -> impl Iterator<Item = (&String, &V)> {
-        self.entries.iter().map(|(k, v)| (k, v))
+        self.indexed
+            .iter()
+            .map(|(_, k, v)| (k, v))
+            .chain(self.named.iter().map(|(k, v)| (k, v)))
     }
 
     pub fn keys(&self) -> impl Iterator<Item = &String> {
-        self.entries.iter().map(|(k, _)| k)
+        self.iter().map(|(k, _)| k)
     }
 
     pub fn values(&self) -> impl Iterator<Item = &V> {
-        self.entries.iter().map(|(_, v)| v)
+        self.iter().map(|(_, v)| v)
     }
 
     /// The value at a position in property order.
     #[must_use]
     pub fn value_at(&self, index: usize) -> Option<&V> {
-        self.entries.get(index).map(|(_, v)| v)
+        match index.checked_sub(self.indexed.len()) {
+            None => self.indexed.get(index).map(|(_, _, v)| v),
+            Some(i) => self.named.get(i).map(|(_, v)| v),
+        }
     }
 
     #[must_use]
     pub fn len(&self) -> usize {
-        self.entries.len()
+        self.indexed.len() + self.named.len()
     }
 
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
+        self.len() == 0
     }
 }
 
@@ -331,7 +398,101 @@ impl Value {
 
 /// `JSON.parse`. The error text is for display only.
 pub fn parse(text: &str) -> Result<Value, String> {
-    serde_json::from_str(text).map_err(|e| e.to_string())
+    from_str(text)
+}
+
+/// The deepest nesting of arrays and objects [`from_str`] accepts. `JSON.parse` takes far
+/// deeper input; this bound keeps the recursive Rust code that reads and writes values well
+/// inside the 1 MiB WebAssembly stack. In the release build 2,000 levels still fit through
+/// the deepest bridge paths and 3,000 overflowed (which breaks the module for every later
+/// call), so 512 leaves about 4x headroom.
+pub const MAX_DEPTH: usize = 512;
+
+/// Deserializes JSON that `JSON.parse` would accept (up to [`MAX_DEPTH`] levels).
+///
+/// Unlike `serde_json::from_str` it does not stop at 128 levels, and a `\u` escape of an
+/// unpaired UTF-16 surrogate (valid JSON, and what `JSON.stringify` writes for one) reads as
+/// U+FFFD, the same character a JavaScript string with that unit becomes when it is passed
+/// to WebAssembly, instead of failing the whole document.
+pub fn from_str<T: DeserializeOwned>(text: &str) -> Result<T, String> {
+    let text = prepare(text)?;
+    let mut de = serde_json::Deserializer::from_str(&text);
+    de.disable_recursion_limit();
+    let value = T::deserialize(&mut de).map_err(|e| e.to_string())?;
+    de.end().map_err(|e| e.to_string())?;
+    Ok(value)
+}
+
+/// Checks nesting depth and replaces escapes of unpaired surrogates with `\uFFFD`.
+fn prepare(text: &str) -> Result<Cow<'_, str>, String> {
+    let bytes = text.as_bytes();
+    let hex4 = |at: usize| -> Option<u16> {
+        let digits = bytes.get(at..at + 4)?;
+        let digits = std::str::from_utf8(digits).ok()?;
+        u16::from_str_radix(digits, 16).ok()
+    };
+    let is_high = |u: u16| (0xD800..0xDC00).contains(&u);
+    let is_low = |u: u16| (0xDC00..0xE000).contains(&u);
+    let mut out: Option<String> = None;
+    let mut copied = 0;
+    let mut depth = 0usize;
+    let mut in_string = false;
+    let mut i = 0;
+    while i < bytes.len() {
+        match (in_string, bytes[i]) {
+            (true, b'"') => in_string = false,
+            (true, b'\\') => {
+                let unit = (bytes.get(i + 1) == Some(&b'u'))
+                    .then(|| hex4(i + 2))
+                    .flatten();
+                match unit {
+                    Some(u) if is_high(u) => {
+                        let paired = bytes.get(i + 6..i + 8) == Some(b"\\u".as_slice())
+                            && hex4(i + 8).is_some_and(is_low);
+                        if paired {
+                            i += 12;
+                        } else {
+                            let buf = out.get_or_insert_with(|| String::with_capacity(text.len()));
+                            buf.push_str(&text[copied..i]);
+                            buf.push_str("\\uFFFD");
+                            i += 6;
+                            copied = i;
+                        }
+                    }
+                    Some(u) if is_low(u) => {
+                        let buf = out.get_or_insert_with(|| String::with_capacity(text.len()));
+                        buf.push_str(&text[copied..i]);
+                        buf.push_str("\\uFFFD");
+                        i += 6;
+                        copied = i;
+                    }
+                    Some(_) => i += 6,
+                    None => i += 2,
+                }
+                continue;
+            }
+            (true, _) => {}
+            (false, b'"') => in_string = true,
+            (false, b'[' | b'{') => {
+                depth += 1;
+                if depth > MAX_DEPTH {
+                    return Err(format!(
+                        "JSON nested deeper than {MAX_DEPTH} levels is not supported"
+                    ));
+                }
+            }
+            (false, b']' | b'}') => depth = depth.saturating_sub(1),
+            (false, _) => {}
+        }
+        i += 1;
+    }
+    Ok(match out {
+        Some(mut buf) => {
+            buf.push_str(&text[copied..]);
+            Cow::Owned(buf)
+        }
+        None => Cow::Borrowed(text),
+    })
 }
 
 /// `JSON.stringify(value)` (no indentation).
@@ -621,5 +782,83 @@ mod tests {
     fn rejects_invalid_json() {
         assert!(parse("{a:1}").is_err());
         assert!(parse("{{ID}}").is_err());
+        assert!(parse("[1] x").is_err());
+        assert!(parse(r#"["\ud800"#).is_err());
+    }
+
+    fn nested(depth: usize) -> String {
+        format!(
+            "{}0{}",
+            r#"{"a":["#.repeat(depth / 2),
+            "]}".repeat(depth / 2)
+        )
+    }
+
+    #[test]
+    fn reads_nesting_past_serde_default_up_to_the_limit() {
+        let deep = nested(MAX_DEPTH);
+        let value = parse(&deep).unwrap();
+        assert_eq!(stringify(&value), deep);
+        let error = parse(&nested(MAX_DEPTH + 2)).unwrap_err();
+        assert!(
+            error.contains(&format!("deeper than {MAX_DEPTH}")),
+            "{error}"
+        );
+        // Brackets inside strings do not count.
+        let text = format!(r#"["{}"]"#, "[".repeat(5000));
+        assert!(parse(&text).is_ok());
+    }
+
+    #[test]
+    fn reads_unpaired_surrogate_escapes_as_replacement_characters() {
+        let read = |text: &str| parse(text).unwrap().as_array().unwrap()[0].clone();
+        assert_eq!(read(r#"["a\ud800b"]"#), Value::from("a\u{FFFD}b"));
+        assert_eq!(read(r#"["\udc00"]"#), Value::from("\u{FFFD}"));
+        assert_eq!(
+            read(r#"["\ud800\ud800\udc00"]"#),
+            Value::from("\u{FFFD}\u{10000}")
+        );
+        assert_eq!(read(r#"["\ud83d\ude00"]"#), Value::from("\u{1F600}"));
+        // An escaped backslash followed by "ud800" is plain text, not an escape.
+        assert_eq!(read(r#"["\\ud800"]"#), Value::from("\\ud800"));
+        let object = parse(r#"{"k\ud800":1}"#).unwrap();
+        assert!(object.get("k\u{FFFD}").is_some());
+    }
+
+    #[test]
+    fn large_objects_keep_order_and_find_keys() {
+        let mut map: Object = JsMap::new();
+        for i in 0..100 {
+            map.insert(format!("k{i}"), Value::from(f64::from(i)));
+        }
+        map.insert("7", Value::from("seven"));
+        map.insert("k5", Value::from("five"));
+        map.insert("3", Value::from("three"));
+        assert_eq!(map.len(), 102);
+        assert_eq!(
+            map.keys().take(4).cloned().collect::<Vec<_>>(),
+            ["3", "7", "k0", "k1"]
+        );
+        assert_eq!(map.get("k5"), Some(&Value::from("five")));
+        assert_eq!(map.value_at(7), Some(&Value::from("five")));
+        assert_eq!(map.get("7"), Some(&Value::from("seven")));
+        assert_eq!(map.remove("k1"), Some(Value::from(1.0)));
+        assert_eq!(map.get("k99"), Some(&Value::from(99.0)));
+        assert!(map.get("k1").is_none());
+        map.insert("k1", Value::Null);
+        assert_eq!(map.keys().last().map(String::as_str), Some("k1"));
+        assert_eq!(map.remove("3"), Some(Value::from("three")));
+        assert_eq!(map.keys().next().map(String::as_str), Some("7"));
+
+        let text = format!(
+            "{{{}}}",
+            (0..50_000)
+                .map(|i| format!(r#""key{i}":{i}"#))
+                .collect::<Vec<_>>()
+                .join(",")
+        );
+        let object = parse(&text).unwrap();
+        assert_eq!(object.get("key49999"), Some(&Value::from(49_999.0)));
+        assert_eq!(stringify(&object), text);
     }
 }

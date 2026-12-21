@@ -37,8 +37,33 @@ export function cargoBuildArgs(release) {
   return args;
 }
 
-export function builtWasmPath(root, release) {
-  return path.join(root, 'target', WASM_TARGET, release ? 'release' : 'debug', 'app_logic.wasm');
+/** `target_directory` from `cargo metadata` output, or null when it cannot be read. */
+export function parseTargetDirectory(metadataJson) {
+  try {
+    const dir = JSON.parse(metadataJson ?? '').target_directory;
+    return typeof dir === 'string' && dir ? dir : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Where Cargo writes the module: its target directory honours CARGO_TARGET_DIR and build.target-dir. */
+export function builtWasmPath(targetDir, release) {
+  return path.join(targetDir, WASM_TARGET, release ? 'release' : 'debug', 'app_logic.wasm');
+}
+
+function cargoTargetDirectory(root) {
+  let metadata = null;
+  try {
+    metadata = execFileSync('cargo', ['metadata', '--format-version', '1', '--no-deps'], {
+      cwd: root,
+      encoding: 'utf8',
+      maxBuffer: 64 * 1024 * 1024,
+    });
+  } catch {
+    // Fall back to the default below.
+  }
+  return parseTargetDirectory(metadata) ?? path.join(root, 'target');
 }
 
 export function bindgenArgs(wasmPath, outDir) {
@@ -73,7 +98,7 @@ function main() {
   run('cargo', cargoBuildArgs(release), root);
   const outDir = path.join(root, OUT_DIR);
   fs.mkdirSync(outDir, { recursive: true });
-  run('wasm-bindgen', bindgenArgs(builtWasmPath(root, release), outDir), root);
+  run('wasm-bindgen', bindgenArgs(builtWasmPath(cargoTargetDirectory(root), release), outDir), root);
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

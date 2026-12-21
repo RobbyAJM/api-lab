@@ -7,6 +7,7 @@ import {
   cargoBuildArgs,
   lockedWasmBindgenVersion,
   parseCliVersion,
+  parseTargetDirectory,
 } from './build-app-logic.mjs';
 
 test('reads the locked wasm-bindgen crate version, not its helper crates', () => {
@@ -31,8 +32,15 @@ test('parses the CLI version', () => {
 test('builds the library for the wasm target', () => {
   assert.deepEqual(cargoBuildArgs(true), ['build', '-p', 'app-logic', '--lib', '--target', 'wasm32-unknown-unknown', '--release']);
   assert.deepEqual(cargoBuildArgs(false), ['build', '-p', 'app-logic', '--lib', '--target', 'wasm32-unknown-unknown']);
-  assert.equal(builtWasmPath('/r', true), path.join('/r', 'target', 'wasm32-unknown-unknown', 'release', 'app_logic.wasm'));
-  assert.equal(builtWasmPath('/r', false), path.join('/r', 'target', 'wasm32-unknown-unknown', 'debug', 'app_logic.wasm'));
+  assert.equal(builtWasmPath('/t', true), path.join('/t', 'wasm32-unknown-unknown', 'release', 'app_logic.wasm'));
+  assert.equal(builtWasmPath('/t', false), path.join('/t', 'wasm32-unknown-unknown', 'debug', 'app_logic.wasm'));
+});
+
+test("reads Cargo's target directory, which CARGO_TARGET_DIR and build.target-dir change", () => {
+  assert.equal(parseTargetDirectory('{"packages":[],"target_directory":"/elsewhere/target"}'), '/elsewhere/target');
+  assert.equal(parseTargetDirectory('{"packages":[]}'), null);
+  assert.equal(parseTargetDirectory('not json'), null);
+  assert.equal(parseTargetDirectory(null), null);
 });
 
 test('generates web bindings named app_logic', () => {

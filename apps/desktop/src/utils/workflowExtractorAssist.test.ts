@@ -194,4 +194,19 @@ describe('workflowExtractorAssist', () => {
     assert.ok(arrPaths.includes('body.json[0].id'));
     assert.equal(resolveExtractorPreview('body.json[0].id', rootArrayOutput).fullValue, 'row_1');
   });
+
+  it('suggests paths for deeply nested bodies and returns none instead of throwing past the limit', () => {
+    const nested = (depth: number): unknown => {
+      let value: unknown = 0;
+      for (let i = 0; i < depth; i++) value = { child: value };
+      return value;
+    };
+    const output = (body: unknown) => ({ protocol: 'http', status_code: 200, body }) as WorkflowNodeOutput;
+
+    // 130 levels: past serde_json's default limit of 128, which used to throw here.
+    const deep = extractResponsePathSuggestions(output(nested(130))).map((s) => s.path);
+    assert.ok(deep.includes('status_code'));
+    assert.ok(deep.some((path) => path.startsWith('body.json.child.child')));
+    assert.deepEqual(extractResponsePathSuggestions(output(nested(2000))), []);
+  });
 });

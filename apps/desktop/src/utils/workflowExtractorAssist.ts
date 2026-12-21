@@ -235,7 +235,15 @@ export function extractResponsePathSuggestions(
       ? { fields: output.fix_message.fields, message_type: output.fix_message.message_type }
       : output.fix_message,
   };
-  return unwrapAppLogic<ResponsePathSuggestion[]>(appLogic.workflowPathSuggestions(JSON.stringify(sample)));
+  // Suggestions are optional and the inspector asks for them while rendering: a response the
+  // Rust side cannot read (for example JSON nested past its depth limit) gets no suggestions
+  // instead of an error that would take down the view.
+  try {
+    return unwrapAppLogic<ResponsePathSuggestion[]>(appLogic.workflowPathSuggestions(JSON.stringify(sample)));
+  } catch (error) {
+    console.warn('Response path suggestions unavailable:', error);
+    return [];
+  }
 }
 
 /**

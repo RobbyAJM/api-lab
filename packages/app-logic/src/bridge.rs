@@ -42,7 +42,7 @@ fn respond<T: Serialize>(result: Result<T, String>) -> String {
 }
 
 fn input<T: DeserializeOwned>(json: &str, what: &str) -> Result<T, String> {
-    serde_json::from_str(json).map_err(|e| format!("Invalid {what}: {e}"))
+    crate::js::json::from_str(json).map_err(|e| format!("Invalid {what}: {e}"))
 }
 
 #[must_use]
@@ -126,7 +126,7 @@ pub fn openapi_parse_spec(doc_json: &str, source_url: &str, custom_base_url: &st
 #[must_use]
 pub fn openapi_find_route(routes_json: &str, method: &str, url: &str, endpoint_name: &str) -> i32 {
     type Row = (String, Option<String>, String, String, String);
-    let Ok(rows) = serde_json::from_str::<Vec<Row>>(routes_json) else {
+    let Ok(rows) = crate::js::json::from_str::<Vec<Row>>(routes_json) else {
         return -1;
     };
     let routes: Vec<EndpointRoute<'_>> = rows

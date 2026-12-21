@@ -144,6 +144,20 @@ test('run history: payloads keep env keys only, summaries and deltas round-trip'
   assert.match(buildHistoryRunCopyText(saved), /^### Workflow Run — FAILED\n/);
   assert.equal(sanitizeStepTargetLabel(undefined), undefined);
   assert.deepEqual(extractProtocolsFromStepsOrDefinition([], definition), ['http']);
+
+  // A passing assertion named with an unpaired UTF-16 surrogate (JSON.stringify writes it as
+  // a \u escape) must not stop the history record from being built.
+  const lone = buildWorkflowRunPayload(
+    { workflowVersion: 4, workflowIsDraft: false, definition },
+    {
+      ...result,
+      status: 'passed',
+      failedAssertions: 0,
+      passedAssertions: 1,
+      steps: [step({ assertions: [{ id: 'p', name: 'ok \uD800', passed: true }] })],
+    }
+  );
+  assert.equal(lone.status, 'passed');
 });
 
 test('console: summaries, headers, rows and auto-open', () => {
@@ -196,6 +210,12 @@ test('persistent variables: rule results and updates', () => {
     { itemId: 'sv1', key: 'user', previous: 'alice', next: 'bob', reason: 'script', startNodeId: 's1' },
   ]);
   assert.deepEqual(warnings, []);
+  // A temporary variable holding an unpaired surrogate is ignored, not an error for the run.
+  const withLone = computePersistentVariableUpdates(definition, [
+    { key: 'scratch', value: 'a\uD800b' },
+    { key: 'user', value: 'bob', startNodeId: 's1' },
+  ]);
+  assert.deepEqual(withLone.updates, updates);
   assert.equal(formatPersistentVariableUpdate(updates[1]), 'user: alice → bob (set by script)');
 });
 
