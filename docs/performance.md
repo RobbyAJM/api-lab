@@ -8,14 +8,14 @@ Sizes as shown on each project's GitHub Releases page (MB = 1,048,576 bytes), ch
 
 | API client | Version | Built with | Windows | macOS | Linux |
 |---|---|---|---|---|---|
-| **API Lab** | 0.1.209 | Rust + Tauri v2 | **7.9 MB** `.exe` · 10.3 MB `.msi` | **23.0 MB** universal `.dmg` | **12.1 MB** `.deb` · 12.1 MB `.rpm` · 86.2 MB `.AppImage` |
+| **API Lab** | 0.1.274 | Rust + Tauri v2 | **10.4 MB** `.exe` · 13.7 MB `.msi` | **31.7 MB** universal `.dmg` | **16.2 MB** `.deb` · 16.2 MB `.rpm` · 89.7 MB `.AppImage` |
 | Hoppscotch Desktop | 26.11.1 | Tauri | 45.4 MB `.msi` | 46.7 MB (arm64) · 47.4 MB (x64) `.dmg` | 47.4 MB `.deb` · 113.8 MB `.AppImage` |
 | Bruno | 4.4.0 | Electron | 143.0 MB `.exe` · 150.5 MB `.msi` | 174.8 MB (arm64) · 180.5 MB (x64) `.dmg` | 134.1 MB `.deb` · 111.4 MB `.rpm` · 166.7 MB `.AppImage` |
 | Insomnia | 13.5.0 | Electron | 548.8 MB NSIS `.exe` · 644.0 MB `.exe` | 386.9 MB `.dmg` | 463.6 MB `.deb` · 397.6 MB `.rpm` · 646.1 MB `.AppImage` |
 
 Postman does not publish its installers on GitHub, so it is not listed.
 
-The Windows installer for API Lab is about 18× smaller than Bruno's and about 69× smaller than Insomnia's. The Linux `.AppImage` is larger than the `.deb` because it bundles the WebKitGTK libraries that `.deb` and `.rpm` installs take from the system.
+The Windows installer for API Lab is about 14× smaller than Bruno's and about 53× smaller than Insomnia's. The Linux `.AppImage` is larger than the `.deb` because it bundles the WebKitGTK libraries that `.deb` and `.rpm` installs take from the system.
 
 ## Memory use
 
@@ -28,6 +28,8 @@ Measured on Windows 11 with the installed API Lab 0.1.209 release, after 24 minu
 | **Total** | **267.4 MB** | 549.0 MB |
 
 Private memory is the fairer total, because working set counts pages shared between WebView2 processes more than once. The Rust core itself is small. Most of the footprint is the system WebView rendering the UI, and Windows shares its runtime with other apps that use WebView2.
+
+Much of the UI's logic (cURL, OpenAPI spec sync, FIX, workflows, editor autocomplete, script chains and the response viewer) is Rust compiled to WebAssembly from `packages/app-logic`, and it runs inside the WebView process rather than in the Rust core. The 0.1.209 measurement above predates it. That module is 2.3 MB, about 0.4 MB of the compressed installer. Measured with V8 in Node.js (the engine WebView2 also uses), it adds about 6 MB of memory when it loads and about 15 MB after heavy use, such as parsing large cURL commands repeatedly. WebAssembly memory only grows, so it stays at the session's largest size until the app restarts.
 
 ### Reproduce it
 
