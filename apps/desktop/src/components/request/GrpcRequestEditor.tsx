@@ -85,7 +85,7 @@ import {
   resolveInheritedAuth,
   getAuthHeaderRow,
 } from '../../utils/folderSettings';
-import { effectiveValue } from '../../utils/variableResolution';
+import { effectiveValue, NO_VARIABLES } from '../../utils/variableResolution';
 
 function substituteVars(obj: any, vars: Record<string, string>): any {
   if (!obj || !vars) return obj;
@@ -166,7 +166,7 @@ export const GrpcRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
   );
 
   // Subscribe reactively to active environment variables so edits/environment switches update immediately
-  const { data: envVars = [] } = useQuery<VariableResponse[]>({
+  const { data: envVars = NO_VARIABLES } = useQuery<VariableResponse[]>({
     queryKey: ['variables', activeEnvironmentId],
     queryFn: () =>
       activeEnvironmentId

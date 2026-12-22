@@ -78,7 +78,7 @@ import { isUntitledEndpoint } from '../../utils/untitledRequest';
 import { looksLikeCurlCommand, parseCurlCommand, type CurlParseResult } from '../../utils/curlImport';
 import { SaveRequestModal } from './SaveRequestModal';
 import { CurlImportConfirmModal } from './CurlImportConfirmModal';
-import { effectiveValue } from '../../utils/variableResolution';
+import { effectiveValue, NO_VARIABLES } from '../../utils/variableResolution';
 
 export type { MultipartField } from '../../utils/requestPipeline';
 
@@ -208,7 +208,7 @@ export const HttpRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
   const [hookLogs, setHookLogs] = useState<string[]>([]);
 
   // Subscribe reactively to active environment variables so switching environments or editing variables updates live
-  const { data: envVars = [] } = useQuery<VariableResponse[]>({
+  const { data: envVars = NO_VARIABLES } = useQuery<VariableResponse[]>({
     queryKey: ['variables', activeEnvironmentId],
     queryFn: () =>
       activeEnvironmentId
