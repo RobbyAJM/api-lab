@@ -625,3 +625,16 @@ test('matchesShortcut: open_devtools via Ctrl+Shift+I, Cmd+Alt+I and F12', () =>
   assert.equal(matchesShortcut({ key: 'I', shiftKey: true }, 'open_devtools'), false);
   assert.equal(matchesShortcut({ key: 'I', ctrlKey: true, shiftKey: true, altKey: true }, 'open_devtools'), false);
 });
+
+test('matchesShortcut: move tab left / right', () => {
+  const chord = { ctrlKey: true, shiftKey: true };
+  assert.equal(matchesShortcut({ key: 'PageUp', ...chord }, 'move_tab_left'), true);
+  assert.equal(matchesShortcut({ key: 'PageDown', ...chord }, 'move_tab_right'), true);
+  assert.equal(matchesShortcut({ key: 'PageDown', metaKey: true, shiftKey: true }, 'move_tab_right'), true);
+  assert.equal(matchesShortcut({ key: 'PageDown', ...chord }, 'move_tab_left'), false);
+  assert.equal(matchesShortcut({ key: 'PageUp', ctrlKey: true }, 'move_tab_left'), false);
+  assert.equal(matchesShortcut({ key: 'PageUp', ...chord, altKey: true }, 'move_tab_left'), false);
+  for (const id of ['move_tab_left', 'move_tab_right']) {
+    assert.ok(getAllShortcuts().some((s) => s.id === id));
+  }
+});

@@ -23,7 +23,7 @@ import { LockedVariableText } from '../common/LockedVariableText';
 import { Select } from '../common/Select';
 import { HttpMethodDropdown } from './HttpMethodDropdown';
 import { KeyValueTable } from '../common/KeyValueTable';
-import { ScriptEditorPane, type ScriptSubTab } from './ScriptEditorPane';
+import { ScriptEditorPane } from './ScriptEditorPane';
 import { type HookTestResult } from '../../utils/hookRunner';
 import { preRequestBlockedMessage } from '../../utils/scriptChainRunner';
 import {
@@ -33,6 +33,12 @@ import {
 } from '../../utils/scriptChain';
 import { syncEnvironmentVariables } from '../../utils/envSync';
 import { getEffectiveEndpointConfig, isConfigDirty } from '../../utils/tabManager';
+import {
+  ENDPOINT_SCRIPT_TABS,
+  HTTP_REQUEST_TABS,
+  visibleHttpRequestTab,
+} from '../../utils/endpointTabMemory';
+import { useEndpointTab } from '../../hooks/useEndpointTab';
 import {
   serializeQueryParamsToUrl,
   parseUrlQueryParams,
@@ -134,7 +140,7 @@ export const HttpRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
     }
     return normalizedUrl;
   });
-  const [activeTab, setActiveTab] = useState<'params' | 'headers' | 'body' | 'auth' | 'scripts' | 'specification'>('params');
+  const [selectedTab, setActiveTab] = useEndpointTab(endpoint.id, 'request', HTTP_REQUEST_TABS, 'params');
 
   const [pathVariables, setPathVariables] = useState<[string, string, string, boolean][]>(() => {
     const saved = (initialConfig.path_variables || []) as Array<any>;
@@ -193,7 +199,7 @@ export const HttpRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
   const [postResponseScript, setPostResponseScript] = useState<string>(
     initialConfig.post_response_script || initialConfig.post_request_script || ''
   );
-  const [hookScriptTab, setHookScriptTab] = useState<ScriptSubTab>('pre');
+  const [hookScriptTab, setHookScriptTab] = useEndpointTab(endpoint.id, 'script', ENDPOINT_SCRIPT_TABS, 'pre');
   // Priority of this request's own script per phase in the global-script chain (endpoint config `script_priorities`)
   const [scriptPriorities, setScriptPriorities] = useState<ScriptPriorities>(() =>
     getScriptPriorities(initialConfig)
@@ -274,6 +280,7 @@ export const HttpRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
 
   const isSwaggerFolderEndpoint = inheritedSwagger.isInherited;
   const isSwaggerEndpoint = Boolean(inheritedSwagger.isInherited || endpoint.config?.specification);
+  const activeTab = visibleHttpRequestTab(selectedTab, isSwaggerEndpoint);
 
   // Dynamically combine ancestor Swagger folder's Base URL template with the endpoint path (on-the-fly)
   const effectiveUrl = React.useMemo(() => {
@@ -520,12 +527,6 @@ export const HttpRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
     }
     setTimeout(() => setStatusMessage(null), 3000);
   };
-
-  useEffect(() => {
-    if (activeTab === 'specification' && !isSwaggerEndpoint) {
-      setActiveTab('params');
-    }
-  }, [activeTab, isSwaggerEndpoint]);
 
   // Resolve active environment variables (guaranteed fresh on send)
   async function resolveVariables(): Promise<Record<string, string>> {

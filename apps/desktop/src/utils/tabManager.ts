@@ -275,6 +275,35 @@ export function openEndpointInTabs(state: TabState, endpoint: Endpoint): TabStat
 }
 
 /**
+ * Moves an open endpoint tab to `toIndex` (clamped to the tab range). The active
+ * tab is unaffected. Returns the same state when nothing moves.
+ */
+export function moveEndpointInTabs(state: TabState, endpointId: string, toIndex: number): TabState {
+  const from = state.openEndpoints.findIndex((e) => e.id === endpointId);
+  if (from === -1) return state;
+  const to = Math.min(state.openEndpoints.length - 1, Math.max(0, toIndex));
+  if (to === from) return state;
+
+  const openEndpoints = [...state.openEndpoints];
+  const [moved] = openEndpoints.splice(from, 1);
+  openEndpoints.splice(to, 0, moved);
+  return { ...state, openEndpoints };
+}
+
+/**
+ * Gap a dragged tab would be inserted into: 0 is before the first tab and
+ * `rects.length` after the last. A tab is passed once the pointer crosses its middle.
+ */
+export function getTabDropGap(rects: { left: number; right: number }[], pointerX: number): number {
+  return rects.filter((r) => pointerX > (r.left + r.right) / 2).length;
+}
+
+/** Final index of the tab at `from` after dropping it into `gap` (its own slot closes up). */
+export function tabIndexAfterDrop(from: number, gap: number): number {
+  return gap > from ? gap - 1 : gap;
+}
+
+/**
  * Closes an endpoint tab and cleans up its draft.
  * If closed tab was active, activates adjacent tab (left preferred, else next).
  * If no tabs remain, activeEndpoint becomes null.
