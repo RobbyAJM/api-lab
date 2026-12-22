@@ -39,6 +39,10 @@ qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 hex = "0.4"
 rand = "0.8"
 base64 = "0.22"
+flate2 = "1.1"
+brotli = "9"
+ruzstd = "0.8"
+encoding_rs = "0.8"
 aes-gcm = "0.10"
 axum = { version = "0.8", features = ["ws", "macros", "multipart"] }
 tower-http = { version = "0.6", features = ["cors", "trace", "compression-gzip"] }

@@ -17,6 +17,7 @@ import {
   savedTargetDestinations,
   secretValues,
   shapeBody,
+  shapeHttpResponse,
   unresolvedVariables,
   type ExecToolDeps,
 } from './mcpExecTools.ts';
@@ -382,6 +383,11 @@ test('helpers', () => {
   assert.equal(big.text?.length, 256);
   assert.equal(shapeBody('PNG...', 'image/png', 256).binary, true);
   assert.deepEqual(shapeBody('[1]', null, 256).json, [1]);
+  const binary = shapeHttpResponse(
+    { status_code: 200, status_text: 'OK', response_time_ms: 1, response_size_bytes: 4, headers: {}, body: '\uFFFD', body_base64: 'iVBORw==' },
+    256
+  );
+  assert.deepEqual(binary.body, { content_type: null, total_bytes: 4, truncated: false, binary: true });
   assert.equal(shapeBody('{not json', 'application/json', 256).text, '{not json');
 
   assert.equal(validateArguments({ type: 'object', properties: { o: { type: 'object', properties: { a: { type: 'string' } } } } }, { o: { a: 1 } }), 'o: argument a must be string');

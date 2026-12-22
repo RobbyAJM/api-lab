@@ -31,6 +31,8 @@ export interface HttpResponseContext {
   status_text?: string;
   headers: Record<string, string>;
   body: string;
+  /** Exact bytes when the body is binary. */
+  body_base64?: string;
   response_time_ms?: number;
   response_size_bytes?: number;
 }
@@ -313,7 +315,11 @@ export async function runBeforeResponseHook<
   const finalResponse = cloneJson(response);
   finalResponse.body = resClone.body;
   (finalResponse as any)[mapKey] = (resClone as any)[mapKey];
-  if (bodyChanged) finalResponse.response_size_bytes = measureBodyBytes(resClone.body);
+  if (bodyChanged) {
+    finalResponse.response_size_bytes = measureBodyBytes(resClone.body);
+    // The script's body replaces the received bytes.
+    if (!grpc) delete (finalResponse as HttpResponseContext).body_base64;
+  }
   return { ...result, response: finalResponse, responseModified: bodyChanged || headersChanged };
 }
 
@@ -345,6 +351,7 @@ export interface ScriptOriginalResponse {
   headers?: Record<string, string>;
   metadata?: Record<string, string>;
   body: any;
+  body_base64?: string;
   response_size_bytes: number;
 }
 
@@ -367,6 +374,9 @@ export function withOriginalResponse<TRes extends HookResponseContext>(
     : {
         headers: (original as HttpResponseContext).headers || {},
         body: original.body,
+        ...((original as HttpResponseContext).body_base64 !== undefined
+          ? { body_base64: (original as HttpResponseContext).body_base64 }
+          : {}),
         response_size_bytes: original.response_size_bytes ?? measureBodyBytes(original.body),
       };
   return { ...result.response, original_response: kept };

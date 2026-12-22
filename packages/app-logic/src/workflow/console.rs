@@ -80,7 +80,8 @@ pub fn step_status_summary(step: &Value) -> StepStatusSummary {
 }
 
 /// `Object.entries(source)` as `[key, text]` rows sorted by key (`localeCompare`); array
-/// values are joined with `, `.
+/// values are joined with `, `. Several cookies in one `Set-Cookie` value (one per line, see
+/// `HttpExecutionResponse.headers`) get a row each.
 #[must_use]
 pub fn header_entries(source: Option<&Value>) -> Vec<(String, String)> {
     let Some(source) = source.filter(|s| s.is_object_like()) else {
@@ -89,13 +90,19 @@ pub fn header_entries(source: Option<&Value>) -> Vec<(String, String)> {
     let mut rows: Vec<(String, String)> = source
         .entries()
         .into_iter()
-        .map(|(key, value)| {
+        .flat_map(|(key, value)| {
             let text = match value {
                 Value::Array(items) => join_values(items, ", "),
                 Value::Null => String::new(),
                 other => other.to_display(),
             };
-            (key, text)
+            if key.eq_ignore_ascii_case("set-cookie") {
+                text.split('\n')
+                    .map(|cookie| (key.clone(), cookie.to_owned()))
+                    .collect()
+            } else {
+                vec![(key, text)]
+            }
         })
         .collect();
     rows.sort_by(|a, b| locale_compare(&a.0, &b.0));

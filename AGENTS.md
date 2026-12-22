@@ -15,6 +15,21 @@ Monorepo layout:
 
 ---
 
+## Language Priority: Rust First
+
+Rust is the preferred language of this repository. When you implement a feature or fix a bug, write the logic in Rust unless it cannot reasonably live there.
+
+- **Where it goes:**
+  - UI logic (parsing, formatting, validation, planning, data transforms): `packages/app-logic`, called from TypeScript through a thin wrapper in `apps/desktop/src/utils`.
+  - Networking, protocols, files and other native work: `apps/desktop/src-tauri` or the matching `packages/*` crate.
+  - Types and domain logic shared by the client and server: `packages/rust-core`.
+  - API and persistence: `apps/server`.
+- **TypeScript is for:** React components and hooks, Zustand / TanStack Query state, browser and Tauri APIs, running user scripts (JavaScript), and the thin wrappers around Rust.
+- **Fixing existing TypeScript:** fix a small bug where it is. When a fix or feature adds or substantially rewrites logic, move that logic to Rust, with its tests, instead of growing the TypeScript. Do not port unrelated code in the same change.
+- **When you choose TypeScript for new logic**, say why in the summary of your change.
+
+---
+
 ## Required Skills in this Codebase
 
 Vendored skills live under `.opencode/skills/`:

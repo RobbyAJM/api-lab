@@ -4,6 +4,13 @@ type ResolvableVariable = Pick<VariableResponse, 'key' | 'value'> & {
   local_value?: string | null;
 };
 
+/**
+ * Default for a variables query without data (no environment selected, loading or failed).
+ * One shared array: an inline `= []` is a new value on every render, so an effect that depends
+ * on it and sets state never stops running.
+ */
+export const NO_VARIABLES: VariableResponse[] = [];
+
 /** True when the signed-in user has a local value (including the empty string). */
 export function hasLocalValue(v: Pick<ResolvableVariable, 'local_value'>): boolean {
   return v.local_value !== null && v.local_value !== undefined;

@@ -510,6 +510,14 @@ export function redactHeaders(headers: Record<string, string> | undefined): Reco
   return out;
 }
 
+function shapeHttpBody(r: HttpExecutionResponse, maxBytes: number): ShapedBody {
+  const contentType = headerValue(r.headers, 'content-type');
+  if (r.body_base64 !== undefined) {
+    return { content_type: contentType, total_bytes: r.response_size_bytes, truncated: false, binary: true };
+  }
+  return shapeBody(r.body, contentType, maxBytes);
+}
+
 export function shapeHttpResponse(r: HttpExecutionResponse, maxBytes: number) {
   return {
     status_code: r.status_code,
@@ -519,7 +527,7 @@ export function shapeHttpResponse(r: HttpExecutionResponse, maxBytes: number) {
     headers: redactHeaders(r.headers),
     ...(r.error ? { error: r.error } : {}),
     rewritten_by_script: Boolean(r.original_response),
-    body: shapeBody(r.body, headerValue(r.headers, 'content-type'), maxBytes),
+    body: shapeHttpBody(r, maxBytes),
   };
 }
 

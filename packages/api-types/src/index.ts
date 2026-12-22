@@ -279,6 +279,7 @@ export interface EndpointScriptConfig {
 export interface HttpOriginalResponse {
   headers: Record<string, string>;
   body: string;
+  body_base64?: string;
   response_size_bytes: number;
 }
 
@@ -362,9 +363,13 @@ export interface HttpExecutionResponse {
   status_code: number;
   status_text: string;
   response_time_ms: number;
+  /** Body size after undoing any `Content-Encoding`. */
   response_size_bytes: number;
+  /** One value per name. Repeated headers are joined with `, `, `Set-Cookie` with a newline. */
   headers: Record<string, string>;
   body: string;
+  /** Exact bytes of a binary body, as Base64; `body` is then only a lossy rendering. */
+  body_base64?: string;
   error?: string;
   /** Present when a Before Response script changed this response; holds the response as received. */
   original_response?: HttpOriginalResponse;

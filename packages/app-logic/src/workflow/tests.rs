@@ -493,6 +493,14 @@ mod console {
             [("grpc-status".to_owned(), "14".to_owned())]
         );
         assert!(output_header_entries(Some(&Value::Null)).is_empty());
+        let cookies = v(json!({ "headers": { "set-cookie": "a=1; Path=/\nb=2" } }));
+        assert_eq!(
+            output_header_entries(Some(&cookies)),
+            [
+                ("set-cookie".to_owned(), "a=1; Path=/".to_owned()),
+                ("set-cookie".to_owned(), "b=2".to_owned()),
+            ]
+        );
 
         let request = v(
             json!({ "protocol": "http", "headers": { "Idempotency-Key": "uuid-123", "Content-Type": "application/json" } }),

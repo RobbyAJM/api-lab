@@ -15,6 +15,7 @@ import {
   X,
   Copy,
   Check,
+  Download,
   ArrowDown,
   ArrowUp,
   ChevronDown,
@@ -41,8 +42,10 @@ import {
   getHttpStatusColors,
   RESPONSE_PROGRESS_BAR_CONTAINER_CLASS,
   selectDisplayedResponse,
+  headerRows,
   resolveViewerContentType,
 } from '../../utils/responseViewerUtils';
+import { downloadBlob, imagePreviewUrl, responseBlob, responseFileName } from '../../utils/responseFile';
 import { getHeaderCaseInsensitive } from '../../utils/scriptMessageApi';
 
 const getHeaderIgnoringCase = (headers: Record<string, string> | undefined, name: string) =>
@@ -66,6 +69,8 @@ export const ResponseViewer: React.FC<{ endpoint: Endpoint }> = ({ endpoint }) =
   const lastGrpcResponse = getGrpcResponse(endpoint.id);
   const executionInfo = useAppStore((s) => s.executingEndpoints[endpoint.id]);
   const isExecuting = Boolean(executionInfo);
+  // The request behind the shown response; a newer one may already be in flight.
+  const respondedRequest = useAppStore((s) => s.respondedRequests[endpoint.id]);
   const activeEnvironmentId = useAppStore((s) => s.activeEnvironmentId);
 
   const { data: envVars = [] } = useQuery<VariableResponse[]>({
@@ -204,6 +209,9 @@ export const ResponseViewer: React.FC<{ endpoint: Endpoint }> = ({ endpoint }) =
   }, [activeResponse]);
   const displayed = selectDisplayedResponse(activeResponse, showRawResponse);
 
+  // Saved responses are stored as text on the server.
+  const savesBinary = isHttp && lastHttpResponse?.body_base64 !== undefined;
+
   function handleSaveCurrent() {
     if (!activeResponse && streamMessages.length === 0) return;
 
@@ -235,8 +243,10 @@ export const ResponseViewer: React.FC<{ endpoint: Endpoint }> = ({ endpoint }) =
 
   // Format body text and detect response type
   let rawBody: any = '';
+  const binaryBody = displayed?.bodyBase64;
   if (isHttp && displayed) {
-    rawBody = displayed.body || '';
+    // Binary bytes are previewed or saved, never formatted as text.
+    rawBody = binaryBody === undefined ? displayed.body || '' : '';
   } else if (!isHttp && displayed) {
     if (displayed.body !== null && displayed.body !== undefined) {
       rawBody = displayed.body;
@@ -277,7 +287,17 @@ export const ResponseViewer: React.FC<{ endpoint: Endpoint }> = ({ endpoint }) =
     [savedRawBody, savedFormat]
   );
 
-  const headersDisplay = displayed?.headers || {};
+  const headersDisplay = headerRows(displayed?.headers || {});
+  const imagePreview = imagePreviewUrl(binaryBody, contentType);
+  const canDownload = isHttp && Boolean(displayed && (binaryBody || displayed.body));
+
+  function handleDownloadBody() {
+    if (!displayed) return;
+    downloadBlob(
+      responseBlob(displayed.body || '', binaryBody, contentType),
+      responseFileName(displayed.headers, respondedRequest?.http?.url)
+    );
+  }
 
   function handleCopyBody() {
     if (!formattedBody) return;
@@ -372,9 +392,9 @@ export const ResponseViewer: React.FC<{ endpoint: Endpoint }> = ({ endpoint }) =
             }`}
           >
             <span>{isHttp ? 'Headers' : 'Metadata'}</span>
-            {Object.keys(headersDisplay).length > 0 && (
+            {headersDisplay.length > 0 && (
               <span className="text-[10px] font-mono text-zinc-500">
-                ({Object.keys(headersDisplay).length})
+                ({headersDisplay.length})
               </span>
             )}
           </button>
@@ -573,14 +593,27 @@ export const ResponseViewer: React.FC<{ endpoint: Endpoint }> = ({ endpoint }) =
                 </button>
               )}
 
+              {/* Save Body to File */}
+              {canDownload && (
+                <button
+                  onClick={handleDownloadBody}
+                  className="p-1 text-zinc-400 hover:text-zinc-200 hover:bg-zinc-900 rounded transition"
+                  title="Save response body to a file"
+                >
+                  <Download size={12} />
+                </button>
+              )}
+
               {/* Save Response Button */}
               <button
                 onClick={handleSaveCurrent}
-                disabled={saveResponseMutation.isPending || isUntitledEndpoint(endpoint)}
+                disabled={saveResponseMutation.isPending || isUntitledEndpoint(endpoint) || savesBinary}
                 className="p-1 text-zinc-400 hover:text-zinc-200 hover:bg-zinc-900 rounded transition disabled:opacity-50"
                 title={
                   isUntitledEndpoint(endpoint)
                     ? 'Save the request to a collection first'
+                    : savesBinary
+                    ? 'Binary responses cannot be saved to the workspace; save the body to a file instead'
                     : 'Save response to workspace'
                 }
               >
@@ -656,7 +689,28 @@ export const ResponseViewer: React.FC<{ endpoint: Endpoint }> = ({ endpoint }) =
               );
             })()}
 
-            {formattedBody ? (
+            {binaryBody !== undefined ? (
+              <div className="space-y-3 py-1">
+                <div className="flex items-center gap-2 text-[11px] text-zinc-400 select-none">
+                  <span className="text-zinc-200">{contentType || 'Unknown content type'}</span>
+                  <span className="text-zinc-600">•</span>
+                  <span>{formatResponseSize(displayed?.sizeBytes ?? 0)}</span>
+                  <button
+                    type="button"
+                    onClick={handleDownloadBody}
+                    className="ml-1 flex items-center gap-1 px-2 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-zinc-300 hover:text-white hover:border-zinc-700 transition"
+                  >
+                    <Download size={11} />
+                    <span>Save to file</span>
+                  </button>
+                </div>
+                {imagePreview ? (
+                  <img src={imagePreview} alt="Response body" className="max-w-full border border-zinc-800" />
+                ) : (
+                  <div className="text-zinc-500 select-none">Binary body, no preview for this type.</div>
+                )}
+              </div>
+            ) : formattedBody ? (
               <div className="text-zinc-200 font-mono text-[11px] leading-relaxed select-text overflow-x-auto py-1">
                 <FormattedBodyViewer
                   content={formattedBody}
@@ -877,14 +931,14 @@ export const ResponseViewer: React.FC<{ endpoint: Endpoint }> = ({ endpoint }) =
         {/* Headers / Metadata Tab */}
         {activeTab === 'headers' && (
           <div className="space-y-1 select-text">
-            {Object.keys(headersDisplay).length === 0 ? (
+            {headersDisplay.length === 0 ? (
               <div className="text-zinc-500 py-4 text-center select-none">
                 No {isHttp ? 'headers' : 'metadata'} returned
               </div>
             ) : (
-              Object.entries(headersDisplay).map(([k, v]) => (
+              headersDisplay.map(([k, v], i) => (
                 <div
-                  key={k}
+                  key={`${k}-${i}`}
                   className="flex justify-between py-1 border-b border-zinc-900 text-xs"
                 >
                   <span className="text-zinc-300 font-semibold">{k}:</span>
