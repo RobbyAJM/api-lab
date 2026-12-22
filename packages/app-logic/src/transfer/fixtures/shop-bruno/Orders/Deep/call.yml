@@ -1,0 +1,22 @@
+info:
+  name: Call
+  type: grpc
+  seq: 1
+grpc:
+  url: grpcb.example.test:9000
+  method: /shop.v1.Orders/Watch
+  methodType: server-streaming
+  protoFilePath: protos/shop.proto
+  metadata:
+    - name: x-key
+      value: "{{token}}"
+  message:
+    - title: one
+      message: '{"id": "1"}'
+    - title: two
+      selected: true
+      message: '{"id": "{{count}}"}'
+  auth:
+    type: basic
+    username: jane
+    password: not-a-real-password

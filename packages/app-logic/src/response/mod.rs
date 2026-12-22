@@ -138,7 +138,7 @@ fn is_zero(code: &Value) -> bool {
     matches!(code, Value::Number(n) if *n == 0.0)
 }
 
-fn utf16_len(text: &str) -> usize {
+pub(crate) fn utf16_len(text: &str) -> usize {
     text.encode_utf16().count()
 }
 
@@ -267,78 +267,22 @@ pub fn friendly_error(error: &str, status_code: Option<&Value>) -> FriendlyError
 // Variables
 // ---------------------------------------------------------------------------
 
-/// `[\w.-]`.
-fn is_var_char(c: char) -> bool {
-    c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-')
+/// `{{name}}` tokens replaced for the trace. Values too large to expand leave the text as it is.
+fn substitute_variables(text: &str, variables: Option<&Value>) -> String {
+    crate::variables::substitute(text, variables).unwrap_or_else(|_| text.to_owned())
 }
 
-/// JavaScript `\s` for one char.
-fn is_js_space(c: char) -> bool {
-    crate::js::is_space(c)
-}
-
-/// Every `{{ NAME }}` token: its byte range and name.
-fn template_tokens(text: &str) -> Vec<(usize, usize, &str)> {
-    let mut out = Vec::new();
-    let bytes = text.as_bytes();
-    let mut i = 0;
-    while i + 1 < bytes.len() {
-        if !(bytes[i] == b'{' && bytes[i + 1] == b'{') {
-            i += 1;
-            continue;
-        }
-        let rest = &text[i + 2..];
-        let after_space = rest.trim_start_matches(is_js_space);
-        let name_len = after_space
-            .find(|c: char| !is_var_char(c))
-            .unwrap_or(after_space.len());
-        let name = &after_space[..name_len];
-        let tail = after_space[name_len..].trim_start_matches(is_js_space);
-        if !name.is_empty() && tail.starts_with("}}") {
-            let end = text.len() - tail.len() + 2;
-            out.push((i, end, name));
-            i = end;
-        } else {
-            i += 1;
-        }
-    }
-    out
-}
-
-fn replace_tokens(text: &str, mut replace: impl FnMut(&str) -> Option<String>) -> String {
+/// Every template token of `text` replaced by the same `value`.
+fn replace_templates(text: &str, value: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut last = 0;
-    for (start, end, name) in template_tokens(text) {
-        out.push_str(&text[last..start]);
-        match replace(name) {
-            Some(value) => out.push_str(&value),
-            None => out.push_str(&text[start..end]),
-        }
-        last = end;
+    for token in template::tokens(text) {
+        out.push_str(&text[last..token.start]);
+        out.push_str(value);
+        last = token.end;
     }
     out.push_str(&text[last..]);
     out
-}
-
-/// Replaces `{{NAME}}` tokens from `variables` (exact name first, then case-insensitive, in
-/// the map's order). Unknown names stay as they are.
-#[must_use]
-pub fn substitute_variables(text: &str, variables: Option<&Value>) -> String {
-    let Some(Value::Object(vars)) = variables else {
-        return text.to_owned();
-    };
-    if text.is_empty() || vars.is_empty() {
-        return text.to_owned();
-    }
-    replace_tokens(text, |name| {
-        if let Some(value) = vars.get(name) {
-            return Some(value.to_display());
-        }
-        let lower = name.to_lowercase();
-        vars.iter()
-            .find(|(k, _)| k.to_lowercase() == lower)
-            .map(|(_, v)| v.to_display())
-    })
 }
 
 /// `String(value ?? '')`-style text of a value passed where a string is expected.
@@ -718,7 +662,7 @@ pub fn copy_trace(input: &TraceInput<'_>) -> String {
         let mut url = substitute_variables(&raw_url, variables);
         if url.contains("{{") {
             if let Some(address) = fallback_address() {
-                url = replace_tokens(&url, |_| Some(address.clone()));
+                url = replace_templates(&url, &address);
             }
         }
         if !url.contains("{{") {

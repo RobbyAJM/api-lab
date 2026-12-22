@@ -37,10 +37,27 @@
 
 <sub>Insomnia details from Kong's documentation and the Insomnia 13.5.0 GitHub release, December 2026.</sub>
 
+## Moving from Insomnia
+
+In Insomnia, export the collection (*Export*, format **Insomnia v5** or v4 JSON). In API Lab, open **Import** next to *New Collection* and add the file. Before anything is created you see what will be imported and what needs your attention.
+
+| Insomnia | In API Lab |
+|---|---|
+| Folders, HTTP and gRPC requests, order, examples | The same. The first example becomes the saved response. WebSocket and Socket.IO requests are left out |
+| `{{ _.name }}` | `{{name}}`. Nested values such as `auth.token` become variables with that name |
+| Template tags (`{% uuid %}`, `{% response %}`) and filters | Kept as text and listed. Use a built-in such as `{{$guid}}`, or a script |
+| Base and sub environments | One environment for each sub environment, with the base values added. Folder variables join them |
+| Private and vault values | Sensitive variables. Vault values are not in the file, so you enter them again |
+| Bearer, Basic, API key | The same. OAuth 2.0 becomes a Bearer token without refresh. Digest, NTLM, Hawk, OAuth 1.0, AWS, Netrc and ASAP are not supported |
+| Scripts | `insomnia.` becomes `pm.`. Calls that API Lab does not have are listed with their line number |
+| Unit test suites, cookies, certificates, the OpenAPI document | Not imported, and listed |
+
+The rules for secrets, limits and names are those of the [Postman import](../migrating-from-postman.md#bring-your-requests-over).
+
 ## FAQ
 
 **Is API Lab open source like Insomnia?** Yes, under MIT or Apache-2.0 at your option.
 
 **Why is API Lab's installer so much smaller?** Insomnia bundles Electron (Chromium and Node.js). API Lab uses the WebView already installed with your operating system and compiles its networking to native Rust.
 
-**Can I bring my Insomnia requests over?** Export them as cURL and paste them into API Lab, or regenerate them from an OpenAPI spec or gRPC reflection. Importing Insomnia collections directly isn't supported yet.
+**Can I bring my Insomnia requests over?** Yes, with folders, environments, auth and scripts. See [moving from Insomnia](#moving-from-insomnia).

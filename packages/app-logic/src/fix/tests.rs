@@ -499,7 +499,7 @@ mod raw_editor {
     fn marks_variables() {
         let d = fix44();
         let tokens = tokens(
-            "35=D|11=ORD-{{ORDER_SEQ}}|55={{UNDEF_SYM}}|54=1|58={{}}{{A-B}}",
+            "35=D|11=ORD-{{ORDER_SEQ}}|55={{UNDEF_SYM}}|54=1|58={{}}{{A B}}{{$guid}}",
             Some(&d),
             &["ORDER_SEQ"],
         );
@@ -523,9 +523,10 @@ mod raw_editor {
             (TokenKind::ValueText, Some(11.0))
         );
         assert_eq!(
-            find(&tokens, 58.0, "{{}}{{A-B}}").kind,
+            find(&tokens, 58.0, "{{}}{{A B}}").kind,
             TokenKind::ValueText
         );
+        assert_eq!(var("$guid").is_defined, Some(true));
     }
 
     #[test]

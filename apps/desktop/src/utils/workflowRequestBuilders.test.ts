@@ -360,6 +360,14 @@ describe('workflowRequestBuilders (overrides & scripts)', () => {
     assert.equal(finalReq.body, '{"idempotencyKey":"fresh-uuid-777","user":"42"}');
     assert.equal(finalReq.auth?.token, 'env_tok');
 
+    // Built-ins are generated here too, so the step shows the request it sent.
+    const generated = finalizeWorkflowHttpRequest(
+      { ...rawReq, url: '{{API_HOST}}/{{$guid}}', body: '{{req_id}}' },
+      { ...postPreCtx, variables: { ...postPreCtx.variables, req_id: 'r-{{$timestamp}}' } }
+    );
+    assert.match(generated.url, /^https:\/\/env\.example\.com\/[0-9a-f-]{36}$/);
+    assert.match(generated.body ?? '', /^r-\d{10}$/);
+
     // Multipart finalization interpolates text values while keeping Base64 file blobs untouched
     const rawBlob = 'aGVsbG8te3tJREVNUH19';
     const mpEndpoint = makeEndpoint('http', {

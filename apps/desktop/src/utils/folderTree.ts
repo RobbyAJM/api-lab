@@ -284,6 +284,15 @@ export function getFolderGrpcUrl(
   return null;
 }
 
+/** The saved TLS choice of a reflection folder. Imported folders have it in their own settings. */
+export function getFolderGrpcUseTls(
+  folder: CollectionFolder,
+  collectionSettings?: Record<string, any>
+): boolean | undefined {
+  const saved = collectionSettings?.grpc_sources?.[folder.id]?.use_tls ?? folder.settings?.grpc_use_tls;
+  return typeof saved === 'boolean' ? saved : undefined;
+}
+
 export interface SwaggerFolderConfig {
   baseUrl: string;
   swaggerPath: string;

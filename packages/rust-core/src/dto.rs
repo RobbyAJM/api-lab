@@ -1783,3 +1783,101 @@ mod tests {
         assert!(inv.last_used_at.is_none());
     }
 }
+
+/// Body of `POST /workspaces/{workspace_id}/import`: everything a file brings in, created
+/// together or not at all.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ImportDto {
+    #[serde(default)]
+    pub collections: Vec<ImportCollectionDto>,
+    #[serde(default)]
+    pub environments: Vec<ImportEnvironmentDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ImportCollectionDto {
+    pub name: String,
+    pub settings: Option<serde_json::Value>,
+    #[serde(default)]
+    pub folders: Vec<ImportFolderDto>,
+    #[serde(default)]
+    pub endpoints: Vec<ImportEndpointDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ImportFolderDto {
+    /// Identifies the folder inside this collection of this request only.
+    pub key: u32,
+    /// `key` of the folder it is in.
+    pub parent: Option<u32>,
+    pub name: String,
+    pub grpc_url: Option<String>,
+    pub swagger_url: Option<String>,
+    pub settings: Option<serde_json::Value>,
+    #[serde(default)]
+    pub sort_order: i32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ImportEndpointDto {
+    /// `key` of the folder it is in.
+    pub folder: Option<u32>,
+    pub name: String,
+    pub protocol: String,
+    pub config: serde_json::Value,
+    #[serde(default)]
+    pub sort_order: i32,
+    pub example: Option<ImportExampleDto>,
+}
+
+/// Becomes the endpoint's saved response.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ImportExampleDto {
+    pub status_code: i32,
+    #[serde(default)]
+    pub headers: serde_json::Value,
+    #[serde(default)]
+    pub body: String,
+    #[serde(default)]
+    pub response_time_ms: i32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ImportEnvironmentDto {
+    pub name: String,
+    #[serde(default)]
+    pub variables: Vec<CreateVariableDto>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ImportResponse {
+    /// In the order they were sent.
+    pub collections: Vec<ImportedCollection>,
+    pub environments: Vec<ImportedItem>,
+    pub counts: ImportCounts,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ImportedCollection {
+    pub id: Uuid,
+    /// Differs from the name sent when that one was taken.
+    pub name: String,
+    /// In the order they were sent.
+    pub endpoint_ids: Vec<Uuid>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ImportedItem {
+    pub id: Uuid,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ImportCounts {
+    pub collections: usize,
+    pub folders: usize,
+    pub endpoints: usize,
+    pub examples: usize,
+    pub environments: usize,
+    pub variables: usize,
+}

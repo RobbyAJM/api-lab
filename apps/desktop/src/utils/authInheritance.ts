@@ -5,11 +5,7 @@ import type {
   GrpcExecutionRequest,
 } from '@api-lab/api-types';
 import { encodeBasicCredentials } from './folderSettings.ts';
-
-function substitute(val: string, vars?: Record<string, string>): string {
-  if (!val || !vars) return val;
-  return val.replace(/\{\{([A-Za-z0-9_]+)\}\}/g, (_, key) => vars[key] ?? `{{${key}}}`);
-}
+import { substituteTemplate as substitute } from './template.ts';
 
 /**
  * Resolves inherited authorization for HTTP requests.

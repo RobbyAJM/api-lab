@@ -52,7 +52,6 @@ import {
   httpProtocol,
   requestScriptsFromConfig,
   runRequestPipeline,
-  substituteDeep,
   type GrpcDraft,
   type HttpDraft,
   type KeyValueRow,
@@ -64,6 +63,7 @@ import type { ExecutedRequestMeta } from './responseViewerUtils.ts';
 import { preRequestBlockedMessage } from './scriptChainRunner.ts';
 import { effectiveValue } from './variableResolution.ts';
 import { applyCollectionSettingsToHttp } from './collectionSettings.ts';
+import { builtinVariables, referencedNames, substituteDeep, substituteTemplate, templateTokens } from './template.ts';
 
 export interface LastResponse {
   executed: ExecutedRequestMeta | null;
@@ -133,13 +133,17 @@ export function environmentFromVariables(id: string | null, vars: VariableRespon
  * Values to hide, longest first. Values of variables flagged sensitive (or secret-named in the
  * environment) are hidden whatever their length; secret-named keys only scripts set need
  * {@link MIN_SECRET_LENGTH} characters, so a script's `token = "1"` does not blank every "1".
+ * A secret built from other variables is hidden as written and as sent.
  */
 export function secretValues(maskedKeys: Set<string>, ...maps: Record<string, string>[]): string[] {
   const out = new Set<string>();
   for (const map of maps) {
     for (const [key, value] of Object.entries(map)) {
       if (typeof value !== 'string' || !value) continue;
-      if (maskedKeys.has(key) || (isSensitiveName(key) && value.length >= MIN_SECRET_LENGTH)) out.add(value);
+      if (maskedKeys.has(key) || (isSensitiveName(key) && value.length >= MIN_SECRET_LENGTH)) {
+        out.add(value);
+        out.add(substituteTemplate(value, map));
+      }
     }
   }
   return [...out].sort((a, b) => b.length - a.length);
@@ -190,9 +194,6 @@ export function previewVariables(env: LoadedEnvironment): Record<string, string>
   return out;
 }
 
-/** Any `{{ name }}` left in text, spaced or not (`substituteDeep` resolves only `{{NAME}}`). */
-const VAR_RE = /\{\{\s*([A-Za-z0-9_]+)\s*\}\}/g;
-
 /**
  * The variables an ad-hoc request that inherits no collection may use. Its destination is the
  * caller's choice, so sensitive values are not resolved there (they could be sent anywhere);
@@ -201,8 +202,8 @@ const VAR_RE = /\{\{\s*([A-Za-z0-9_]+)\s*\}\}/g;
 export function adHocVariables(env: LoadedEnvironment, ...parts: unknown[]): Record<string, string> {
   const allowed = previewVariables(env);
   const withheld = new Set<string>();
-  for (const match of JSON.stringify(parts).matchAll(VAR_RE)) {
-    const name = match[1];
+  // Also through the values of other variables: those would resolve on the way out.
+  for (const name of referencedNames(JSON.stringify(parts), env.variables)) {
     if (Object.prototype.hasOwnProperty.call(env.variables, name) && !Object.prototype.hasOwnProperty.call(allowed, name)) {
       withheld.add(name);
     }
@@ -229,9 +230,9 @@ export function redactUnlessTemplate(name: string, value: string): string {
   return isTemplateOnly(rest) ? value : `${scheme}${REDACTED}`;
 }
 
-/** `{{var}}` names left in a string after substitution. */
+/** `{{var}}` names left in a string after substitution (built-ins resolve on each send). */
 export function unresolvedVariables(text: string): string[] {
-  return [...new Set([...text.matchAll(VAR_RE)].map((m) => m[1]))];
+  return [...new Set(templateTokens(text).map((t) => t.name))].filter((name) => !builtinVariables().has(name));
 }
 
 // --------------------------------------------------------------------------------- overrides
@@ -416,7 +417,10 @@ export function savedTargetDestinations(
   // name counts as set when any of its case variants is defined (even empty: a prefix of the
   // host can be one), and then none of them may change:
   // neither an existing key's value nor a new key in another case that would win the lookup.
-  const names = new Set([...template.matchAll(/\{\{\s*([\w.-]+)\s*\}\}/g)].map((m) => m[1].toLowerCase()));
+  // Names used inside the values of other variables count as well: they are part of the host too.
+  const names = new Set(
+    [envVariables, sentVariables].flatMap((vars) => referencedNames(template, vars)).map((name) => name.toLowerCase())
+  );
   const keys = [...new Set([...Object.keys(envVariables), ...Object.keys(sentVariables)])];
   const changedASetValue = [...names].some((name) => {
     const variants = keys.filter((k) => k.toLowerCase() === name);
@@ -1317,10 +1321,8 @@ export function createExecTools(deps: ExecToolDeps): McpToolDefinition[] {
         const env = await loadEnvironment(environment_id);
         const resolved = substituteDeep(text, previewVariables(env));
         const left = unresolvedVariables(resolved);
-        // Masked: a sensitive value deliberately left as its exact `{{NAME}}` placeholder.
-        // Anything else left (unknown names, `{{ NAME }}` spellings that never resolve) is unresolved.
-        const isMasked = (k: string) =>
-          k in env.variables && (env.maskedKeys.has(k) || isSensitiveName(k)) && resolved.includes(`{{${k}}}`);
+        // Masked: a sensitive value deliberately left as its placeholder.
+        const isMasked = (k: string) => k in env.variables && (env.maskedKeys.has(k) || isSensitiveName(k));
         return {
           environment_id: env.id,
           resolved,

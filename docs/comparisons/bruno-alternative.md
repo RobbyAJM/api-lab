@@ -38,6 +38,25 @@
 
 <sub>Bruno details from Bruno's documentation and the Bruno 4.4.0 GitHub release, December 2026.</sub>
 
+## Moving from Bruno
+
+In API Lab, open **Import** next to *New Collection*, click **Choose folder** and pick the folder of the collection, or drop it on the dialog. Before anything is created you see what will be imported and what needs your attention. A collection saved as one OpenCollection YAML file can be added with **Choose files**.
+
+The collection must use `.yml` files, the default since Bruno 3.1. Older `.bru` collections are not read: open them in Bruno and choose **Migrate to YML** first.
+
+| Bruno | In API Lab |
+|---|---|
+| Folders, HTTP, GraphQL and gRPC requests, order, examples | The same. GraphQL is sent as a JSON body. The first example becomes the saved response. WebSocket requests are left out |
+| `{{name}}` | The same. Properties of an object variable (`{{user.name}}`) become variables with that name. `{{?Prompt}}` and `{{process.env.NAME}}` are listed |
+| Environments, `extends` | One environment each, with the inherited values and the collection's variables added. Folder variables join them |
+| Secrets | Sensitive variables without a value: Bruno does not store secrets in its files, so you enter them again |
+| Bearer, Basic, API key | The same. OAuth 2.0 becomes an empty Bearer token. Digest, NTLM, OAuth 1.0, AWS and WSSE are not supported |
+| Assertions, post-response variables | `pm.test` and `pm.environment.set`, for simple expressions such as `res.body.id`. Others are listed |
+| Scripts and tests | Imported as comments, and listed: `bru`, `req` and `res` work differently from `pm.*`, so you rewrite them |
+| Collection proxy, certificates, tags | Not imported, and listed |
+
+The rules for secrets, limits and names are those of the [Postman import](../migrating-from-postman.md#bring-your-requests-over).
+
 ## FAQ
 
 **Bruno is already open source and offline. Why switch?** Switch if download size, a native Rust core, live team collaboration, FIX support or a visual workflow builder matter more to you than Git-stored files.

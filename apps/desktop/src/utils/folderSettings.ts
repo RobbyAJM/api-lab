@@ -3,6 +3,7 @@ import type {
   CollectionFolder,
   CollectionAuthSettings,
 } from '@api-lab/api-types';
+import { substituteTemplate as substitute } from './template.ts';
 
 export interface ResolvedInheritedAuth {
   auth: CollectionAuthSettings;
@@ -18,11 +19,6 @@ export interface InheritedAuthHeader {
   sourceType: 'folder' | 'collection';
   sourceId: string;
   sourceName: string;
-}
-
-function substitute(val: string, vars?: Record<string, string>): string {
-  if (!val || !vars) return val;
-  return val.replace(/\{\{([A-Za-z0-9_]+)\}\}/g, (_, key) => vars[key] ?? `{{${key}}}`);
 }
 
 /**

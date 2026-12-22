@@ -2,7 +2,8 @@
 //!
 //! API Lab handles users' credentials, so every string written to the log file or
 //! forwarded to the DevTools console passes through these helpers. The rules mirror
-//! `apps/desktop/src/utils/redact.ts`; keep the two in sync.
+//! `apps/desktop/src/utils/redact.ts`; keep the two in sync. The sensitive names are shared
+//! with exports, in `packages/sensitive-names`.
 
 use std::sync::LazyLock;
 
@@ -10,53 +11,7 @@ use regex::Regex;
 
 pub const REDACTED: &str = "[redacted]";
 
-/// Exact (lowercased) names that are always sensitive.
-const SENSITIVE_EXACT: &[&str] = &["key", "sig", "pwd", "pass", "jwt", "otp", "mfa"];
-
-/// Substrings that make a (lowercased) name sensitive.
-const SENSITIVE_PARTS: &[&str] = &[
-    "token",
-    "secret",
-    "password",
-    "passwd",
-    "signature",
-    "auth",
-    "session",
-    "cookie",
-    "apikey",
-    "api_key",
-    "api-key",
-    "access_key",
-    "access-key",
-    "private",
-    "credential",
-    "totp",
-    "otpauth",
-    "recovery_code",
-    "recovery-code",
-    "backup_code",
-    "backup-code",
-];
-
-/// Returns true when a header, query parameter or field name carries a secret.
-#[must_use]
-pub fn is_sensitive_name(name: &str) -> bool {
-    let lower = name.trim().to_ascii_lowercase();
-    if lower.is_empty() {
-        return false;
-    }
-    SENSITIVE_EXACT.contains(&lower.as_str())
-        || lower.ends_with("_key")
-        || lower.ends_with("-key")
-        || SENSITIVE_PARTS.iter().any(|part| lower.contains(part))
-}
-
-/// Query parameters are stricter than free text: OAuth `code` is a credential in a URL,
-/// but "code: 500" in a log message is not.
-#[must_use]
-pub fn is_sensitive_query_name(name: &str) -> bool {
-    is_sensitive_name(name) || name.trim().eq_ignore_ascii_case("code")
-}
+pub use sensitive_names::{is_sensitive_name, is_sensitive_query_name};
 
 /// Redacts a header value when the header name is sensitive.
 #[must_use]

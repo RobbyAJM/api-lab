@@ -1,0 +1,11 @@
+info: {name: Multipart, type: http, seq: 2}
+http:
+  method: POST
+  url: "{{host}}/multi"
+  headers:
+    - {name: Content-Type, value: multipart/form-data}
+  body:
+    type: multipart-form
+    data:
+      - {name: text, type: text, value: v, contentType: text/plain}
+      - {name: file, type: file, value: ["files/a.png", 'C:\b.png']}

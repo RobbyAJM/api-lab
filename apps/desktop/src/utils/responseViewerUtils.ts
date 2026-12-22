@@ -1,6 +1,7 @@
 import type { Endpoint, HttpExecutionResponse, GrpcExecutionResponse } from '@api-lab/api-types';
 import { appLogic, unwrapAppLogic } from './appLogic.ts';
 import { getEffectiveEndpointConfig } from './tabManager.ts';
+import { substituteTemplate } from './template.ts';
 
 // Size, time, status, error and trace formatting live in packages/app-logic/src/response.
 
@@ -122,9 +123,7 @@ export function substituteVariables(
   variables?: Record<string, string>
 ): string {
   if (typeof text !== 'string') return String(text ?? '');
-  // No token, nothing to replace: skip the round trip (headers and params call this per entry).
-  if (!text.includes('{{') || !variables) return text;
-  return unwrapAppLogic<string>(appLogic.responseSubstituteVariables(text, JSON.stringify(variables)));
+  return substituteTemplate(text, variables);
 }
 
 /**

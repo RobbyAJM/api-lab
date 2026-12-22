@@ -13,6 +13,7 @@ import {
   type SwaggerDoc,
 } from './swaggerParser.ts';
 import { executeNativeHttp } from '../api/native.ts';
+import { substituteTemplate } from './template.ts';
 
 export {
   combineSwaggerUrl,
@@ -274,9 +275,7 @@ export async function executeSwaggerHierarchyCreation(
  */
 export function substituteUrlVariables(url: string, variables?: Record<string, string>): string {
   if (!variables) return url;
-  return url.replace(/\{\{([A-Za-z0-9_]+)\}\}/g, (_, key) => {
-    return variables[key] ?? variables[key.toLowerCase()] ?? variables[key.toUpperCase()] ?? `{{${key}}}`;
-  });
+  return substituteTemplate(url, variables);
 }
 
 /** Error for a credentialed spec fetch whose redirect left the original origin. */

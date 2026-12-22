@@ -1,0 +1,22 @@
+{
+  "_type": "export",
+  "__export_format": 4,
+  "__export_date": "2026-01-01T00:00:00.000Z",
+  "__export_source": "insomnia.desktop.app:v8.0.0",
+  "resources": [
+    { "_id": "req_b", "_type": "request", "parentId": "fld_a", "metaSortKey": -1, "name": "Second", "url": "{{ _.host }}/b", "method": "GET", "body": {}, "parameters": [], "headers": [], "authentication": {}, "settingStoreCookies": true, "settingSendCookies": true, "settingDisableRenderRequestBody": false, "settingEncodeUrl": true, "settingRebuildPath": true, "settingFollowRedirects": "global" },
+    { "_id": "req_a", "_type": "request", "parentId": "fld_a", "metaSortKey": -2, "name": "First", "description": "Lists things", "url": "{{ _.host }}/a/:id", "method": "POST", "body": { "mimeType": "application/json", "text": "{\"t\":\"{{ _.nested.t }}\"}" }, "parameters": [{ "id": "p1", "name": "q", "value": "1", "disabled": true }], "headers": [{ "name": "X-A", "value": "{% now 'iso-8601' %}" }], "authentication": { "type": "basic", "username": "jane", "password": "not-a-real-password", "useISO88591": true }, "pathParameters": [{ "name": "id", "value": "7" }], "preRequestScript": "insomnia.environment.get('host');", "afterResponseScript": "" },
+    { "_id": "fld_a", "_type": "request_group", "parentId": "wrk_1", "metaSortKey": 5, "name": "Folder", "description": "", "environment": { "inner": "x" }, "environmentPropertyOrder": null },
+    { "_id": "greq_a", "_type": "grpc_request", "parentId": "wrk_1", "metaSortKey": 6, "name": "Call", "url": "grpcs://{{ _.host }}:443", "protoFileId": "", "protoMethodName": "", "metadata": [], "body": { "text": "" }, "reflectionApi": { "enabled": true, "url": "https://registry.example.test", "apiKey": "", "module": "m" } },
+    { "_id": "ws_a", "_type": "websocket_request", "parentId": "wrk_1", "metaSortKey": 7, "name": "Socket", "url": "wss://x.test" },
+    { "_id": "wrk_1", "_type": "workspace", "parentId": null, "name": "Old shop", "description": "From v4", "scope": "collection" },
+    { "_id": "env_b", "_type": "environment", "parentId": "wrk_1", "name": "Base Environment", "data": { "host": "https://base.example.test", "nested": { "t": 1 } }, "metaSortKey": 1 },
+    { "_id": "env_s", "_type": "environment", "parentId": "env_b", "name": "Staging", "data": { "host": "https://staging.example.test" }, "metaSortKey": 1 },
+    { "_id": "jar_1", "_type": "cookie_jar", "parentId": "wrk_1", "name": "Default Jar", "cookies": [] },
+    { "_id": "spc_1", "_type": "api_spec", "parentId": "wrk_1", "fileName": "Old shop", "contents": "", "contentType": "yaml" },
+    { "_id": "uts_1", "_type": "unit_test_suite", "parentId": "wrk_1", "name": "Suite" },
+    { "_id": "ut_1", "_type": "unit_test", "parentId": "uts_1", "name": "One", "code": "" },
+    { "_id": "wrk_2", "_type": "workspace", "parentId": null, "name": "Other", "scope": "collection" },
+    { "_id": "req_o", "_type": "request", "parentId": "wrk_2", "name": "Lone", "url": "https://x.test", "method": "GET" }
+  ]
+}

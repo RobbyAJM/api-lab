@@ -435,6 +435,7 @@ export type PaletteActionId =
   | 'open_shortcuts'
   | 'open_theme_picker'
   | 'open_members'
+  | 'open_import'
   | 'zoom_in'
   | 'zoom_out'
   | 'zoom_reset'
@@ -578,6 +579,13 @@ export const COMMAND_PALETTE_ACTIONS: PaletteCommandAction[] = [
     actionId: 'open_members',
     title: 'Workspace Members',
     description: 'Manage collaborators and invitation tokens',
+    category: 'Workspace',
+  },
+  {
+    id: 'cmd_open_import',
+    actionId: 'open_import',
+    title: 'Import Collections',
+    description: 'Import Postman collections and environments',
     category: 'Workspace',
   },
   {

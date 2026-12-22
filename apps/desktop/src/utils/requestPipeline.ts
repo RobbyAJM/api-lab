@@ -41,6 +41,7 @@ import {
   runPreRequestChain,
 } from './scriptChainRunner.ts';
 import { normalizeSubstitutedHttpUrl } from './swaggerParser.ts';
+import { freezeBuiltins, substituteDeep } from './template.ts';
 import type { ScriptPhase } from '@api-lab/api-types';
 
 /** `[name, value, description, enabled]`, as edited in the key/value tables. */
@@ -347,24 +348,6 @@ export function buildGrpcExecutionRequest(
   };
 }
 
-/** `{{var}}` substitution through strings, arrays and objects (gRPC metadata/payload). */
-export function substituteDeep<T>(value: T, variables: Record<string, string>): T {
-  if (!value || !variables) return value;
-  if (typeof value === 'string') {
-    return value.replace(
-      /\{\{([A-Za-z0-9_]+)\}\}/g,
-      (_m, k: string) => variables[k] ?? variables[k.toLowerCase()] ?? variables[k.toUpperCase()] ?? `{{${k}}}`
-    ) as T;
-  }
-  if (Array.isArray(value)) return value.map((item) => substituteDeep(item, variables)) as T;
-  if (typeof value === 'object') {
-    const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(value as Record<string, unknown>)) out[k] = substituteDeep(v, variables);
-    return out as T;
-  }
-  return value;
-}
-
 /** The request's bearer/custom auth again after settings, with variables substituted. */
 function applyGrpcAuthAfterSettings(
   req: GrpcExecutionRequest,
@@ -508,10 +491,15 @@ export async function runRequestPipeline<TReq extends object, TRes extends objec
     return { outcome: 'blocked', error: pre.error, logs: pre.logs, tests: pre.tests, variables: pre.variables };
   }
 
-  // 2. Inherited collection / folder settings.
-  const sent = protocol.applySettings(
-    pre.request as TReq,
-    mergeFolderSettings(scope.collection?.settings, scope.folders, input.folderId),
+  // 2. Inherited collection / folder settings. Built-ins ({{$guid}}, …) get their values here,
+  // once: before the settings, which encode Basic credentials, and after, for what they added.
+  const settings = mergeFolderSettings(scope.collection?.settings, scope.folders, input.folderId);
+  const sent = freezeBuiltins(
+    protocol.applySettings(
+      freezeBuiltins(pre.request as TReq, pre.variables),
+      freezeBuiltins(settings, pre.variables),
+      pre.variables
+    ),
     pre.variables
   );
   const executed = protocol.describe(sent, pre.variables, input.request);

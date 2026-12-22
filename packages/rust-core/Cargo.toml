@@ -18,4 +18,4 @@ qrcode = { workspace = true }
 hex = { workspace = true }
 rand = { workspace = true }
 aes-gcm = { workspace = true }
-regex = { workspace = true }
+template = { workspace = true }

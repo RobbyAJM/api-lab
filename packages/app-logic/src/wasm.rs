@@ -772,10 +772,56 @@ pub fn response_friendly_error(error: &str, status_code: Option<f64>) -> String 
     bridge::response::response_friendly_error(error, status_code)
 }
 
-#[wasm_bindgen(js_name = responseSubstituteVariables)]
+#[wasm_bindgen(js_name = variablesTokens)]
 #[must_use]
-pub fn response_substitute_variables(text: &str, variables_json: &str) -> String {
-    bridge::response::response_substitute_variables(text, variables_json)
+pub fn variables_tokens(text: &str) -> String {
+    bridge::variables::variables_tokens(text)
+}
+
+#[wasm_bindgen(js_name = variablesSubstitute)]
+#[must_use]
+pub fn variables_substitute(text: &str, variables_json: &str) -> String {
+    bridge::variables::variables_substitute(text, variables_json)
+}
+
+#[wasm_bindgen(js_name = variablesReplaceIn)]
+#[must_use]
+pub fn variables_replace_in(
+    text: &str,
+    variables_json: &str,
+    now_ms: f64,
+    random: &[u8],
+) -> String {
+    bridge::variables::variables_replace_in(text, variables_json, now_ms, random)
+}
+
+#[wasm_bindgen(js_name = variablesRead)]
+#[must_use]
+pub fn variables_read(name: &str, variables_json: &str) -> String {
+    bridge::variables::variables_read(name, variables_json)
+}
+
+#[wasm_bindgen(js_name = variablesReferencedNames)]
+#[must_use]
+pub fn variables_referenced_names(text: &str, variables_json: &str) -> String {
+    bridge::variables::variables_referenced_names(text, variables_json)
+}
+
+#[wasm_bindgen(js_name = variablesFreezeBuiltins)]
+#[must_use]
+pub fn variables_freeze_builtins(
+    value_json: &str,
+    variables_json: &str,
+    now_ms: f64,
+    random: &[u8],
+) -> String {
+    bridge::variables::variables_freeze_builtins(value_json, variables_json, now_ms, random)
+}
+
+#[wasm_bindgen(js_name = variablesBuiltins)]
+#[must_use]
+pub fn variables_builtins() -> String {
+    bridge::variables::variables_builtins()
 }
 
 #[wasm_bindgen(js_name = responseAddressFromError)]
@@ -930,4 +976,40 @@ pub fn sidebar_breadcrumb_menu(
     endpoint_folder_id: Option<String>,
 ) -> String {
     bridge::sidebar::sidebar_breadcrumb_menu(segment_json, folders_json, endpoint_folder_id)
+}
+
+#[wasm_bindgen(js_name = transferRead)]
+#[must_use]
+pub fn transfer_read(files_json: &str) -> String {
+    bridge::transfer::transfer_read(files_json)
+}
+
+#[wasm_bindgen(js_name = transferFolderFiles)]
+#[must_use]
+pub fn transfer_folder_files(paths_json: &str) -> String {
+    bridge::transfer::transfer_folder_files(paths_json)
+}
+
+#[wasm_bindgen(js_name = transferPrepare)]
+#[must_use]
+pub fn transfer_prepare(bundle_json: &str, choice_json: &str, warnings_json: &str) -> String {
+    bridge::transfer::transfer_prepare(bundle_json, choice_json, warnings_json)
+}
+
+#[wasm_bindgen(js_name = transferExportCollection)]
+#[must_use]
+pub fn transfer_export_collection(collection_json: &str, options_json: &str) -> String {
+    bridge::transfer::transfer_export_collection(collection_json, options_json)
+}
+
+#[wasm_bindgen(js_name = transferExportEnvironment)]
+#[must_use]
+pub fn transfer_export_environment(environment_json: &str, options_json: &str) -> String {
+    bridge::transfer::transfer_export_environment(environment_json, options_json)
+}
+
+#[wasm_bindgen(js_name = transferReport)]
+#[must_use]
+pub fn transfer_report(title: &str, warnings_json: &str) -> String {
+    bridge::transfer::transfer_report(title, warnings_json)
 }

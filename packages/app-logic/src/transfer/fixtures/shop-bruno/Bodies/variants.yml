@@ -1,0 +1,10 @@
+info: {name: Variants, type: http, seq: 4}
+http:
+  method: POST
+  url: "{{host}}/variants"
+  body:
+    - title: one
+      body: {type: json, data: '{"a": 1}'}
+    - title: two
+      selected: true
+      body: {type: xml, data: <a/>}

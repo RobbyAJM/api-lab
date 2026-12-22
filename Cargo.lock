@@ -105,6 +105,7 @@ dependencies = [
  "rmcp",
  "rust-core",
  "ruzstd",
+ "sensitive-names",
  "serde",
  "serde_json",
  "tauri",
@@ -153,8 +154,11 @@ dependencies = [
 name = "app-logic"
 version = "0.1.0"
 dependencies = [
+ "granit-parser",
+ "sensitive-names",
  "serde",
  "serde_json",
+ "template",
  "wasm-bindgen",
 ]
 
@@ -1942,6 +1946,15 @@ dependencies = [
  "glib-sys",
  "libc",
  "system-deps",
+]
+
+[[package]]
+name = "granit-parser"
+version = "3.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0c0c9c8d86604ffb2ea33fd74af1c56902afeabd6570996f27088cd56cbcdaec"
+dependencies = [
+ "smallvec",
 ]
 
 [[package]]
@@ -4244,11 +4257,11 @@ dependencies = [
  "hmac",
  "qrcode",
  "rand 0.8.8",
- "regex",
  "serde",
  "serde_json",
  "sha1",
  "sha2 0.10.9",
+ "template",
  "thiserror 2.0.21",
  "uuid",
 ]
@@ -4525,6 +4538,10 @@ dependencies = [
  "serde",
  "serde_core",
 ]
+
+[[package]]
+name = "sensitive-names"
+version = "0.1.0"
 
 [[package]]
 name = "serde"
@@ -5676,6 +5693,10 @@ dependencies = [
  "rustix",
  "windows-sys 0.61.2",
 ]
+
+[[package]]
+name = "template"
+version = "0.1.0"
 
 [[package]]
 name = "tendril"

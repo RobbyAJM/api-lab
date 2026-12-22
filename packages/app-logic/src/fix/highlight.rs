@@ -388,30 +388,16 @@ fn value_kind(tag: f64, value: &str, definition: Option<&FieldDefinition>) -> To
     TokenKind::ValueText
 }
 
-/// Splits `text` around `{{NAME}}` references (`/\{\{([A-Za-z0-9_]+)\}\}/g`): pieces of
-/// plain text and variable names.
+/// Splits `text` around `{{NAME}}` references: pieces of plain text and variable names.
 fn split_variables(text: &str) -> Vec<(&str, Option<&str>)> {
     let mut parts = Vec::new();
     let mut last = 0;
-    let mut search = 0;
-    while let Some(found) = text[search..].find("{{") {
-        let open = search + found;
-        let name_start = open + 2;
-        let name_len = text[name_start..]
-            .bytes()
-            .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
-            .count();
-        let close = name_start + name_len;
-        if name_len > 0 && text[close..].starts_with("}}") {
-            if open > last {
-                parts.push((&text[last..open], None));
-            }
-            parts.push((&text[open..close + 2], Some(&text[name_start..close])));
-            last = close + 2;
-            search = last;
-        } else {
-            search = open + 1;
+    for token in template::tokens(text) {
+        if token.start > last {
+            parts.push((&text[last..token.start], None));
         }
+        parts.push((&text[token.start..token.end], Some(token.name)));
+        last = token.end;
     }
     if last < text.len() {
         parts.push((&text[last..], None));
@@ -433,7 +419,9 @@ fn value_tokens(
             Some(name) => {
                 let mut token = Token::new(TokenKind::Variable, text).field(tag, raw_value);
                 token.var_name = Some(name.to_owned());
-                token.is_defined = Some(defined_variables.contains(name));
+                token.is_defined = Some(
+                    defined_variables.contains(name) || template::builtin::is_builtin(name),
+                );
                 token
             }
             None => Token::new(kind, text)

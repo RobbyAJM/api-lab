@@ -14,7 +14,6 @@ import type {
 import {
   buildMergedVariableMap,
   extractVariablesFromOutput,
-  interpolateWorkflowTemplate,
   type WorkflowExpressionContext,
   type WorkflowNodeOutput,
 } from './workflowExpressions.ts';
@@ -24,6 +23,7 @@ import {
 } from './workflowAssertions.ts';
 import {
   buildWorkflowFixConnectRequest,
+  buildWorkflowFixMessage,
   buildWorkflowGrpcRequest,
   buildWorkflowHttpRequest,
   finalizeWorkflowGrpcRequest,
@@ -1399,7 +1399,7 @@ export async function executeWorkflow(
           throw new Error('No active FIX session node found to send message through.');
         }
         const rawTemplate = node.data.fix_message_template || '';
-        const resolvedMsg = interpolateWorkflowTemplate(rawTemplate, exprCtx);
+        const resolvedMsg = buildWorkflowFixMessage(rawTemplate, exprCtx);
         requestSnapshot = {
           protocol: 'fix',
           fix_message: resolvedMsg,
@@ -2624,7 +2624,7 @@ export async function executeWorkflow(
               // Auto-send configured on-logon messages (e.g. Market Data Request 35=V)
               for (const rawMsg of node.data.on_logon_messages || []) {
                 if (!rawMsg?.trim() || options.signal.aborted) continue;
-                const resolvedMsg = interpolateWorkflowTemplate(rawMsg, exprCtx);
+                const resolvedMsg = buildWorkflowFixMessage(rawMsg, exprCtx);
                 await options.adapter.sendFixMessage(
                   sessionId,
                   resolvedMsg,

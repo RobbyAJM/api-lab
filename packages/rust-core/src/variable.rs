@@ -1,36 +1,31 @@
 use std::collections::HashMap;
-use regex::Regex;
+
 use serde_json::Value;
 
 use crate::error::CoreError;
 
+/// Resolves every `{{name}}` of `input`, nested values and built-ins included. The rules are
+/// those of the `template` crate, which the request preview uses too.
+///
+/// The desktop UI already replaced the built-ins of the requests it shows; the ones handled
+/// here belong to sends without a preview, such as FIX messages.
+///
+/// # Errors
+///
+/// Returns an error for the first name that is undefined or cannot be expanded, so a request
+/// never goes out with a placeholder in it.
 pub fn substitute_variables(
     input: &str,
     variables: &HashMap<String, String>,
 ) -> Result<String, CoreError> {
-    // Match {{VARIABLE_NAME}}
-    let re = Regex::new(r"\{\{([A-Za-z0-9_]+)\}\}").expect("valid regex");
-
-    let mut missing = Vec::new();
-    let result = re.replace_all(input, |caps: &regex::Captures| {
-        let key = &caps[1];
-        if let Some(val) = variables
-            .get(key)
-            .or_else(|| variables.get(&key.to_lowercase()))
-            .or_else(|| variables.get(&key.to_uppercase()))
-        {
-            val.clone()
-        } else {
-            missing.push(key.to_string());
-            caps[0].to_string()
-        }
-    });
-
-    if let Some(first_missing) = missing.into_iter().next() {
-        return Err(CoreError::UndefinedVariable(first_missing));
+    let mut builtins = |name: &str| {
+        template::builtin::value(name, chrono::Utc::now().timestamp_millis(), rand::random)
+    };
+    let resolved = template::resolve(input, variables, &mut builtins)?;
+    match resolved.unresolved {
+        Some(reason) => Err(reason.into()),
+        None => Ok(resolved.text),
     }
-
-    Ok(result.into_owned())
 }
 
 pub fn substitute_json(
@@ -104,5 +99,46 @@ mod tests {
         // Lowercase template matches uppercase var
         let res2 = substitute_variables("{{api_host}}:8080", &vars).unwrap();
         assert_eq!(res2, "127.0.0.1:8080");
+    }
+
+    #[test]
+    fn wide_names_spaces_and_nested_values_resolve() {
+        let vars = HashMap::from([
+            ("base-url".to_string(), "https://{{ api.host }}/v1".to_string()),
+            ("api.host".to_string(), "example.com".to_string()),
+        ]);
+        assert_eq!(
+            substitute_variables("{{ base-url }}/users", &vars).unwrap(),
+            "https://example.com/v1/users"
+        );
+        // Text without a closing template is not a variable.
+        assert_eq!(substitute_variables("{{a b}} {{", &vars).unwrap(), "{{a b}} {{");
+    }
+
+    #[test]
+    fn undefined_names_fail_wherever_they_are() {
+        let vars = HashMap::from([
+            ("OUTER".to_string(), "x{{inner}}".to_string()),
+            ("LOOP".to_string(), "{{LOOP}}".to_string()),
+        ]);
+        for (text, name) in [("{{first-name}}", "first-name"), ("{{OUTER}}", "inner"), ("{{$nope}}", "$nope")] {
+            assert_eq!(
+                substitute_variables(text, &vars),
+                Err(CoreError::UndefinedVariable(name.to_string()))
+            );
+        }
+        assert_eq!(
+            substitute_variables("{{LOOP}}", &vars).unwrap_err().to_string(),
+            "variable refers to itself: LOOP"
+        );
+    }
+
+    #[test]
+    fn builtins_are_generated_per_occurrence() {
+        let out = substitute_variables("{{$guid}} {{$guid}} {{$timestamp}}", &HashMap::new()).unwrap();
+        let parts: Vec<&str> = out.split(' ').collect();
+        assert_eq!(parts[0].len(), 36);
+        assert_ne!(parts[0], parts[1]);
+        assert!(parts[2].parse::<i64>().unwrap() > 1_700_000_000);
     }
 }

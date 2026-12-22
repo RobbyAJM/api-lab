@@ -7,6 +7,7 @@ import {
   cascadeDeleteFolder,
   isReflectionFolder,
   getFolderGrpcUrl,
+  getFolderGrpcUseTls,
   isSwaggerFolder,
   getFolderSwaggerUrl,
   getFolderSwaggerConfig,
@@ -216,6 +217,13 @@ test('cascadeDeleteFolder: deletes folder, subfolders, and endpoints without dum
   assert.equal(tree.rootEndpoints[0].name, 'Root Health Check');
   assert.equal(tree.rootFolders.length, 1);
   assert.equal(tree.rootFolders[0].endpoints.length, 0);
+});
+
+test('getFolderGrpcUseTls: the collection wins over an imported folder setting', () => {
+  const folder = { id: 'f', settings: { grpc_use_tls: true } } as unknown as CollectionFolder;
+  assert.equal(getFolderGrpcUseTls(folder), true);
+  assert.equal(getFolderGrpcUseTls(folder, { grpc_sources: { f: { use_tls: false } } }), false);
+  assert.equal(getFolderGrpcUseTls({ ...folder, settings: {} }), undefined);
 });
 
 test('isReflectionFolder and getFolderGrpcUrl: identifies reflection folder with direct grpc_url', () => {

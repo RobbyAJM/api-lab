@@ -1,0 +1,6 @@
+info: {name: GraphQL, type: graphql, seq: 3}
+graphql:
+  url: "{{host}}/graphql"
+  body:
+    query: "query A { a }"
+    variables: '{"id": {{count}}}'

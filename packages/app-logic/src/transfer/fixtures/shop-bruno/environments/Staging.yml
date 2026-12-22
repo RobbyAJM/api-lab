@@ -1,0 +1,24 @@
+name: Staging
+color: "#2E8A54"
+extends: Base
+variables:
+  - name: host
+    value: https://staging.example.test
+  - secret: true
+    name: token
+  - name: timeout
+    value:
+      type: number
+      data: "30"
+  - name: user
+    value:
+      type: object
+      data: '{"name": "jane", "tags": ["a", "b"]}'
+  - name: gone
+    value: x
+    disabled: true
+externalSecrets:
+  type: hashicorp-vault-server
+  variables:
+    - name: vaulted
+      path: kv/shop

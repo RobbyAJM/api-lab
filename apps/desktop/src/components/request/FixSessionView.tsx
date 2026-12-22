@@ -101,6 +101,7 @@ import {
   resolveEndpointRename,
 } from '../../utils/endpointEditorChrome';
 import { effectiveValue } from '../../utils/variableResolution';
+import { templateTokens } from '../../utils/template';
 
 const TRANSPORT_OPTIONS: Array<{
   value: FixTransport;
@@ -1452,7 +1453,7 @@ function TranscriptRow({
 
 function passwordLabel(password: string): string {
   if (!password) return 'Password';
-  if (/\{\{[A-Za-z0-9_]+\}\}/.test(password)) return 'Password · env';
+  if (templateTokens(password).length > 0) return 'Password · env';
   return 'Password · stored with item';
 }
 

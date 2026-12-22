@@ -8,6 +8,7 @@
  * only live for the rest of the run. See `workflowPersistentVariables.ts` for precedence.
  */
 
+import { replaceInTemplate } from './template.ts';
 import { expandWorkflowVariables } from './workflowExpressions.ts';
 
 export interface PmWorkflowVariablesApi {
@@ -54,10 +55,11 @@ export function readExpandedVariable(varMap: Record<string, string>, key: string
 /**
  * `pm.variables.replaceIn(text)` inside a workflow run: same placeholders the workflow request
  * builder resolves (`{{NAME}}`, `{{ NAME }}`, `{{var.NAME}}`, `{{env.NAME}}`), including
- * references nested inside variable values. Unknown names and cycles stay as-is.
+ * references nested inside variable values, and built-ins (`{{$guid}}`). Unknown names and
+ * cycles stay as-is.
  */
 export function replaceWorkflowVariablesIn(text: unknown, varMap: Record<string, string>): string {
-  return expandWorkflowVariables(stringifyValue(text), varMap);
+  return replaceInTemplate(expandWorkflowVariables(stringifyValue(text), varMap), varMap);
 }
 
 export function createPmWorkflowApi(varMap: Record<string, string>, sinks: PmWorkflowSinks): PmWorkflowApi {

@@ -1,0 +1,16 @@
+info:
+  name: Orders and returns
+  type: folder
+  seq: 2
+request:
+  auth:
+    type: basic
+    username: jane
+    password: "{{token}}"
+  variables:
+    - name: region
+      value: folder
+    - name: only
+      value: here
+    - name: count
+      value: "9"

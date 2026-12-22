@@ -1,0 +1,6 @@
+info:
+  type: http
+  seq: 1
+http:
+  method: GET
+  url: "{{host}}/first?a=1&b={{?Which one}}"

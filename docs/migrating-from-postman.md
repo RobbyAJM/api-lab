@@ -4,14 +4,57 @@ API Lab runs Postman-style `pm.*` scripts, so most pre-request and test scripts 
 
 ## Bring your requests over
 
-Importing Postman collection files isn't supported yet. These are the quickest routes today:
+In Postman, export the collection as **Collection v2.1** and each environment as JSON. In API Lab, open **Import** next to *New Collection*, and add all the files together. Before anything is created you see what will be imported and what needs your attention, and you can leave out folders. The list stays open afterwards, with a link to each request.
+
+| Postman | In API Lab |
+|---|---|
+| Folders, requests, order, examples | The same. The first example becomes the saved response |
+| Params, path variables, headers | The same, with disabled rows and descriptions |
+| Raw, form, multipart, binary and GraphQL bodies | GraphQL becomes a JSON body. Files have to be chosen again: Postman does not export them |
+| No auth, Bearer, Basic, API key | The same. OAuth 2.0 becomes a Bearer token without refresh |
+| AWS Signature, Digest, Hawk, NTLM, OAuth 1.0, EdgeGrid, JWT, ASAP | Not supported: the request is imported without auth, and the list says so |
+| Scripts | Unchanged. Calls that API Lab does not have are listed with their line number |
+| Collection variables and globals | Added to the imported environments that do not define them. Without an environment file, a new one is created |
+
+**Secrets.** Values of secret variables are saved as *your* Local values, so your teammates see the names but not the values. Choose *Shared* to give them to the whole workspace. Tokens and passwords written directly in a request are moved to sensitive variables, unless you turn that off. Secrets inside scripts and bodies are not detected.
+
+An import creates everything or nothing, and never overwrites: a name that is taken gets ` (2)`. One import can have 5,000 requests, 1,000 folders and files of 25 MB. The server has to be 0.1.291 or later.
+
+### Back to Postman
+
+Right-click a collection or folder and choose **Export…**, or use **Export** on the environments page. The dialog lists what the file will not contain before you save it.
+
+- **Postman v2.1** has the HTTP requests, folders, scripts, auth and, if you want, saved responses. gRPC and FIX requests are left out. Postman has no default headers, so those of the collection and folders are copied to each request. Attached files have to be chosen again.
+- **API Lab JSON** keeps everything, and **Import** reads it again. Use it for backups, git, or another workspace.
+- **Secrets** (tokens, passwords, and Shared values of sensitive variables) are left blank unless you turn on *Include secrets*. Your Local values are never exported. Scripts and bodies are exported as they are, and the dialog names the ones that seem to contain a secret.
+- The export has what is saved, not unsaved changes in open tabs.
+
+Other ways to bring requests over:
 
 | You have | Do this in API Lab |
 |---|---|
 | Individual requests | Copy the request as cURL from Postman's code snippet panel and paste it into a new tab. Method, URL, headers, body and auth are filled in. |
 | An OpenAPI 3.x or Swagger 2.0 spec | Create a **Swagger sync folder** from the spec URL. Every endpoint is generated with sample payloads, and later spec changes appear as a diff. |
 | A gRPC service with reflection | Create a **reflection folder** from the server address. Every method is generated. |
-| Environments | Create an environment and use **bulk edit** to paste `KEY=value` lines. |
+| Variables in a text file | Create an environment and use **bulk edit** to paste `KEY=value` lines. |
+
+## Variables
+
+`{{NAME}}` works in URLs, params, headers, bodies, auth, gRPC and FIX, as in Postman:
+
+- Names can contain letters, digits, `_`, `.` and `-`, with optional spaces inside the braces: `{{base-url}}`, `{{ user.id }}`. The exact name is used first, then the same name in another case.
+- A value can contain other variables (`baseUrl` = `https://{{host}}/v1`), up to 8 levels deep.
+- **A request with an undefined variable is not sent.** It fails with `undefined variable: NAME`, also when the text was not meant as a variable, for example `{{first-name}}` in a message template. A variable that refers to itself fails too.
+- Built-ins generate a new value for each use on every send, and the **Request** tab shows the value that was sent:
+
+| Built-in | Value |
+|---|---|
+| `{{$guid}}`, `{{$randomUUID}}` | random UUID (v4) |
+| `{{$timestamp}}` | current time in seconds since 1970 |
+| `{{$isoTimestamp}}` | current time as ISO 8601, in UTC |
+| `{{$randomInt}}` | random whole number from 0 to 1000 |
+
+Postman's other `{{$random…}}` names are not available and fail as undefined.
 
 ## Scripts: what's supported
 
@@ -36,17 +79,19 @@ Collections and folders have a **Scripts** tab in their settings with the same t
 - Workflow request nodes (HTTP, gRPC unary) run the same chains. Their Scripts tab lists every script of the chain with a checkbox, checked by default; unchecked scripts are skipped on that node only. The node's Inherit / Override / Append / Disable mode only changes the request's own slot, so collection and folder scripts keep running under Override or Disable unless unchecked.
 - gRPC streams run the Pre-request and Post-response chains (no Before Response). Workflow gRPC stream nodes run the Pre-request chain only, so their Scripts tab shows only Pre-request.
 
-### `pm.environment` and `pm.variables`
+### `pm.environment`, `pm.variables` and `pm.collectionVariables`
 
 | Call | Supported |
 |---|---|
 | `get(key)`, `set(key, value)`, `has(key)`, `toObject()` | ✅ |
-| `replaceIn(text)`: resolves `{{NAME}}` with the sender's rules (letters, digits and `_`; exact, then lower-case, then upper-case match); unknown names stay as-is | ✅ |
+| `replaceIn(text)`: resolves `{{NAME}}` and [built-ins](#variables) with the sender's rules; unknown names stay as-is | ✅ |
 | `unset(key)`, `clear()` | ❌ |
 
 Values set by a script are saved to **your Local value** in the active environment, never to the Shared value. A login script can't overwrite a token your teammates rely on.
 
-`pm.globals` and `pm.collectionVariables` are not available. Use environment variables instead.
+`get` returns the value as requests use it, with any `{{NAME}}` inside it resolved.
+
+`pm.collectionVariables` is the same store as `pm.environment`: API Lab has no separate collection variables. `pm.globals` is not available. Use environment variables instead.
 
 ### `pm.context`
 

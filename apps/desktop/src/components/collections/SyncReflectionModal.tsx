@@ -17,7 +17,7 @@ import {
   DEFAULT_GRPC_USE_TLS,
   generateSamplePayloadsBatch,
 } from '../../utils/grpcReflectionGenerator';
-import { resolveRootFolderId, getDescendantFolderIds } from '../../utils/folderTree';
+import { resolveRootFolderId, getDescendantFolderIds, getFolderGrpcUseTls } from '../../utils/folderTree';
 import { VariableInput } from '../common/VariableInput';
 import { Select } from '../common/Select';
 import { EnvironmentDropdown } from '../environments/EnvironmentDropdown';
@@ -200,10 +200,8 @@ export const SyncReflectionModal: React.FC<SyncReflectionModalProps> = ({
     const rootFolder = folders.find((f) => f.id === selectedRootFolderId);
     if (rootFolder?.grpc_url) {
       setServerAddress(rootFolder.grpc_url);
-      const sources = (collection.settings as any)?.grpc_sources || {};
-      if (sources[selectedRootFolderId]?.use_tls !== undefined) {
-        setUseTls(Boolean(sources[selectedRootFolderId].use_tls));
-      }
+      const savedTls = getFolderGrpcUseTls(rootFolder, collection.settings);
+      if (savedTls !== undefined) setUseTls(savedTls);
       return;
     }
 

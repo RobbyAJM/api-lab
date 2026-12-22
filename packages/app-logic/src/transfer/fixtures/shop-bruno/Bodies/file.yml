@@ -1,0 +1,8 @@
+info: {name: File, type: http, seq: 5}
+http:
+  method: PUT
+  url: "{{host}}/file"
+  body:
+    type: file
+    data:
+      - {filePath: files/data.bin, contentType: application/octet-stream, selected: true}
