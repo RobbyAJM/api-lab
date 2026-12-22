@@ -4,13 +4,15 @@ use super::model::{
     clean_name, Collection, Endpoint, Environment, Example, Folder, Protocol, Report, Variable,
     MAX_FOLDER_DEPTH,
 };
+use super::prepare::UNMARKED_SECRET;
 use super::request::{
     form_text, path_variable_names, supported_path_variables, url_without_query, Auth, BodyType,
     MultipartField, Request, Row, Scripts,
 };
-use super::secrets::looks_secret;
+use super::secrets::{literal, looks_secret};
 use crate::js::json::{self, Object, Value};
 use crate::url_query::parse_query_pairs;
+use sensitive_names::is_sensitive_query_name;
 
 /// Methods the native sender knows.
 const METHODS: [&str; 7] = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
@@ -121,8 +123,8 @@ fn variable(key: String, item: &Value) -> Variable {
 fn push_variable(variables: &mut Vec<Variable>, new: Variable, report: &mut Report) {
     if !new.is_sensitive && looks_secret(&new.key, new.value.as_deref().unwrap_or_default()) {
         report.manual(
-            "variable_unmarked_secret",
-            format!("{} looks like a secret but is not marked as one, so its value will be shared with the workspace.", new.key),
+            UNMARKED_SECRET,
+            format!("{} looks like a secret but is not marked as one. Import it as sensitive, or everyone in the workspace can read its value.", new.key),
         );
     }
     if let Some(old) = variables.iter_mut().find(|v| v.key == new.key) {
@@ -625,6 +627,13 @@ impl Reader<'_> {
                         format!("API key {name} was added to the query parameters.")
                     },
                 );
+                // Secrets in a query are found by the parameter's name.
+                if literal(&value).is_some() && !is_sensitive_query_name(&name) {
+                    self.report.manual(
+                        "api_key_visible",
+                        format!("Everyone in the workspace can read the API key in the query parameter {name}. Move its value to a sensitive variable."),
+                    );
+                }
                 ReadAuth::Query(Row::new(name, value))
             }
             "oauth2" => {

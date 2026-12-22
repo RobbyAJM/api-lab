@@ -838,3 +838,307 @@ mod secret_names {
         assert!(!is_template_only(""));
     }
 }
+
+mod preparing {
+    use super::super::model::{Bundle, Place};
+    use super::super::prepare::{outline, prepare, About, Choice, CollectionChoice, Prepared};
+    use super::*;
+
+    fn all(bundle: &Bundle) -> Choice {
+        Choice {
+            collections: (0..bundle.collections.len())
+                .map(|index| CollectionChoice {
+                    index,
+                    ..CollectionChoice::default()
+                })
+                .collect(),
+            environments: (0..bundle.environments.len()).collect(),
+            share_secrets: false,
+            protect_secrets: true,
+        }
+    }
+
+    fn body_text(prepared: &Prepared) -> String {
+        serde_json::to_string(&prepared.body).unwrap()
+    }
+
+    fn variable<'a>(prepared: &'a Prepared, key: &str) -> &'a super::super::prepare::VariableBody {
+        prepared.body.environments[0]
+            .variables
+            .iter()
+            .find(|v| v.key == key)
+            .unwrap_or_else(|| panic!("no variable {key}"))
+    }
+
+    #[test]
+    fn outline_counts_subfolders_with_their_top_folder() {
+        let import = read(&[&collection_of(
+            r#"[{"name":"A","item":[{"name":"B","item":[{"name":"R1","request":"x.test"}]},{"name":"R2","request":"x.test"}]},
+                {"name":"Empty","item":[]},{"name":"R3","request":"x.test"}]"#,
+        )]);
+        let collection = &outline(&import.bundle).collections[0];
+        assert_eq!((collection.requests, collection.loose_requests), (3, 1));
+        let folders: Vec<_> = collection
+            .folders
+            .iter()
+            .map(|f| (f.name.as_str(), f.requests))
+            .collect();
+        assert_eq!(folders, [("A", 2), ("Empty", 0)]);
+    }
+
+    #[test]
+    fn secrets_become_local_values_unless_shared() {
+        let import = read(&[SHOP, STAGING]);
+        let mut choice = all(&import.bundle);
+        let prepared = prepare(&import.bundle, &choice, &[]);
+        let token = variable(&prepared, "access-token");
+        assert!(token.is_sensitive);
+        assert_eq!(
+            (token.value.as_str(), token.local_value.as_deref()),
+            ("", Some("planted-secret-token"))
+        );
+        let host = variable(&prepared, "host");
+        assert_eq!(
+            (host.value.as_str(), host.local_value.as_deref()),
+            ("staging.example.test", None)
+        );
+
+        choice.share_secrets = true;
+        let prepared = prepare(&import.bundle, &choice, &[]);
+        let token = variable(&prepared, "access-token");
+        assert_eq!(
+            (token.value.as_str(), token.local_value.as_deref()),
+            ("planted-secret-token", None)
+        );
+    }
+
+    #[test]
+    fn literal_secrets_move_to_variables() {
+        let import = read(&[SHOP, STAGING]);
+        // Basic password, API key, two OAuth tokens and the unmarked `client_secret`.
+        assert_eq!(outline(&import.bundle).literal_secrets, 5);
+        let prepared = prepare(&import.bundle, &all(&import.bundle), &[]);
+        assert_eq!(prepared.marked, ["client_secret"]);
+        // Its warning is settled.
+        let warning = [About {
+            code: "variable_unmarked_secret".into(),
+            place: Place {
+                collection: Some(0),
+                ..Place::default()
+            },
+        }];
+        let place = |choice| prepare(&import.bundle, choice, &warning).places[0];
+        let protected = all(&import.bundle);
+        assert!(place(&protected).is_none());
+        assert!(place(&Choice {
+            protect_secrets: false,
+            ..protected.clone()
+        })
+        .is_some());
+        // Both OAuth requests have the token `tok`.
+        assert_eq!(prepared.moved, ["password", "x_api_key", "auth_token"]);
+        let config = |name: &str| {
+            let endpoints = &prepared.body.collections[0].endpoints;
+            Request::from_config(&endpoints.iter().find(|e| e.name == name).unwrap().config)
+        };
+        assert_eq!(
+            config("Basic").auth,
+            Auth::Basic {
+                username: "{{user}}".into(),
+                password: "{{password}}".into()
+            }
+        );
+        assert_eq!(
+            config("OAuth prefix").auth,
+            Auth::Custom {
+                name: "Authorization".into(),
+                value: "Token {{auth_token}}".into()
+            }
+        );
+        // Its name does not tell, so the user is told.
+        assert_eq!(rows(&config("Key query").query), [("k", "v", "", true)]);
+        assert_eq!(
+            codes(&import, "Key query"),
+            ["api_key_in_query", "api_key_visible"]
+        );
+        // Templates stay.
+        assert_eq!(rows(&config("Search").query)[3].1, "{{order-key}}");
+        let moved = variable(&prepared, "password");
+        assert!(moved.is_sensitive);
+        assert_eq!(moved.local_value.as_deref(), Some("literal-password"));
+
+        let mut choice = all(&import.bundle);
+        choice.protect_secrets = false;
+        let prepared = prepare(&import.bundle, &choice, &[]);
+        assert!(prepared.moved.is_empty() && prepared.marked.is_empty());
+        assert_eq!(prepared.body.collections, import.bundle.collections);
+    }
+
+    #[test]
+    fn no_shared_text_holds_a_secret_by_default() {
+        let text = |import: &Import| {
+            let mut prepared = prepare(&import.bundle, &all(&import.bundle), &[]);
+            for v in prepared
+                .body
+                .environments
+                .iter_mut()
+                .flat_map(|e| &mut e.variables)
+            {
+                v.local_value = None;
+            }
+            body_text(&prepared)
+        };
+        let shop = text(&read(&[SHOP, STAGING]));
+        for secret in [
+            "planted-",
+            "literal-password",
+            "literal-key",
+            "\"tok\"",
+            "Token tok",
+        ] {
+            assert!(!shop.contains(secret), "{secret}");
+        }
+        let import = read(&[&collection_of(
+            r#"[{"name":"R","request":{"header":[{"key":"Authorization","value":"Bearer marker-1"},{"key":"Cookie","value":"sid=marker-2","disabled":true}],
+                "url":"https://user:marker-3@x.test/a?api_key=marker%204%26&page=1"}}]"#,
+        )]);
+        let shared = text(&import);
+        assert!(!shared.contains("marker"), "{shared}");
+        assert!(
+            shared.contains("https://user:{{url_password}}@x.test/a?api_key={{api_key}}&page=1")
+        );
+        assert!(shared.contains("Bearer {{auth_token}}"));
+        // An environment is made when there is none, and the value is what the URL needs.
+        let prepared = prepare(&import.bundle, &all(&import.bundle), &[]);
+        assert_eq!(prepared.body.environments[0].name, "C variables");
+        assert_eq!(
+            variable(&prepared, "api_key").local_value.as_deref(),
+            Some("marker%204%26")
+        );
+    }
+
+    #[test]
+    fn new_names_do_not_meet_names_in_use() {
+        let import = read(&[&collection_of(
+            r#"[{"name":"A","request":{"url":"https://x.test/{{auth_token}}","auth":{"type":"bearer","bearer":[{"key":"token","value":"one"}]}}},
+                {"name":"B","request":{"url":"https://x.test","auth":{"type":"bearer","bearer":[{"key":"token","value":"two"}]}},
+                 "event":[{"listen":"test","script":{"exec":["pm.environment.set('auth_token_2', 1)"]}}]}]"#,
+        )]);
+        let prepared = prepare(&import.bundle, &all(&import.bundle), &[]);
+        assert_eq!(prepared.moved, ["auth_token_3", "auth_token_4"]);
+    }
+
+    #[test]
+    fn only_what_is_chosen_is_sent_and_places_follow() {
+        let import = read(&[SHOP, STAGING]);
+        let collection = &import.bundle.collections[0];
+        let bodies = collection
+            .folders
+            .iter()
+            .find(|f| f.name == "Bodies")
+            .unwrap()
+            .key;
+        let auth = collection
+            .folders
+            .iter()
+            .find(|f| f.name == "Auth kinds")
+            .unwrap()
+            .key;
+        let choice = Choice {
+            collections: vec![CollectionChoice {
+                index: 0,
+                without_folders: vec![bodies],
+                without_loose: true,
+            }],
+            ..Choice::default()
+        };
+        let at = |name: &str| collection.endpoints.iter().position(|e| e.name == name);
+        let place = |folder, endpoint| Place {
+            collection: Some(0),
+            folder,
+            endpoint,
+            environment: None,
+        };
+        let about = |place| About {
+            place,
+            ..About::default()
+        };
+        let prepared = prepare(
+            &import.bundle,
+            &choice,
+            &[
+                about(place(Some(auth), at("Basic"))),
+                about(place(Some(bodies), at("Json"))),
+                about(place(Some(bodies), None)),
+                about(place(None, at("Scripted"))),
+                about(place(None, None)),
+                about(Place {
+                    environment: Some(0),
+                    ..Place::default()
+                }),
+            ],
+        );
+        let sent = &prepared.body.collections[0];
+        assert_eq!(sent.folders.len(), 2);
+        assert_eq!(sent.endpoints.len(), 8);
+        assert!(prepared.body.environments.is_empty());
+        let basic = sent.endpoints.iter().position(|e| e.name == "Basic");
+        assert_eq!(
+            prepared.places,
+            [
+                Some(place(Some(auth), basic)),
+                None,
+                None,
+                None,
+                Some(place(None, None)),
+                None
+            ]
+        );
+    }
+}
+
+mod secret_slots {
+    use super::super::model::Protocol;
+    use super::super::secrets::{literal, visit_config};
+    use super::*;
+
+    #[test]
+    fn schemes_are_not_part_of_the_secret() {
+        for (value, expected) in [
+            ("abc", Some(("", "abc"))),
+            ("Bearer abc", Some(("Bearer ", "abc"))),
+            (" token  a b ", Some((" token  ", "a b"))),
+            ("my secret", Some(("", "my secret"))),
+            ("Bearer {{t}}", None),
+            ("Splunk {{t}}", None),
+            ("{{a}}:{{b}}", None),
+            ("abc{{x}}", Some(("", "abc{{x}}"))),
+            ("true", None),
+            ("  ", None),
+        ] {
+            assert_eq!(literal(value), expected, "{value}");
+        }
+    }
+
+    #[test]
+    fn grpc_and_fix_requests_have_slots_too() {
+        let blank = |protocol, config: &str| {
+            let mut config = json::parse(config).unwrap().as_object().unwrap().clone();
+            visit_config(protocol, &mut config, &mut |slot| {
+                Some(format!("<{}>", slot.name))
+            });
+            json::stringify(&Value::Object(config))
+        };
+        assert_eq!(
+            blank(
+                Protocol::Grpc,
+                r#"{"server_address":"h:1","auth":{"auth_type":"bearer","token":"t"},"metadata":{"x-api-key":"a","trace":"b"}}"#
+            ),
+            r#"{"server_address":"h:1","auth":{"auth_type":"bearer","token":"<token>"},"metadata":{"x-api-key":"<x-api-key>","trace":"b"},"metadata_list":[["x-api-key","<x-api-key>","",true],["trace","b","",true]],"metadata_descriptions":{},"metadata_disabled":{}}"#
+        );
+        assert_eq!(
+            blank(Protocol::Fix, r#"{"username":"u","password":"p"}"#),
+            r#"{"username":"u","password":"<password>"}"#
+        );
+    }
+}

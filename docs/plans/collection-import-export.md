@@ -314,6 +314,20 @@ Each step is one PR, useful on its own, with a version bump and tests.
 - Supported assertions are read from the editor's catalog; everything else is in the tables of
   `transfer/scripts.rs`.
 
+### Notes on step 4
+
+- The checkbox of §6 also covers variables that look like a secret but are not marked as one:
+  they are imported as sensitive. Without this they would reach the whole workspace, since
+  Postman has no secret type for many collection variables.
+- Secrets move to a variable in every imported environment. The scheme (`Bearer `) stays in
+  place, equal secrets share a variable, and names that requests or scripts use are avoided.
+- An API key whose query parameter has a harmless name (`k`) cannot be recognised later, so
+  the reader flags it.
+- The tree shows collections, their top-level folders and requests in no folder.
+- When no environment is active, the first imported one is activated.
+- 5,000 requests (3.8 MB) are read in 130 to 250 ms and prepared in about 0.6 s, so parsing stays
+  on the main thread. The WebAssembly module grew from 2.61 to 3.08 MB with steps 2 to 4.
+
 ---
 
 ## 8. Tests

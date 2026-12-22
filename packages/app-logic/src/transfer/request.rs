@@ -263,8 +263,7 @@ impl Request {
     pub fn into_config(self) -> Object {
         let mut config = Object::new();
         config.insert("method", Value::from(self.method));
-        config.insert("url", Value::from(url_with_query(&self.url, &self.query)));
-        config.insert("query_params", rows_value(&self.query));
+        set_query(&mut config, &self.url, &self.query);
         config.insert("path_variables", rows_value(&self.path_variables));
         set_headers(&mut config, &self.headers);
         config.insert("body_type", Value::from(self.body_type.key()));
@@ -370,6 +369,12 @@ pub fn query_rows(url: &str, saved: &[Row]) -> Vec<Row> {
         .collect();
     rows.extend(saved.iter().filter(|r| !r.enabled).cloned());
     rows
+}
+
+/// Writes the URL with its query, and the table that repeats it.
+pub fn set_query(config: &mut Object, url: &str, rows: &[Row]) {
+    config.insert("url", Value::from(url_with_query(url, rows)));
+    config.insert("query_params", rows_value(rows));
 }
 
 /// Writes header rows the way the editor does: the ordered list, and the maps other readers use.

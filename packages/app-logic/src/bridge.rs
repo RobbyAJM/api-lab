@@ -10,6 +10,7 @@ pub mod fix;
 pub mod response;
 pub mod script_chain;
 pub mod sidebar;
+pub mod transfer;
 pub mod variables;
 pub mod workflow;
 

@@ -15,7 +15,6 @@
 - You need GraphQL, WebSocket, SSE or MQTT requests. API Lab doesn't support them yet.
 - You rely on mock servers, monitors, API documentation publishing or the public API network.
 - You run collections in CI with Newman or the Postman CLI. API Lab has no CLI runner yet.
-- You need to import existing Postman collections in one step. API Lab can't import them yet (see [migrating](../migrating-from-postman.md)).
 
 ## Feature comparison
 

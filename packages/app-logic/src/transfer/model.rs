@@ -96,7 +96,7 @@ pub struct Variable {
 }
 
 /// How much a warning matters, least first.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Severity {
     /// Carried over in another form; nothing to do.
@@ -108,7 +108,7 @@ pub enum Severity {
 }
 
 /// The item a warning is about, as positions in the [`Bundle`].
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Place {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub collection: Option<usize>,

@@ -137,7 +137,7 @@ Requests are sent by compiled Rust code on the `tokio` async runtime, not by Jav
 Mostly. The common `pm.*` calls (`pm.test`, `pm.expect`, `pm.environment`, `pm.variables`, `pm.request`, `pm.response`) work in HTTP and gRPC scripts. See [what is supported](docs/migrating-from-postman.md).
 
 ### Can I import a Postman, Insomnia or Bruno collection?
-Not yet. You can paste cURL commands, which Postman and browser DevTools can both export. You can also generate a whole collection from an OpenAPI/Swagger spec or a gRPC reflection endpoint.
+Postman: yes. **Import** in the sidebar reads Postman collections (v2.1 and v2.0), environments and globals, and lists everything it could not carry over ([details](docs/migrating-from-postman.md#bring-your-requests-over)). Insomnia and Bruno files can't be imported yet. You can also paste cURL commands, or generate a whole collection from an OpenAPI/Swagger spec or a gRPC reflection endpoint.
 
 ### Does API Lab work offline?
 Your requests go straight from your machine to your APIs. Collections and environments are stored on the sync server, so the app needs that server to be reachable. It can run on `localhost` on the same machine.

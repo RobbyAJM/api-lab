@@ -28,6 +28,7 @@ import {
   Check,
   FolderPlus,
   ChevronsDownUp,
+  Download,
   RefreshCw,
   Search,
   Copy,
@@ -112,6 +113,7 @@ export const Sidebar: React.FC = () => {
     setActiveEnvironmentId,
     sidebarTab,
     sidebarCollapsed,
+    setImportModalOpen,
   } = useAppStore();
 
   const [searchQuery, setSearchQuery] = useState('');
@@ -331,6 +333,13 @@ export const Sidebar: React.FC = () => {
             title="New Collection"
           >
             <FolderPlus size={13} />
+          </button>
+          <button
+            onClick={() => setImportModalOpen(true)}
+            className="hover:text-zinc-200 p-1 rounded hover:bg-zinc-900 transition"
+            title="Import"
+          >
+            <Download size={13} />
           </button>
           <button
             onClick={collapseAll}

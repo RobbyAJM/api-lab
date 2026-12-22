@@ -4,14 +4,30 @@ API Lab runs Postman-style `pm.*` scripts, so most pre-request and test scripts 
 
 ## Bring your requests over
 
-Importing Postman collection files isn't supported yet. These are the quickest routes today:
+In Postman, export the collection as **Collection v2.1** and each environment as JSON. In API Lab, open **Import** next to *New Collection*, and add all the files together. Before anything is created you see what will be imported and what needs your attention, and you can leave out folders. The list stays open afterwards, with a link to each request.
+
+| Postman | In API Lab |
+|---|---|
+| Folders, requests, order, examples | The same. The first example becomes the saved response |
+| Params, path variables, headers | The same, with disabled rows and descriptions |
+| Raw, form, multipart, binary and GraphQL bodies | GraphQL becomes a JSON body. Files have to be chosen again: Postman does not export them |
+| No auth, Bearer, Basic, API key | The same. OAuth 2.0 becomes a Bearer token without refresh |
+| AWS Signature, Digest, Hawk, NTLM, OAuth 1.0, EdgeGrid, JWT, ASAP | Not supported: the request is imported without auth, and the list says so |
+| Scripts | Unchanged. Calls that API Lab does not have are listed with their line number |
+| Collection variables and globals | Added to the imported environments that do not define them. Without an environment file, a new one is created |
+
+**Secrets.** Values of secret variables are saved as *your* Local values, so your teammates see the names but not the values. Choose *Shared* to give them to the whole workspace. Tokens and passwords written directly in a request are moved to sensitive variables, unless you turn that off. Secrets inside scripts and bodies are not detected.
+
+An import creates everything or nothing, and never overwrites: a name that is taken gets ` (2)`. One import can have 5,000 requests, 1,000 folders and files of 25 MB. The server has to be 0.1.291 or later.
+
+Other ways to bring requests over:
 
 | You have | Do this in API Lab |
 |---|---|
 | Individual requests | Copy the request as cURL from Postman's code snippet panel and paste it into a new tab. Method, URL, headers, body and auth are filled in. |
 | An OpenAPI 3.x or Swagger 2.0 spec | Create a **Swagger sync folder** from the spec URL. Every endpoint is generated with sample payloads, and later spec changes appear as a diff. |
 | A gRPC service with reflection | Create a **reflection folder** from the server address. Every method is generated. |
-| Environments | Create an environment and use **bulk edit** to paste `KEY=value` lines. |
+| Variables in a text file | Create an environment and use **bulk edit** to paste `KEY=value` lines. |
 
 ## Variables
 

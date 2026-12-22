@@ -35,6 +35,7 @@ export const CommandPaletteModal: React.FC = () => {
     setShortcutsHelpOpen,
     setThemeModalOpen,
     setMembersModalOpen,
+    setImportModalOpen,
     logout,
   } = useAppStore();
 
@@ -132,6 +133,9 @@ export const CommandPaletteModal: React.FC = () => {
         break;
       case 'open_members':
         setMembersModalOpen(true, 'members');
+        break;
+      case 'open_import':
+        setImportModalOpen(true);
         break;
       case 'zoom_in':
         window.dispatchEvent(new CustomEvent('api-lab-zoom', { detail: 'in' }));

@@ -977,3 +977,21 @@ pub fn sidebar_breadcrumb_menu(
 ) -> String {
     bridge::sidebar::sidebar_breadcrumb_menu(segment_json, folders_json, endpoint_folder_id)
 }
+
+#[wasm_bindgen(js_name = transferRead)]
+#[must_use]
+pub fn transfer_read(files_json: &str) -> String {
+    bridge::transfer::transfer_read(files_json)
+}
+
+#[wasm_bindgen(js_name = transferPrepare)]
+#[must_use]
+pub fn transfer_prepare(bundle_json: &str, choice_json: &str, warnings_json: &str) -> String {
+    bridge::transfer::transfer_prepare(bundle_json, choice_json, warnings_json)
+}
+
+#[wasm_bindgen(js_name = transferReport)]
+#[must_use]
+pub fn transfer_report(title: &str, warnings_json: &str) -> String {
+    bridge::transfer::transfer_report(title, warnings_json)
+}

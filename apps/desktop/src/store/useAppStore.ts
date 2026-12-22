@@ -233,6 +233,8 @@ interface AppState {
   themeModalOpen: boolean;
   activeThemeId: string;
   setThemeModalOpen: (open: boolean) => void;
+  importModalOpen: boolean;
+  setImportModalOpen: (open: boolean) => void;
   setTheme: (themeId: string) => void;
   editVariableModal: {
     isOpen: boolean;
@@ -499,6 +501,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   clearWorkspacesIntent: () => set({ workspacesIntent: null }),
   themeModalOpen: false,
   setThemeModalOpen: (open: boolean) => set({ themeModalOpen: open }),
+  importModalOpen: false,
+  setImportModalOpen: (open: boolean) => set({ importModalOpen: open }),
   setTheme: (themeId: string) => {
     applyTheme(getThemeById(themeId));
     if (typeof window !== 'undefined') {

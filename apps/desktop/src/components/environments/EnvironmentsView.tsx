@@ -17,6 +17,7 @@ import {
   Search,
   Layers,
   CircleDot,
+  Download,
   Rows3,
   FileText,
   RotateCcw,
@@ -144,6 +145,7 @@ export const EnvironmentsView: React.FC = () => {
     setActiveEnvironmentId,
     environmentsFocusId,
     clearEnvironmentsFocus,
+    setImportModalOpen,
   } = useAppStore(
     useShallow((s) => ({
       activeWorkspaceId: s.activeWorkspaceId,
@@ -151,6 +153,7 @@ export const EnvironmentsView: React.FC = () => {
       setActiveEnvironmentId: s.setActiveEnvironmentId,
       environmentsFocusId: s.environmentsFocusId,
       clearEnvironmentsFocus: s.clearEnvironmentsFocus,
+      setImportModalOpen: s.setImportModalOpen,
     }))
   );
 
@@ -588,15 +591,26 @@ export const EnvironmentsView: React.FC = () => {
             Environments
             <span className="ml-1.5 font-mono text-zinc-600">{environments.length}</span>
           </span>
-          <button
-            type="button"
-            onClick={() => setShowAddEnv((v) => !v)}
-            className={barBtnCls}
-            title="New environment"
-          >
-            <Plus size={13} />
-            <span>New</span>
-          </button>
+          <div className="flex items-center">
+            <button
+              type="button"
+              onClick={() => setImportModalOpen(true)}
+              className={barBtnCls}
+              title="Import environments"
+            >
+              <Download size={13} />
+              <span>Import</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowAddEnv((v) => !v)}
+              className={barBtnCls}
+              title="New environment"
+            >
+              <Plus size={13} />
+              <span>New</span>
+            </button>
+          </div>
         </div>
 
         <div className="px-2 py-1.5 border-b border-zinc-800/80">

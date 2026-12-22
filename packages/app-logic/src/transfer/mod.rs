@@ -6,6 +6,8 @@
 pub mod detect;
 pub mod model;
 mod postman;
+pub mod prepare;
+pub mod report;
 pub mod request;
 pub mod scripts;
 pub mod secrets;
