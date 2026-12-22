@@ -26,6 +26,7 @@ import {
 } from '../utils/workflowSchema';
 import {
   openEndpointInTabs,
+  moveEndpointInTabs,
   closeEndpointInTabs,
   closeOtherEndpointsInTabs,
   closeAllEndpointsInTabs,
@@ -46,6 +47,7 @@ import {
   type TabResponseData,
   type WorkspaceTabMap,
 } from '../utils/tabManager';
+import { forgetEndpointTabs, renameEndpointTabs } from '../utils/endpointTabMemory';
 import { createUntitledEndpoint, isUntitledEndpoint } from '../utils/untitledRequest';
 import {
   recordPaletteAction,
@@ -146,6 +148,8 @@ interface AppState {
   openUntitledEndpoint: () => Endpoint;
   /** Swaps a tab (e.g. a just-saved untitled request) for a persisted endpoint in place. */
   replaceEndpoint: (oldId: string, endpoint: Endpoint) => void;
+  /** Reorders an open endpoint tab; the order is stored per workspace. */
+  moveEndpoint: (endpointId: string, toIndex: number) => void;
   closeEndpoint: (
     endpointId: string,
     options?: { skipFixConfirmation?: boolean }
@@ -875,6 +879,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   removeWorkspaceTabState: (workspaceId) => {
+    const removedTabs = get().workspaceTabs[workspaceId] ?? getStoredWorkspaceTabs(workspaceId);
+    forgetEndpointTabs(removedTabs?.openEndpoints.map((endpoint) => endpoint.id) ?? []);
     removeStoredWorkspaceEnvironment(workspaceId);
     removeStoredWorkspaceTabs(workspaceId);
     if (getStoredActiveWorkspaceId() === workspaceId) {
@@ -907,6 +913,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   replaceEndpoint: (oldId, endpoint) => {
+    renameEndpointTabs(oldId, endpoint.id);
     set((state) => {
       const tabState = replaceEndpointInTabs(
         {
@@ -937,6 +944,23 @@ export const useAppStore = create<AppState>((set, get) => ({
         executedRequests: moved(state.executedRequests),
         respondedRequests: moved(state.respondedRequests),
       };
+    });
+  },
+
+  moveEndpoint: (endpointId, toIndex) => {
+    set((state) => {
+      const current = {
+        openEndpoints: state.openEndpoints,
+        activeEndpointId: state.activeEndpointId,
+        activeEndpoint: state.activeEndpoint,
+        endpointDrafts: state.endpointDrafts,
+      };
+      const tabState = moveEndpointInTabs(current, endpointId, toIndex);
+      if (tabState === current) return state;
+      if (state.activeWorkspaceId) {
+        setStoredWorkspaceTabs(state.activeWorkspaceId, tabState);
+      }
+      return { openEndpoints: tabState.openEndpoints };
     });
   },
 
@@ -1113,6 +1137,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       return;
     }
     void disconnectFixSession(endpointId);
+    forgetEndpointTabs([endpointId]);
     set((state) => {
       const tabState = closeEndpointInTabs(
         {
@@ -1166,6 +1191,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       return;
     }
     localStorage.setItem('api_lab_active_endpoint_id', endpointId);
+    forgetEndpointTabs(closingIds);
     for (const id of closingIds) {
       void disconnectFixSession(id);
     }
@@ -1205,6 +1231,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       return;
     }
     localStorage.removeItem('api_lab_active_endpoint_id');
+    forgetEndpointTabs(closingIds);
     for (const id of closingIds) {
       void disconnectFixSession(id);
     }

@@ -120,6 +120,20 @@ export const SHORTCUTS: ShortcutDefinition[] = [
     category: 'Navigation',
   },
   {
+    id: 'move_tab_left',
+    keyLabel: 'Ctrl + Shift + PageUp',
+    macKeyLabel: '⌘ + ⇧ + PageUp',
+    description: 'Move active endpoint tab left',
+    category: 'Navigation',
+  },
+  {
+    id: 'move_tab_right',
+    keyLabel: 'Ctrl + Shift + PageDown',
+    macKeyLabel: '⌘ + ⇧ + PageDown',
+    description: 'Move active endpoint tab right',
+    category: 'Navigation',
+  },
+  {
     id: 'switch_tab_number',
     keyLabel: 'Ctrl + 1-9',
     macKeyLabel: '⌘ + 1-9',
@@ -258,6 +272,10 @@ export function matchesShortcut(event: KeyboardEventLike, shortcutId: string): b
       return isMod && !event.shiftKey && !event.altKey && key === '[';
     case 'next_tab':
       return isMod && !event.shiftKey && !event.altKey && key === ']';
+    case 'move_tab_left':
+      return isMod && !!event.shiftKey && !event.altKey && key === 'PageUp';
+    case 'move_tab_right':
+      return isMod && !!event.shiftKey && !event.altKey && key === 'PageDown';
     case 'escape':
       return key === 'Escape';
     case 'open_devtools':

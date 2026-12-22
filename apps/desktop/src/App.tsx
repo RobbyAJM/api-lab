@@ -65,6 +65,7 @@ export const App: React.FC = () => {
     setServerTwoFactor,
     openEndpoints,
     openEndpoint,
+    moveEndpoint,
     activeEndpoint,
     activeEndpointId,
     closeEndpoint,
@@ -108,6 +109,7 @@ export const App: React.FC = () => {
       setServerTwoFactor: s.setServerTwoFactor,
       openEndpoints: s.openEndpoints,
       openEndpoint: s.openEndpoint,
+      moveEndpoint: s.moveEndpoint,
       activeEndpoint: s.activeEndpoint,
       activeEndpointId: s.activeEndpointId,
       closeEndpoint: s.closeEndpoint,
@@ -415,6 +417,14 @@ export const App: React.FC = () => {
           }
         }
       }
+      // Reorder the active endpoint tab: Ctrl + Shift + PageUp / PageDown
+      else if (matchesShortcut(e, 'move_tab_left') || matchesShortcut(e, 'move_tab_right')) {
+        const from = openEndpoints.findIndex((ep) => ep.id === activeEndpointId);
+        if (activeWorkbenchTabKind === 'endpoint' && from !== -1) {
+          e.preventDefault();
+          moveEndpoint(openEndpoints[from].id, from + (matchesShortcut(e, 'move_tab_left') ? -1 : 1));
+        }
+      }
       // 9. Escape closes any active top modal
       else if (matchesShortcut(e, 'escape')) {
         if (endpointSearchOpen) {
@@ -451,6 +461,7 @@ export const App: React.FC = () => {
     toggleSystemTab,
     openEndpoints,
     openEndpoint,
+    moveEndpoint,
     activeEndpointId,
     openWorkflows,
     openWorkflow,

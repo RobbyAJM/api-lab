@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useAppStore } from '../../store/useAppStore';
 import { apiRequest } from '../../api/client';
@@ -16,6 +16,7 @@ import { disconnectFixSession } from '../../utils/fixSessionManager';
 import { isFixSessionActive } from '../../utils/fixSession';
 import { isUntitledEndpoint } from '../../utils/untitledRequest';
 import { SYSTEM_TAB_LABELS, type SystemTabId } from '../../utils/systemTabs';
+import { ENDPOINT_TAB_ATTR, useEndpointTabDrag } from '../../hooks/useEndpointTabDrag';
 
 const SYSTEM_TAB_ICONS: Record<SystemTabId, LucideIcon> = {
   environments: Layers,
@@ -29,6 +30,7 @@ export const EndpointTabBar: React.FC = () => {
     openEndpoints,
     activeEndpointId,
     openEndpoint,
+    moveEndpoint,
     closeEndpoint,
     closeOtherEndpoints,
     closeAllEndpoints,
@@ -46,6 +48,9 @@ export const EndpointTabBar: React.FC = () => {
     openSystemTab,
     closeSystemTab,
   } = useAppStore();
+
+  const tabStripRef = useRef<HTMLDivElement>(null);
+  const { drag, startDrag } = useEndpointTabDrag(tabStripRef, moveEndpoint);
 
   const [contextMenu, setContextMenu] = useState<{
     tabKind: 'endpoint' | 'workflow' | 'system';
@@ -194,12 +199,16 @@ export const EndpointTabBar: React.FC = () => {
     <>
       <div className="flex items-center justify-between h-9 bg-zinc-950 border-b border-zinc-800/80 select-none flex-shrink-0">
         {/* Left: Open Tabs (Endpoints + Workflows) + Add Tab Button */}
-        <div className="flex items-center overflow-x-auto scrollbar-none flex-1 min-w-0 h-full">
-          {openEndpoints.map((ep) => {
+        <div
+          ref={tabStripRef}
+          className="flex items-center overflow-x-auto scrollbar-none flex-1 min-w-0 h-full"
+        >
+          {openEndpoints.map((ep, index) => {
             const isActive =
               activeWorkbenchTabKind !== 'workflow' &&
               activeWorkbenchTabKind !== 'system' &&
               ep.id === activeEndpointId;
+            const isLast = index === openEndpoints.length - 1;
             const dirty = isEndpointDirty(ep.id);
             const cachedEndpoints = queryClient.getQueryData<Endpoint[]>(['endpoints', ep.collection_id]);
             const serverEp = cachedEndpoints?.find((item) => item.id === ep.id);
@@ -220,6 +229,8 @@ export const EndpointTabBar: React.FC = () => {
             return (
               <div
                 key={ep.id}
+                {...{ [ENDPOINT_TAB_ATTR]: ep.id }}
+                onPointerDown={(e) => startDrag(e, ep.id)}
                 onClick={() => openEndpoint(ep)}
                 onAuxClick={(e) => {
                   if (e.button === 1) {
@@ -238,13 +249,21 @@ export const EndpointTabBar: React.FC = () => {
                     y: e.clientY,
                   });
                 }}
-                className={`group flex items-center gap-2 px-3 h-full text-xs cursor-pointer transition-colors border-r ${
+                className={`group relative flex items-center gap-2 px-3 h-full text-xs cursor-pointer transition-colors border-r ${
                   isActive
                     ? 'bg-zinc-900 border-zinc-800 text-zinc-100 font-medium border-t border-t-primary'
                     : 'bg-zinc-950 text-zinc-400 hover:text-zinc-200 hover:bg-zinc-900/60 border-zinc-850'
-                }`}
+                } ${drag?.id === ep.id ? 'opacity-50' : ''}`}
                 title={`${tabDisplayName} (${ep.protocol.toUpperCase()})`}
               >
+                {/* Drop position while a tab is being dragged */}
+                {(drag?.gap === index || (isLast && drag?.gap === openEndpoints.length)) && (
+                  <span
+                    className={`absolute inset-y-0 w-0.5 bg-primary pointer-events-none ${
+                      drag.gap === index ? 'left-0' : 'right-0'
+                    }`}
+                  />
+                )}
                 {renderMethodBadge(ep)}
                 <span className="truncate max-w-[120px] text-xs font-medium">{tabDisplayName}</span>
 

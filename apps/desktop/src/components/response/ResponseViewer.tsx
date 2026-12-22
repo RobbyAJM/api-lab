@@ -3,6 +3,8 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useAppStore } from '../../store/useAppStore';
 import { apiRequest } from '../../api/client';
 import { isUntitledEndpoint } from '../../utils/untitledRequest';
+import { RESPONSE_TABS, visibleResponseTab } from '../../utils/endpointTabMemory';
+import { useEndpointTab } from '../../hooks/useEndpointTab';
 import type { Endpoint, SavedResponse, VariableResponse } from '@api-lab/api-types';
 import {
   Save,
@@ -92,9 +94,9 @@ export const ResponseViewer: React.FC<{ endpoint: Endpoint }> = ({ endpoint }) =
     isGrpc &&
     Boolean(endpoint.config?.stream_type && endpoint.config.stream_type !== 'unary');
 
-  const [activeTab, setActiveTab] = useState<'body' | 'stream' | 'headers' | 'trailers' | 'saved'>(
-    isStreamRpc ? 'stream' : 'body'
-  );
+  const [selectedTab, setActiveTab] = useEndpointTab(endpoint.id, 'response', RESPONSE_TABS, 'body');
+  // Stream RPCs never show Body, and unary/HTTP responses never show Stream.
+  const activeTab = visibleResponseTab(selectedTab, isStreamRpc);
   const [showSearchInput, setShowSearchInput] = useState(false);
   const [saveMessage, setSaveMessage] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
@@ -109,15 +111,6 @@ export const ResponseViewer: React.FC<{ endpoint: Endpoint }> = ({ endpoint }) =
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
   const [copiedError, setCopiedError] = useState(false);
   const streamBottomRef = useRef<HTMLDivElement>(null);
-
-  // Sync tab on RPC stream type changes: stream RPCs never show body
-  useEffect(() => {
-    if (isStreamRpc && activeTab === 'body') {
-      setActiveTab('stream');
-    } else if (!isStreamRpc && activeTab === 'stream') {
-      setActiveTab('body');
-    }
-  }, [isStreamRpc, activeTab, endpoint.id]);
 
   // Reset tab state on endpoint switch
   useEffect(() => {

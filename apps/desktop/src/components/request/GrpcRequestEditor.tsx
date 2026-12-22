@@ -50,7 +50,7 @@ import { Select } from '../common/Select';
 import { FloatingPortal } from '../common/FloatingPortal';
 import { resolveInheritedGrpcAddress, getFolderPath } from '../../utils/folderTree';
 import { KeyValueTable } from '../common/KeyValueTable';
-import { ScriptEditorPane, type ScriptSubTab } from './ScriptEditorPane';
+import { ScriptEditorPane } from './ScriptEditorPane';
 import {
   createScriptSendContext,
   type HookTestResult,
@@ -77,6 +77,8 @@ import {
 import { buildGrpcSpecModel } from '../../utils/specCompletion';
 import { EndpointSpecificationView } from '../common/EndpointSpecificationView';
 import { getEffectiveEndpointConfig, isConfigDirty } from '../../utils/tabManager';
+import { ENDPOINT_SCRIPT_TABS, GRPC_REQUEST_TABS } from '../../utils/endpointTabMemory';
+import { useEndpointTab } from '../../hooks/useEndpointTab';
 import { parseJsonWithComments } from '../../utils/jsonComments';
 import {
   mergeFolderSettings,
@@ -378,7 +380,7 @@ export const GrpcRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
   const [postResponseScript, setPostResponseScript] = useState<string>(
     initialConfig.post_response_script || initialConfig.post_request_script || ''
   );
-  const [hookScriptTab, setHookScriptTab] = useState<ScriptSubTab>('pre');
+  const [hookScriptTab, setHookScriptTab] = useEndpointTab(endpoint.id, 'script', ENDPOINT_SCRIPT_TABS, 'pre');
   // Priority of this request's own script per phase in the global-script chain (endpoint config `script_priorities`)
   const [scriptPriorities, setScriptPriorities] = useState<ScriptPriorities>(() =>
     getScriptPriorities(initialConfig)
@@ -399,7 +401,7 @@ export const GrpcRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
     [collection, folders, endpoint.folder_id, preRequestScript, beforeResponseScript, postResponseScript, scriptPriorities]
   );
 
-  const [activeTab, setActiveTab] = useState<'payload' | 'metadata' | 'authorization' | 'scripts' | 'options' | 'specification'>('payload');
+  const [activeTab, setActiveTab] = useEndpointTab(endpoint.id, 'request', GRPC_REQUEST_TABS, 'payload');
   const [specSamplePayload, setSpecSamplePayload] = useState<any>(null);
   const [schemaSamplePayload, setSchemaSamplePayload] = useState<any>(null);
   const [schemaEnums, setSchemaEnums] = useState<Record<string, string[]>>({});

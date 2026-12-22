@@ -2,6 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   openEndpointInTabs,
+  moveEndpointInTabs,
+  getTabDropGap,
+  tabIndexAfterDrop,
   closeEndpointInTabs,
   closeOtherEndpointsInTabs,
   closeAllEndpointsInTabs,
@@ -1026,4 +1029,70 @@ test('isConfigDirty: a priority-only edit is dirty; a zero priority equals none'
   assert.equal(isConfigDirty(base, { ...base, script_priorities: { pre_request: -100 } }), true);
   assert.equal(isConfigDirty(base, { ...base, script_priorities: { pre_request: 0 } }), false);
   assert.equal(isConfigDirty({ ...base, script_priorities: { post_response: 2 } }, { ...base, script_priorities: { post_response: 2 } }), false);
+});
+
+test('moveEndpointInTabs: moves both ways, clamps, and keeps the active tab', () => {
+  const eps = ['a', 'b', 'c'].map((id) => createMockEndpoint(id, id));
+  const state: TabState = {
+    openEndpoints: eps,
+    activeEndpointId: 'b',
+    activeEndpoint: eps[1],
+    endpointDrafts: { a: { url: 'x' } },
+  };
+  const order = (id: string, to: number) =>
+    moveEndpointInTabs(state, id, to).openEndpoints.map((e) => e.id).join('');
+
+  assert.equal(order('a', 2), 'bca');
+  assert.equal(order('c', 0), 'cab');
+  assert.equal(order('a', 1), 'bac');
+  assert.equal(order('a', 99), 'bca');
+  assert.equal(order('c', -5), 'cab');
+
+  const moved = moveEndpointInTabs(state, 'b', 0);
+  assert.equal(moved.activeEndpointId, 'b');
+  assert.equal(moved.endpointDrafts, state.endpointDrafts);
+  assert.equal(state.openEndpoints.map((e) => e.id).join(''), 'abc');
+
+  assert.equal(moveEndpointInTabs(state, 'b', 1), state);
+  assert.equal(moveEndpointInTabs(state, 'c', 3), state);
+  assert.equal(moveEndpointInTabs(state, 'missing', 0), state);
+});
+
+test('moveEndpointInTabs: order is kept per workspace and restored from storage', () => {
+  const map = new Map<string, string>();
+  const storage = {
+    getItem: (k: string) => map.get(k) ?? null,
+    setItem: (k: string, v: string) => void map.set(k, v),
+    removeItem: (k: string) => void map.delete(k),
+  } as unknown as Storage;
+  const eps = ['a', 'b', 'c'].map((id) => createMockEndpoint(id, id));
+  const moved = moveEndpointInTabs(
+    { openEndpoints: eps, activeEndpointId: 'a', activeEndpoint: eps[0] },
+    'c',
+    0
+  );
+  const toB = switchWorkspaceTabs({}, 'ws-a', moved, 'ws-b', storage);
+  const back = switchWorkspaceTabs(toB.workspaceTabs, 'ws-b', toB.activeTabState, 'ws-a', storage);
+  assert.equal(back.activeTabState.openEndpoints.map((e) => e.id).join(''), 'cab');
+  assert.equal(getStoredWorkspaceTabs('ws-a', storage)?.openEndpoints.map((e) => e.id).join(''), 'cab');
+});
+
+test('getTabDropGap + tabIndexAfterDrop: pointer position resolves to a final index', () => {
+  const rects = [
+    { left: 0, right: 100 },
+    { left: 100, right: 140 },
+    { left: 140, right: 240 },
+  ];
+  assert.equal(getTabDropGap(rects, -20), 0);
+  assert.equal(getTabDropGap(rects, 50), 0);
+  assert.equal(getTabDropGap(rects, 51), 1);
+  assert.equal(getTabDropGap(rects, 130), 2);
+  assert.equal(getTabDropGap(rects, 900), 3);
+  assert.equal(getTabDropGap([], 10), 0);
+
+  // Both gaps next to the dragged tab leave it in place.
+  assert.equal(tabIndexAfterDrop(1, 1), 1);
+  assert.equal(tabIndexAfterDrop(1, 2), 1);
+  assert.equal(tabIndexAfterDrop(0, 3), 2);
+  assert.equal(tabIndexAfterDrop(2, 0), 0);
 });
