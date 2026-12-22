@@ -216,7 +216,11 @@ script or body looks like it holds a credential. The sensitive-name list is the 
   → variables. Sensitive values go through `encode_stored_value`.
 - Validates first and returns 400 naming the item: unknown or cyclic parent, empty name,
   unsupported protocol. Names longer than 255 characters are shortened by the client, with a warning.
-- Limits: 32 MB body on this route only; 5,000 endpoints, 1,000 folders, depth 20.
+- Limits: 32 MB body on this route only; 5,000 endpoints, 1,000 folders, depth 20; 200
+  collections and environments together, 5,000 variables per environment.
+- The server, not the client, gives a taken name its ` (2)`, inside the transaction. The response
+  has the final names and the endpoint ids in the order sent, so the dialog can link to requests.
+- Text with a NUL character is refused with the item's name: PostgreSQL cannot store it.
 - Sends one WebSocket event per collection and environment, not one per request.
 - No migration needed: the `sort_order` columns exist.
 - An older server answers 404: the dialog says "Update your API Lab server to import", and

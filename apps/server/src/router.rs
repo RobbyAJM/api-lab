@@ -7,8 +7,8 @@ use tower_http::cors::{Any, CorsLayer};
 use tower_http::trace::TraceLayer;
 
 use crate::handlers::{
-    auth, collections, environments, notifications, saved_responses, two_factor, workflow_collab,
-    workflows, workspaces, ws,
+    auth, collections, environments, import, notifications, saved_responses, two_factor,
+    workflow_collab, workflows, workspaces, ws,
 };
 use crate::state::SharedState;
 
@@ -72,6 +72,10 @@ pub fn create_router(state: SharedState) -> Router {
             patch(workspaces::update_invitation).delete(workspaces::delete_invitation),
         )
         // Collections & Folders
+        .route(
+            "/workspaces/{workspace_id}/import",
+            post(import::import.layer(DefaultBodyLimit::max(import::MAX_BODY_BYTES))),
+        )
         .route(
             "/workspaces/{workspace_id}/collections",
             get(collections::list_collections).post(collections::create_collection),
