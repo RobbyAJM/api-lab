@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use super::model::{Bundle, Collection, Environment, Place, Variable, MAX_NAME_CHARS};
 use super::secrets::{literal, looks_secret, visit_collection, Kind, Slot};
-use crate::js::json::{self, Value};
+use crate::js::json::Value;
 
 /// What the dialog shows to choose from.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -347,14 +347,16 @@ fn move_secrets(
     let mut names = Names::new(collections, environments);
     // Secret → variable, in the order found.
     let mut variables: Vec<(String, String)> = Vec::new();
+    let mut known: HashMap<String, String> = HashMap::new();
     for collection in collections.iter_mut() {
         visit_collection(collection, &mut |slot| {
             let (prefix, secret) = literal(slot.value)?;
-            let name = match variables.iter().find(|(s, _)| s == secret) {
-                Some((_, name)) => name.clone(),
+            let name = match known.get(secret) {
+                Some(name) => name.clone(),
                 None => {
                     let name = names.free(&suggested_name(slot));
                     variables.push((secret.to_owned(), name.clone()));
+                    known.insert(secret.to_owned(), name.clone());
                     name
                 }
             };
@@ -412,7 +414,8 @@ fn suggested_name(slot: Slot<'_>) -> String {
 struct Names {
     /// In lowercase.
     taken: HashSet<String>,
-    scripts: String,
+    /// The number to try next for a name, so that thousands of `auth_token`s stay fast.
+    next: HashMap<String, usize>,
 }
 
 impl Names {
@@ -422,7 +425,6 @@ impl Names {
             .flat_map(|e| &e.variables)
             .map(|v| v.key.to_lowercase())
             .collect();
-        let mut scripts = String::new();
         for collection in collections {
             let settings = std::iter::once(&collection.settings)
                 .chain(collection.folders.iter().map(|f| &f.settings))
@@ -431,7 +433,7 @@ impl Names {
                 for (key, value) in object.iter() {
                     collect_names(value, &mut taken);
                     if key == "scripts" || key.ends_with("_script") {
-                        scripts.push_str(&json::stringify(value));
+                        collect_words(value, &mut taken);
                     }
                 }
             }
@@ -447,17 +449,37 @@ impl Names {
                     .map(|t| t.name.to_lowercase()),
             );
         }
-        Self { taken, scripts }
+        Self {
+            taken,
+            next: HashMap::new(),
+        }
     }
 
     fn free(&mut self, name: &str) -> String {
         let mut free = name.to_owned();
-        let mut n = 2;
-        while self.scripts.contains(&free) || !self.taken.insert(free.clone()) {
-            free = format!("{name}_{n}");
-            n += 1;
+        let next = self.next.entry(name.to_owned()).or_insert(1);
+        if *next > 1 {
+            free = format!("{name}_{next}");
         }
+        while !self.taken.insert(free.to_lowercase()) {
+            *next += 1;
+            free = format!("{name}_{next}");
+        }
+        *next += 1;
         free
+    }
+}
+
+/// Every word of a script: any of them may be the name of a variable.
+fn collect_words(value: &Value, words: &mut HashSet<String>) {
+    match value {
+        Value::String(text) => words.extend(
+            text.split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                .filter(|word| !word.is_empty())
+                .map(str::to_lowercase),
+        ),
+        Value::Object(map) => map.values().for_each(|v| collect_words(v, words)),
+        _ => {}
     }
 }
 

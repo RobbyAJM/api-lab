@@ -7,19 +7,30 @@ import { appLogic, unwrapAppLogic } from './appLogic.ts';
 
 /** A larger file is refused before parsing. */
 export const MAX_IMPORT_FILE_BYTES = 25 * 1024 * 1024;
+/** The files of one folder together. */
+export const MAX_IMPORT_FOLDER_BYTES = 100 * 1024 * 1024;
 
 export interface SourceFile {
   name: string;
   text: string;
 }
 
+/** A file and where it is: `folder/file.yml` from a folder, else its name. */
+export interface PickedFile {
+  path: string;
+  file: Pick<File, 'size' | 'text'>;
+}
+
 export interface FileSummary {
+  /** Path of a file, or of the folder of a Bruno collection. */
   name: string;
   /** e.g. `Postman v2.1`; null when the file cannot be read. */
   format: string | null;
   requests: number;
   variables: number;
   error: string | null;
+  /** Positions of its files among the sources; one that was refused has none. */
+  sources: number[];
 }
 
 /** Positions of an item in the import, or in what was sent. */
@@ -90,24 +101,88 @@ export interface ImportResponse {
 
 /** Reads the picked files. Those that are too large come back as summaries with an error. */
 export async function readPickedFiles(
-  files: readonly Pick<File, 'name' | 'size' | 'text'>[]
+  files: readonly PickedFile[]
 ): Promise<{ sources: SourceFile[]; refused: FileSummary[] }> {
   const sources: SourceFile[] = [];
   const refused: FileSummary[] = [];
   const refuse = (name: string, error: string) =>
-    refused.push({ name, format: null, requests: 0, variables: 0, error });
-  for (const file of files) {
+    refused.push({ name, format: null, requests: 0, variables: 0, error, sources: [] });
+  for (const { path, file } of files) {
     if (file.size > MAX_IMPORT_FILE_BYTES) {
-      refuse(file.name, 'The file is larger than 25 MB.');
+      refuse(path, 'The file is larger than 25 MB.');
       continue;
     }
     try {
-      sources.push({ name: file.name, text: await file.text() });
+      sources.push({ name: path, text: await file.text() });
     } catch {
-      refuse(file.name, 'The file could not be opened.');
+      refuse(path, 'The file could not be opened.');
     }
   }
   return { sources, refused };
+}
+
+/** The files of a picked folder that can be part of an import. */
+export function importableFiles(files: readonly PickedFile[]): PickedFile[] {
+  const wanted = unwrapAppLogic<number[]>(appLogic.transferFolderFiles(JSON.stringify(files.map((f) => f.path)))).map(
+    (at) => files[at]
+  );
+  if (wanted.length === 0) throw new Error('There is no Bruno collection in this folder, and no file that can be imported.');
+  if (wanted.reduce((sum, { file }) => sum + file.size, 0) > MAX_IMPORT_FOLDER_BYTES) {
+    throw new Error('The files in this folder are larger than 100 MB. Import one collection at a time.');
+  }
+  return wanted;
+}
+
+/** Files from an `<input>`; those of a folder know their path in it. */
+export const pickedFiles = (files: Iterable<File>): PickedFile[] =>
+  Array.from(files, (file) => ({ path: file.webkitRelativePath || file.name, file }));
+
+/**
+ * What was dropped. Browsers give a dropped folder as an entry that has to be walked, and only
+ * while the event is handled: call this before anything asynchronous.
+ */
+export async function droppedFiles(data: DataTransfer): Promise<{ files: PickedFile[]; folder: PickedFile[] }> {
+  const entries = Array.from(data.items, (item) => item.webkitGetAsEntry?.() ?? null).filter((e) => e !== null);
+  if (!entries.some((e) => e.isDirectory)) return { files: pickedFiles(data.files), folder: [] };
+  const files: PickedFile[] = [];
+  const folder: PickedFile[] = [];
+  const add = async (entry: FileSystemEntry, to: PickedFile[]) => {
+    const file = await new Promise<File>((resolve, reject) => (entry as FileSystemFileEntry).file(resolve, reject));
+    to.push({ path: entry.fullPath.replace(/^\//, ''), file });
+  };
+  const waiting: FileSystemEntry[] = [];
+  for (const entry of entries) {
+    if (entry.isDirectory) waiting.push(entry);
+    else await add(entry, files);
+  }
+  for (let entry = waiting.pop(); entry; entry = waiting.pop()) {
+    if (!entry.isDirectory) {
+      await add(entry, folder);
+      continue;
+    }
+    // Can be large, and is never read.
+    if (entry.name === 'node_modules' || entry.name === '.git') continue;
+    const reader = (entry as FileSystemDirectoryEntry).createReader();
+    // It returns the entries in batches, and none at the end.
+    for (;;) {
+      const batch = await new Promise<FileSystemEntry[]>((resolve, reject) => reader.readEntries(resolve, reject));
+      if (batch.length === 0) break;
+      waiting.push(...batch);
+    }
+  }
+  return { files, folder };
+}
+
+const topFolder = (path: string): string | null => (path.includes('/') ? path.slice(0, path.indexOf('/')) : null);
+
+/** Which earlier files stay when new ones are added: a file or folder picked again replaces the old one. */
+export function keptSources(earlier: readonly SourceFile[], added: readonly PickedFile[]): SourceFile[] {
+  const paths = new Set(added.map((f) => f.path));
+  const folders = new Set(added.map((f) => topFolder(f.path)));
+  return earlier.filter(({ name }) => {
+    const folder = topFolder(name);
+    return folder === null ? !paths.has(name) : !folders.has(folder);
+  });
 }
 
 export function readImport(sources: SourceFile[]): ReadImport {

@@ -2,17 +2,32 @@
 //! auth, headers, path variables and scripts that do not depend on the file format.
 
 use super::model::{
-    clean_name, Collection, Endpoint, Example, Folder, Place, Protocol, Report, Variable,
-    MAX_FOLDER_DEPTH, MAX_NAME_CHARS,
+    clean_name, Bundle, Collection, Endpoint, Environment, Example, Folder, Place, Protocol,
+    Report, Variable, MAX_FOLDER_DEPTH, MAX_NAME_CHARS,
 };
 use super::prepare::UNMARKED_SECRET;
 use super::request::{path_variable_names, supported_path_variables, Auth, Request, Row, Scripts};
 use super::secrets::{literal, looks_secret};
+use super::variables::Loose;
 use crate::js::json::{self, Object, Value};
 use sensitive_names::is_sensitive_query_name;
 
 /// Methods the native sender knows.
 const METHODS: [&str; 7] = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
+
+/// What every reader sees of the bundle while a file is read.
+pub struct Target<'a> {
+    pub bundle: &'a mut Bundle,
+    pub loose: &'a mut Loose,
+    pub report: &'a mut Report,
+}
+
+/// Requests and variables of one file.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct Counts {
+    pub requests: usize,
+    pub variables: usize,
+}
 
 /// What a folder passes down to the requests in it.
 #[derive(Clone, Default)]
@@ -135,6 +150,24 @@ impl Reader<'_> {
                     new.key
                 ),
             ),
+        }
+    }
+
+    /// Folder variables in a tool where they win over `environments`.
+    pub fn folder_variables(&mut self, variables: Vec<Variable>, environments: &[Environment]) {
+        for new in variables {
+            let differs = environments
+                .iter()
+                .flat_map(|e| &e.variables)
+                .any(|v| v.key == new.key && v.value != new.value);
+            if differs {
+                self.report.manual(
+                    "folder_variable_conflict",
+                    format!("{} has another value in this folder than in an environment. The folder's value was not imported.", new.key),
+                );
+            } else {
+                self.folder_variable(new);
+            }
         }
     }
 

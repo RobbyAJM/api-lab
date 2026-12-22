@@ -3,6 +3,7 @@
 use serde::Serialize;
 
 use super::{input, ok, respond};
+use crate::transfer::bruno_files::files_of_folder;
 use crate::transfer::export::{self, Options};
 use crate::transfer::model::{Bundle, Warning};
 use crate::transfer::prepare::{self, About, Choice, Outline};
@@ -30,6 +31,12 @@ pub fn transfer_read(files_json: &str) -> String {
             bundle: import.bundle,
         }
     }))
+}
+
+/// Which files of a picked folder to read: positions in `paths_json`, a list of paths.
+#[must_use]
+pub fn transfer_folder_files(paths_json: &str) -> String {
+    respond(input::<Vec<String>>(paths_json, "paths").map(|paths| files_of_folder(&paths)))
 }
 
 /// The body of the import request, and where the item of each warning ends up.

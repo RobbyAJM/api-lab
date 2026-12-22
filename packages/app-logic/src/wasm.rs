@@ -984,6 +984,12 @@ pub fn transfer_read(files_json: &str) -> String {
     bridge::transfer::transfer_read(files_json)
 }
 
+#[wasm_bindgen(js_name = transferFolderFiles)]
+#[must_use]
+pub fn transfer_folder_files(paths_json: &str) -> String {
+    bridge::transfer::transfer_folder_files(paths_json)
+}
+
 #[wasm_bindgen(js_name = transferPrepare)]
 #[must_use]
 pub fn transfer_prepare(bundle_json: &str, choice_json: &str, warnings_json: &str) -> String {

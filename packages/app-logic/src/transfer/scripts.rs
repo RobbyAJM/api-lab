@@ -278,6 +278,17 @@ pub fn rename_root(code: &str, from: &str, to: &str) -> String {
     out
 }
 
+/// Whether the code uses one of these globals. Names it declares itself do not count.
+#[must_use]
+pub fn uses_any(code: &str, globals: &[&str]) -> bool {
+    let bare = without_text(code);
+    let chains = chains(&bare);
+    let declared = declared_names(&chains);
+    chains
+        .iter()
+        .any(|c| globals.contains(&c.names[0]) && !declared.contains(&c.names[0]))
+}
+
 fn starts_with_path(path: &str, prefix: &str) -> bool {
     path.strip_prefix(prefix)
         .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))

@@ -1,0 +1,87 @@
+info:
+  name: List orders
+  type: http
+  seq: 2
+  tags:
+    - smoke
+http:
+  method: get
+  url: "{{host}}/orders/:id?from=url&x=a%20b"
+  params:
+    - name: from
+      value: url
+      type: query
+    - name: x
+      value: a b
+      type: query
+      description: Why
+    - name: skip
+      value: "1"
+      type: query
+      disabled: true
+    - name: id
+      value: "7"
+      type: path
+  headers:
+    - name: X-Id
+      value: "{{$guid}}"
+  auth: inherit
+runtime:
+  variables:
+    - name: mine
+      value: "{{only}}"
+  scripts:
+    - type: before-request
+      code: |-
+        // stamp
+        req.setHeader("X-Time", Date.now());
+    - type: after-response
+      code: |-
+        bru.setVar("token", res.body.token);
+
+        console.log("done");
+    - type: tests
+      code: |-
+        test("ok", () => expect(res.status).to.equal(200));
+  assertions:
+    - expression: res.status
+      operator: eq
+      value: "200"
+    - expression: res.body.items[0].name
+      operator: isString
+    - expression: res('items.name')
+      operator: contains
+      value: a
+    - expression: res.body.x
+      operator: eq
+      value: "1"
+      disabled: true
+  actions:
+    - type: set-variable
+      phase: after-response
+      selector:
+        expression: res.body.token
+        method: jsonq
+      variable:
+        name: token
+        scope: runtime
+settings:
+  encodeUrl: true
+  timeout: 5000
+  followRedirects: false
+examples:
+  - name: Found
+    response:
+      status: 201
+      statusText: Created
+      headers:
+        - name: Content-Type
+          value: application/json
+      body:
+        type: json
+        data: '{"id": 7}'
+  - name: Other
+    response:
+      status: 404
+docs: |-
+  Lists **orders**.

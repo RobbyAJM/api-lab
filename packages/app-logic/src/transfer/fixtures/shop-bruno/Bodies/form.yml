@@ -1,0 +1,9 @@
+info: {name: Form, type: http, seq: 1}
+http:
+  method: POST
+  url: "{{host}}/form"
+  body:
+    type: form-urlencoded
+    data:
+      - {name: a b, value: "{{shared}}&", description: note}
+      - {name: gone, value: "1", disabled: true}

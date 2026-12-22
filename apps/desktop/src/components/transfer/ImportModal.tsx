@@ -7,11 +7,15 @@ import { useAppStore } from '../../store/useAppStore';
 import { shouldDismissOnEscape } from '../../utils/modalDismiss';
 import {
   collectionLeaves,
+  droppedFiles,
   environmentId,
   folderId,
+  importableFiles,
   importedWarnings,
   importErrorMessage,
   importReport,
+  keptSources,
+  pickedFiles,
   prepareImport,
   readImport,
   readPickedFiles,
@@ -21,6 +25,7 @@ import {
   type FileSummary,
   type ImportedWarning,
   type ImportResponse,
+  type PickedFile,
   type PreparedImport,
   type ReadImport,
   type SourceFile,
@@ -68,6 +73,7 @@ const ImportDialog: React.FC = () => {
   const [done, setDone] = useState<Done | null>(null);
   const [copied, setCopied] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
+  const folderRef = useRef<HTMLInputElement | null>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
 
   const close = () => {
@@ -81,19 +87,24 @@ const ImportDialog: React.FC = () => {
     return () => previous?.focus?.();
   }, []);
 
-  const addFiles = async (files: File[]) => {
-    if (files.length === 0 || busy || done) return;
+  /** `pick` gives single files, and the content of folders, of which only a part is read. */
+  const addFiles = async (pick: () => Promise<{ files: PickedFile[]; folder: PickedFile[] }>) => {
+    if (busy || done) return;
+    // A drop can be read only while its event is handled.
+    const picking = pick();
     setBusy('reading');
     setError(null);
     try {
-      const picked = await readPickedFiles(files);
-      // A file picked again replaces the earlier one.
-      const names = new Set(files.map((f) => f.name));
-      const next = [...sources.filter((s) => !names.has(s.name)), ...picked.sources];
+      const { files, folder } = await picking;
+      const wanted = [...files, ...(folder.length > 0 ? importableFiles(folder) : [])];
+      if (wanted.length === 0) return;
+      const picked = await readPickedFiles(wanted);
+      const paths = new Set(wanted.map((f) => f.path));
+      const next = [...keptSources(sources, wanted), ...picked.sources];
       await nextPaint();
       const result = readImport(next);
       setSources(next);
-      setRefused((prev) => [...prev.filter((f) => !names.has(f.name)), ...picked.refused]);
+      setRefused((prev) => [...prev.filter((f) => !paths.has(f.name)), ...picked.refused]);
       setRead(result);
       setSelected(selectEverything(result.outline));
     } catch (e) {
@@ -103,10 +114,13 @@ const ImportDialog: React.FC = () => {
     }
   };
 
-  const removeFile = (name: string) => {
-    const next = sources.filter((s) => s.name !== name);
-    setRefused((prev) => prev.filter((f) => f.name !== name));
-    if (next.length === sources.length) return;
+  const removeFile = (file: FileSummary) => {
+    if (file.sources.length === 0) {
+      setRefused((prev) => prev.filter((f) => f !== file));
+      return;
+    }
+    const removed = new Set(file.sources);
+    const next = sources.filter((_, at) => !removed.has(at));
     const result = next.length > 0 ? readImport(next) : null;
     setSources(next);
     setRead(result);
@@ -177,7 +191,8 @@ const ImportDialog: React.FC = () => {
       onDrop={(e) => {
         e.preventDefault();
         setDragging(false);
-        void addFiles([...e.dataTransfer.files]);
+        const data = e.dataTransfer;
+        void addFiles(() => droppedFiles(data));
       }}
     >
       <div
@@ -218,7 +233,14 @@ const ImportDialog: React.FC = () => {
               <button type="button" onClick={() => inputRef.current?.click()} disabled={!!busy} className={buttonCls}>
                 Choose files
               </button>
-              <span>{dragging ? 'Drop to add the files' : 'or drop them here: files from API Lab, Postman (v2.1, v2.0) or Insomnia (v5, v4)'}</span>
+              <button type="button" onClick={() => folderRef.current?.click()} disabled={!!busy} className={buttonCls}>
+                Choose folder
+              </button>
+              <span className="min-w-0">
+                {dragging
+                  ? 'Drop to add them'
+                  : 'or drop them here: files from API Lab, Postman (v2.1, v2.0) or Insomnia (v5, v4), or the folder of a Bruno collection'}
+              </span>
               <input
                 ref={inputRef}
                 type="file"
@@ -227,7 +249,23 @@ const ImportDialog: React.FC = () => {
                 className="hidden"
                 aria-label="Files to import"
                 onChange={(e) => {
-                  void addFiles([...(e.target.files ?? [])]);
+                  const files = pickedFiles(e.target.files ?? []);
+                  void addFiles(async () => ({ files, folder: [] }));
+                  e.target.value = '';
+                }}
+              />
+              <input
+                // React has no property for it.
+                ref={(input) => {
+                  folderRef.current = input;
+                  input?.setAttribute('webkitdirectory', '');
+                }}
+                type="file"
+                className="hidden"
+                aria-label="Folder to import"
+                onChange={(e) => {
+                  const folder = pickedFiles(e.target.files ?? []);
+                  void addFiles(async () => ({ files: [], folder }));
                   e.target.value = '';
                 }}
               />
@@ -251,7 +289,7 @@ const ImportDialog: React.FC = () => {
                     )}
                     <button
                       type="button"
-                      onClick={() => removeFile(file.name)}
+                      onClick={() => removeFile(file)}
                       disabled={!!busy}
                       className="p-1 text-zinc-500 hover:text-zinc-200 rounded-[3px] hover:bg-zinc-800"
                       title={`Remove ${file.name}`}

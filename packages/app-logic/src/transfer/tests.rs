@@ -1033,6 +1033,19 @@ mod preparing {
         assert_eq!(prepared.moved, ["auth_token_3", "auth_token_4"]);
     }
 
+    /// Trying every number again for each secret took minutes.
+    #[test]
+    fn thousands_of_secrets_get_names_in_no_time() {
+        let items: Vec<String> = (0..5000)
+            .map(|i| format!(r#"{{"name":"R{i}","event":[{{"listen":"test","script":{{"exec":["pm.environment.get('a{i}')"]}}}}],"request":{{"url":"https://x.test","auth":{{"type":"bearer","bearer":[{{"key":"token","value":"secret-{i}"}}]}}}}}}"#))
+            .collect();
+        let import = read(&[&collection_of(&format!("[{}]", items.join(",")))]);
+        let prepared = prepare(&import.bundle, &all(&import.bundle), &[]);
+        assert_eq!(prepared.moved.len(), 5000);
+        assert_eq!(prepared.moved[1], "auth_token_2");
+        assert_eq!(prepared.moved[4999], "auth_token_5000");
+    }
+
     #[test]
     fn only_what_is_chosen_is_sent_and_places_follow() {
         let import = read(&[SHOP, STAGING]);

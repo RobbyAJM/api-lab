@@ -1,0 +1,40 @@
+opencollection: 1.0.0
+info:
+  name: Bruno shop
+  summary: Orders and stock
+config:
+  proxy:
+    inherit: true
+    config:
+      protocol: http
+      hostname: proxy.example.test
+  clientCertificates:
+    - domain: shop.example.test
+      type: pem
+      certificateFilePath: certs/shop.pem
+      privateKeyFilePath: certs/shop.key
+request:
+  headers:
+    - name: X-App
+      value: lab
+    - name: X-Off
+      value: "1"
+      disabled: true
+  auth:
+    type: bearer
+    token: "{{token}}"
+  variables:
+    - name: region
+      value: base
+    - name: shared
+      value: "1"
+  scripts:
+    - type: before-request
+      code: console.log('starting');
+docs:
+  content: Read me first.
+  type: text/markdown
+extensions:
+  bruno:
+    ignore:
+      - node_modules

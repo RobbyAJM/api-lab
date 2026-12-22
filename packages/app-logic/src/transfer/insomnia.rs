@@ -5,33 +5,18 @@ use std::collections::{BTreeSet, HashSet};
 
 use super::insomnia_text::{convert, convert_all};
 use super::model::{
-    clean_name, listed, Bundle, Collection, Environment, Example, Place, Protocol, Report, Variable,
+    clean_name, listed, Collection, Environment, Example, Place, Protocol, Report, Variable,
 };
 use super::reader::{
     example, file_name, graphql_body, items, known_fields, method, number, push_variable, text,
-    token_auth, ReadAuth, Reader, Scope,
+    token_auth, Counts, ReadAuth, Reader, Scope, Target,
 };
 use super::request::{
     form_text, set_name_value_rows, url_without_query, Auth, BodyType, MultipartField, Request,
     Row, Scripts,
 };
-use super::variables::Loose;
 use crate::js::json::{self, Object, Value};
 use crate::url_query::parse_query_pairs;
-
-/// What every reader sees of the bundle while a file is read.
-pub struct Target<'a> {
-    pub bundle: &'a mut Bundle,
-    pub loose: &'a mut Loose,
-    pub report: &'a mut Report,
-}
-
-/// Requests and variables of one file.
-#[derive(Debug, Default, Clone, Copy)]
-pub struct Counts {
-    pub requests: usize,
-    pub variables: usize,
-}
 
 /// Fields that mean nothing outside of Insomnia.
 const BOOKKEEPING: [&str; 13] = [
@@ -434,21 +419,8 @@ impl Insomnia<'_> {
             let settings = self.item_settings(item, &mut folder.scope);
             self.base.collection.folders[at].settings = settings;
         }
-        for new in read_variables(item, "environment", self.base.report) {
-            let other = self
-                .environments
-                .iter()
-                .flat_map(|e| &e.variables)
-                .any(|v| v.key == new.key && v.value != new.value);
-            if other {
-                self.base.report.manual(
-                    "folder_variable_conflict",
-                    format!("{} has another value in this folder than in an environment. The folder's value was not imported.", new.key),
-                );
-            } else {
-                self.base.folder_variable(new);
-            }
-        }
+        let variables = read_variables(item, "environment", self.base.report);
+        self.base.folder_variables(variables, self.environments);
         self.children(items(item.get("children")), &folder.scope);
         self.base.close_folder(&folder);
     }

@@ -4,7 +4,7 @@ Goal: bring a whole collection into API Lab from another tool in one step, and t
 again. Import never drops anything silently: whatever cannot be carried over is listed
 before the user confirms. Export never writes a secret unless the user asks for it.
 
-Status: in progress, see §7. Code references checked against `main` at `ddc97b0`; vendor formats checked
+Status: steps 1 to 7 are done, step 8 is optional and not started (§7). Code references checked against `main` at `ddc97b0`; vendor formats checked
 2026-12-22 (see §9).
 
 ## 0. Requirements
@@ -372,6 +372,28 @@ Each step is one PR, useful on its own, with a version bump and tests.
 - 5,000 requests (5 MB of YAML) are read in 0.3 to 0.7 s and prepared in 0.8 to 1 s. The
   WebAssembly module is 3.64 MB.
 
+### Notes on step 7
+
+- The files of a folder are first put together into one document, the shape Bruno uses for a
+  single-file export, so both are read by the same code. Several collections in one folder are
+  told apart by their `opencollection.yml`.
+- Folder picking uses `webkitdirectory`. The webview library supports it on Windows and macOS;
+  on Linux it is not certain. Dropping the folder on the dialog, or a single-file collection,
+  works without it, so there is no `.zip` and no native dialog.
+- Tauri's own drop handler swallows files dropped on the window on Windows. Nothing uses it, so
+  it is turned off (`dragDropEnabled`), which the dialog's drop area needs.
+- Only `.yml` files of the collection are read, never hidden folders or `node_modules`, and
+  100 MB at most.
+- A script that uses none of Bruno's globals stays active.
+- Request variables are set in the pre-request script with `pm.variables.set`.
+- Assertions on `res('…')`, on the whole `res.body`, or with variables in their value are not
+  converted: their meaning differs in ways a file does not show.
+- A request without `auth` has none; a folder without it passes on that of the collection.
+- 5,000 request files are read in 0.3 to 0.4 s. The WebAssembly module is 3.81 MB, of which
+  YAML, Insomnia and Bruno are 0.50 MB.
+- The time test found that naming the variables for literal secrets took cubic time: minutes for
+  5,000 requests with a different token each. It is now 0.1 to 0.2 s for all formats.
+
 ---
 
 ## 8. Tests
@@ -400,7 +422,7 @@ Fixtures must not contain real collections or credentials.
 
 | Risk | Handling |
 |---|---|
-| Folder picking (`webkitdirectory`) may not work in every platform's webview | Try it at the start of step 7; fall back to a native dialog or a `.zip` |
+| Folder picking (`webkitdirectory`) may not work in every platform's webview | Dropping the folder on the dialog and single-file collections work without it. Not tried yet in the built app |
 | Saving a file from the built app is not yet verified on any platform | Verify in step 5 before building on `downloadBlob` |
 | Insomnia v5: only the overview and the schema's outline were read, not every field | Start step 6 from Kong's published JSON Schema |
 | Postman may move its export to v3 only | v2.1 export exists today; the v3 reader reuses the YAML parser |

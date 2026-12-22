@@ -4,6 +4,9 @@
 //! dropped without a warning.
 
 mod api_lab;
+mod bruno;
+pub mod bruno_files;
+mod bruno_script;
 pub mod detect;
 pub mod export;
 mod hints;
@@ -24,6 +27,8 @@ mod variables;
 mod yaml;
 
 #[cfg(test)]
+mod bruno_tests;
+#[cfg(test)]
 mod export_tests;
 #[cfg(test)]
 mod insomnia_tests;
@@ -33,8 +38,10 @@ mod tests;
 use serde::{Deserialize, Serialize};
 
 use crate::js::json::Value;
+use bruno_files::Source;
 use detect::Format;
-use model::{Bundle, Place, Report, Warning};
+use model::{listed, Bundle, Place, Report, Warning};
+use reader::{items, Counts, Target};
 
 /// A file the user picked.
 #[derive(Debug, Clone, Deserialize)]
@@ -43,7 +50,7 @@ pub struct SourceFile {
     pub text: String,
 }
 
-/// What a file turned out to be.
+/// What a file, or the files of a collection, turned out to be.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct FileSummary {
     pub name: String,
@@ -52,6 +59,15 @@ pub struct FileSummary {
     pub requests: usize,
     pub variables: usize,
     pub error: Option<String>,
+    /// Positions of its files among those that were read.
+    pub sources: Vec<usize>,
+}
+
+impl FileSummary {
+    fn count(&mut self, counts: Counts) {
+        self.requests = counts.requests;
+        self.variables = counts.variables;
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -69,22 +85,32 @@ pub fn read_files(files: &[SourceFile]) -> Import {
     let mut loose = variables::Loose::default();
     let mut report = Report::default();
     let mut summaries = Vec::with_capacity(files.len());
-    for file in files {
+    for source in bruno_files::group(files) {
         let warnings = report.warnings.len();
         let mut summary = FileSummary {
-            name: file.name.clone(),
+            name: String::new(),
             format: None,
             requests: 0,
             variables: 0,
             error: None,
+            sources: source.files(),
         };
-        if let Err(error) = read_file(
-            &file.text,
-            &mut bundle,
-            &mut loose,
-            &mut report,
-            &mut summary,
-        ) {
+        let mut to = Target {
+            bundle: &mut bundle,
+            loose: &mut loose,
+            report: &mut report,
+        };
+        let read = match source {
+            Source::File(at) => {
+                summary.name.clone_from(&files[at].name);
+                read_file(&files[at].text, &mut to, &mut summary)
+            }
+            Source::Folder { name, main, others } => {
+                summary.name = name;
+                read_folder(files, main, &others, &mut to, &mut summary)
+            }
+        };
+        if let Err(error) = read {
             report.warnings.truncate(warnings);
             summary.error = Some(error);
         }
@@ -99,66 +125,101 @@ pub fn read_files(files: &[SourceFile]) -> Import {
     }
 }
 
-fn read_file(
-    text: &str,
-    bundle: &mut Bundle,
-    loose: &mut variables::Loose,
-    report: &mut Report,
-    summary: &mut FileSummary,
-) -> Result<(), String> {
+fn read_file(text: &str, to: &mut Target<'_>, summary: &mut FileSummary) -> Result<(), String> {
     let (format, doc) = detect::detect(text)?;
     summary.format = Some(format.label());
-    report.path.clear();
-    report.place = Place::default();
+    to.report.path.clear();
+    to.report.place = Place::default();
     match format {
         Format::ApiLab => {
-            let read = api_lab::read(&doc, report)?;
-            let first = (bundle.collections.len(), bundle.environments.len());
-            api_lab::report_blanks(&read, first, report);
+            let read = api_lab::read(&doc, to.report)?;
+            let first = (to.bundle.collections.len(), to.bundle.environments.len());
+            api_lab::report_blanks(&read, first, to.report);
             summary.requests = read.collections.iter().map(|c| c.endpoints.len()).sum();
             summary.variables = read.environments.iter().map(|e| e.variables.len()).sum();
-            bundle.collections.extend(read.collections);
-            bundle.environments.extend(read.environments);
+            to.bundle.collections.extend(read.collections);
+            to.bundle.environments.extend(read.environments);
         }
         Format::Insomnia5 | Format::Insomnia4 => {
-            let mut to = insomnia::Target {
-                bundle,
-                loose,
-                report,
-            };
-            let counts = read_insomnia(format, &doc, &mut to)?;
-            summary.requests = counts.requests;
-            summary.variables = counts.variables;
+            summary.count(read_insomnia(format, &doc, to)?);
+        }
+        Format::Bruno => {
+            if items(doc.get("items")).is_empty() {
+                return Err("This file has only the settings of a Bruno collection. Choose the folder of the collection instead.".to_owned());
+            }
+            summary.count(bruno::read_collection(&doc, to));
+        }
+        Format::BrunoEnvironment => {
+            if doc.get("variables").and_then(Value::as_array).is_none() {
+                return Err("The variables of this file are not a list.".to_owned());
+            }
+            summary.count(bruno::read_environment(&doc, to));
         }
         Format::PostmanCollection21 | Format::PostmanCollection20 => {
-            let index = bundle.collections.len();
-            report.place.collection = Some(index);
-            let (collection, variables) = postman::read_collection(&doc, report)?;
+            let index = to.bundle.collections.len();
+            to.report.place.collection = Some(index);
+            let (collection, variables) = postman::read_collection(&doc, to.report)?;
             summary.requests = collection.endpoints.len();
             summary.variables = variables.len();
-            bundle.collections.push(collection);
-            loose.collections.push((index, variables));
+            to.bundle.collections.push(collection);
+            to.loose.collections.push((index, variables));
         }
         Format::PostmanEnvironment => {
-            report.place.environment = Some(bundle.environments.len());
-            let environment = postman::read_environment(&doc, report);
+            to.report.place.environment = Some(to.bundle.environments.len());
+            let environment = postman::read_environment(&doc, to.report);
             summary.variables = environment.variables.len();
-            bundle.environments.push(environment);
+            to.bundle.environments.push(environment);
         }
         Format::PostmanGlobals => {
-            let globals = postman::read_environment(&doc, report).variables;
+            let globals = postman::read_environment(&doc, to.report).variables;
             summary.variables = globals.len();
-            loose.globals.extend(globals);
+            to.loose.globals.extend(globals);
         }
     }
     Ok(())
 }
 
-fn read_insomnia(
-    format: Format,
-    doc: &Value,
-    to: &mut insomnia::Target<'_>,
-) -> Result<insomnia::Counts, String> {
+/// Reads a Bruno collection from the files of its folder.
+fn read_folder(
+    files: &[SourceFile],
+    main: usize,
+    others: &[usize],
+    to: &mut Target<'_>,
+    summary: &mut FileSummary,
+) -> Result<(), String> {
+    summary.format = Some(Format::Bruno.label());
+    let read = bruno_files::assemble(files, main, others)?;
+    if others.is_empty() && items(read.doc.get("items")).is_empty() {
+        return Err("Only the settings of this Bruno collection were found. Choose the folder of the collection instead.".to_owned());
+    }
+    to.report.path.clear();
+    to.report.place = Place::default();
+    let index = to.bundle.collections.len();
+    summary.count(bruno::read_collection(&read.doc, to));
+
+    to.report.place = Place {
+        collection: Some(index),
+        ..Place::default()
+    };
+    let name = to.bundle.collections[index].name.clone();
+    for (file, error) in read.unreadable {
+        to.report.path = vec![name.clone(), file];
+        to.report.lost("file_unreadable", error);
+    }
+    if !read.foreign.is_empty() {
+        to.report.path = vec![name];
+        to.report.info(
+            "file_foreign",
+            format!(
+                "These files are not part of the collection and were not read: {}.",
+                listed(read.foreign.iter().map(String::as_str))
+            ),
+        );
+    }
+    Ok(())
+}
+
+fn read_insomnia(format: Format, doc: &Value, to: &mut Target<'_>) -> Result<Counts, String> {
     if format == Format::Insomnia5 {
         let kind = doc.get("type").and_then(Value::as_str).unwrap_or_default();
         return Ok(if insomnia::check_type(kind)? {
@@ -168,7 +229,7 @@ fn read_insomnia(
         });
     }
     let (docs, unreachable) = insomnia_v4::to_v5(doc);
-    let mut total = insomnia::Counts::default();
+    let mut total = Counts::default();
     for doc in &docs {
         let counts = insomnia::read_collection(doc, to);
         total.requests += counts.requests;

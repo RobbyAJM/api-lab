@@ -2,11 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   collectionLeaves,
+  droppedFiles,
   environmentId,
   folderId,
+  importableFiles,
   importErrorMessage,
   importReport,
   importedWarnings,
+  keptSources,
   MAX_IMPORT_FILE_BYTES,
   prepareImport,
   readImport,
@@ -15,6 +18,7 @@ import {
   selectEverything,
   toggleSelection,
   type ImportResponse,
+  type PickedFile,
 } from './importFiles.ts';
 
 const collection = JSON.stringify({
@@ -73,7 +77,7 @@ test('YAML that is nested too deep is an error and leaves the module usable', ()
 });
 
 test('files over the limit are refused without being read', async () => {
-  const file = (name: string, size: number, text: () => Promise<string>) => ({ name, size, text });
+  const file = (path: string, size: number, text: () => Promise<string>) => ({ path, file: { size, text } });
   const { sources, refused } = await readPickedFiles([
     file('big.json', MAX_IMPORT_FILE_BYTES + 1, () => assert.fail('was read')),
     file('gone.json', 1, () => Promise.reject(new Error('gone'))),
@@ -81,6 +85,63 @@ test('files over the limit are refused without being read', async () => {
   ]);
   assert.deepEqual(sources, [{ name: 'ok.json', text: '{}' }]);
   assert.deepEqual(refused.map((f) => f.name), ['big.json', 'gone.json']);
+});
+
+const inFolder = (files: Record<string, string>): PickedFile[] =>
+  Object.entries(files).map(([path, text]) => ({ path, file: { size: text.length, text: async () => text } }));
+
+test('a Bruno folder is read as one collection, and picked again it replaces itself', async () => {
+  const request = "info: {name: R}\nhttp: {url: 'https://x.test'}\n";
+  const wanted = importableFiles(
+    inFolder({
+      'shop/README.md': 'hello',
+      'shop/opencollection.yml': 'opencollection: 1.0.0\ninfo: {name: Shop}\n',
+      'shop/a/r.yml': request,
+      'shop/node_modules/x.yml': request,
+    })
+  );
+  const { sources } = await readPickedFiles(wanted);
+  assert.deepEqual(sources.map((s) => s.name), ['shop/opencollection.yml', 'shop/a/r.yml']);
+  const { files } = readImport([{ name: 'notes.txt', text: 'hello' }, ...sources]);
+  assert.deepEqual(
+    files.map((f) => [f.name, f.format, f.requests, f.sources]),
+    [['notes.txt', null, 0, [0]], ['shop', 'Bruno', 1, [1, 2]]]
+  );
+
+  const kept = keptSources([{ name: 'notes.txt', text: '' }, { name: 'other/a.yml', text: '' }, ...sources], wanted);
+  assert.deepEqual(kept.map((s) => s.name), ['notes.txt', 'other/a.yml']);
+  assert.throws(() => importableFiles(inFolder({ 'x/readme.md': '' })), /no Bruno collection/);
+});
+
+test('a dropped folder is walked, in batches, without node_modules', async () => {
+  type Entry = { name: string; fullPath: string; isDirectory: boolean };
+  const file = (fullPath: string): Entry => ({
+    name: fullPath.split('/').pop()!,
+    fullPath,
+    isDirectory: false,
+    file: (resolve: (f: File) => void) => resolve(new File(['x'], 'x')),
+  } as Entry);
+  const directory = (fullPath: string, children: Entry[]): Entry => ({
+    name: fullPath.split('/').pop()!,
+    fullPath,
+    isDirectory: true,
+    createReader: () => {
+      const left = [...children];
+      return { readEntries: (resolve: (e: Entry[]) => void) => resolve(left.splice(0, 1)) };
+    },
+  } as Entry);
+  const drop = (entries: Entry[]) =>
+    ({ items: entries.map((e) => ({ webkitGetAsEntry: () => e })), files: [new File(['x'], 'a.json')] }) as unknown as DataTransfer;
+
+  const { files, folder } = await droppedFiles(
+    drop([
+      file('/a.json'),
+      directory('/shop', [file('/shop/r.yml'), directory('/shop/b', [file('/shop/b/s.yml')]), directory('/shop/node_modules', [file('/shop/node_modules/t.yml')])]),
+    ])
+  );
+  assert.deepEqual(files.map((f) => f.path), ['a.json']);
+  assert.deepEqual(folder.map((f) => f.path).sort(), ['shop/b/s.yml', 'shop/r.yml']);
+  assert.deepEqual((await droppedFiles(drop([file('/a.json')]))).files.map((f) => f.path), ['a.json']);
 });
 
 test('only what is ticked is sent, and warnings link to the created requests', () => {
