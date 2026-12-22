@@ -15,6 +15,7 @@
   <img alt="Built with Rust" src="https://img.shields.io/badge/Rust-native-000?style=for-the-badge&logo=rust&logoColor=white">
   <img alt="Tauri v2" src="https://img.shields.io/badge/Tauri-v2-000?style=for-the-badge&logo=tauri&logoColor=white">
   <img alt="Platforms" src="https://img.shields.io/badge/platform-Windows%20|%20macOS%20|%20Linux-000?style=for-the-badge">
+  <a href="https://rustyard.store/apps/api-lab/"><img alt="Listed on Rustyard" src="https://rustyard.store/badge.svg"></a>
 </p>
 
 <p align="center">
@@ -26,7 +27,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/assets/screenshot.png" alt="API Lab desktop API client: collection sidebar, HTTP request editor with headers and JSON body, and response viewer in a dark high-density layout" width="850">
+  <img src="docs/assets/screenshot.png" alt="API Lab desktop API client: collection sidebar with gRPC and HTTP requests, a gRPC SayHello call with its JSON message, and the response viewer in a dark high-density layout" width="850">
 </p>
 
 **API Lab** is a free, open-source desktop API client and API testing workbench written in Rust with Tauri v2. It sends HTTP/REST, gRPC and FIX 4.2/4.4 traffic from native Rust networking code rather than from a bundled browser engine. gRPC covers server reflection and all four streaming modes. You can write Postman-style `pm.*` test scripts, chain requests across protocols in a visual workflow builder, and sync workspaces in real time through a server you host yourself. It runs on Windows, macOS and Linux.
