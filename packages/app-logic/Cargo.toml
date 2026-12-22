@@ -12,6 +12,8 @@ crate-type = ["cdylib", "rlib"]
 serde = { workspace = true }
 # unbounded_depth: js::json::from_str applies its own, deeper limit than serde_json's 128.
 serde_json = { workspace = true, features = ["unbounded_depth"] }
+# Insomnia and Bruno files (YAML).
+granit-parser = { version = "3.1", default-features = false, features = ["error_messages"] }
 template = { workspace = true }
 sensitive-names = { workspace = true }
 

@@ -52,6 +52,26 @@ test('files are read, and unreadable ones say why', () => {
   assert.equal(outline.collections[0].loose_requests, 1);
 });
 
+test('YAML that is nested too deep is an error and leaves the module usable', () => {
+  const type = 'type: collection.insomnia.rest/5.0\n';
+  const block = Array.from({ length: 1000 }, (_, i) => `${' '.repeat(i)}a:`).join('\n');
+  for (const text of [block, `a: ${'['.repeat(5000)}`, `a: ${'{a: '.repeat(5000)}`, `a:\n  ${'- '.repeat(5000)}`]) {
+    const { files } = readImport([{ name: 'deep.yaml', text: type + text }]);
+    assert.match(files[0].error ?? '', /nested deeper than/);
+  }
+  // Folders as deep as the server takes them.
+  let folders = '';
+  let pad = '';
+  for (let i = 0; i < 20; i++) {
+    folders += `${pad}collection:\n`.replace('collection', i ? 'children' : 'collection') + `${pad}  - name: F${i}\n`;
+    pad += '    ';
+  }
+  folders += `${pad}children:\n${pad}  - {name: R, method: GET, url: 'https://x.test', body: {params: [{name: a, value: b}]}}\n`;
+  const { files, outline } = readImport([{ name: 'folders.yaml', text: type + folders }]);
+  assert.equal(files[0].error, null);
+  assert.equal(outline.collections[0].folders[0].requests, 1);
+});
+
 test('files over the limit are refused without being read', async () => {
   const file = (name: string, size: number, text: () => Promise<string>) => ({ name, size, text });
   const { sources, refused } = await readPickedFiles([

@@ -153,8 +153,8 @@ Bruno made YAML the default in v3.1 and its docs say `.bru` support ends in Janu
 YAML comes first and the `.bru` parser is a separate last step that can be cut.
 
 One YAML parser covers Insomnia v5, Bruno and, later, Postman v3. `serde_yaml` and `serde_yml`
-are deprecated. Evaluate `serde-saphyr` first; it must build for `wasm32-unknown-unknown` and
-bound alias expansion.
+are deprecated. It is built on `granit-parser` (see the notes on step 6): it builds for
+`wasm32-unknown-unknown`, and alias expansion is bounded.
 
 **Postman v3** (the YAML folder layout used by Native Git) is a later reader. v1 recognises it
 and says: "Export this collection as v2.1 JSON".
@@ -347,6 +347,30 @@ Each step is one PR, useful on its own, with a version bump and tests.
 - Saving uses the same `downloadBlob` as saved response bodies. It was tried in a browser, not in
   the built app.
 - The WebAssembly module is 3.31 MB.
+
+### Notes on step 6
+
+- v4 exports are first brought into the shape of v5 files, so one reader covers both. A v4 file
+  with several workspaces becomes several collections.
+- `serde-saphyr` met the requirements but added 1.06 MB to the WebAssembly module and overflowed
+  its stack at 200 levels. `granit-parser`, the parser inside it, is used directly instead: 0.33 MB,
+  and values are built without recursion. Limits: 100 levels, one document, and what anchors and
+  aliases may copy.
+- The base environment is treated like Postman's collection variables: it joins every environment
+  of the import. A file with only environments joins its base like Postman globals.
+- A value that uses itself (`url: "{{ _.url }}/v2"`) gets the base value filled in. API Lab would
+  refuse it as a cycle.
+- Vault secrets are used as `vault.name` and exported encrypted, so they arrive blank.
+- Folder variables lose against an environment with another value, with a warning.
+- Insomnia uses TLS for gRPC only with `grpcs://`; API Lab also does for public host names. Such
+  addresses are imported with `http://`, which keeps them without TLS.
+- Authorization that is turned off is imported as "none".
+- WebSocket and Socket.IO requests, test suites, cookies and certificates are not imported, and
+  listed.
+- Nested variables made one check stricter: the last part of a name (`db.pass`) counts when
+  looking for unprotected secrets.
+- 5,000 requests (5 MB of YAML) are read in 0.3 to 0.7 s and prepared in 0.8 to 1 s. The
+  WebAssembly module is 3.64 MB.
 
 ---
 

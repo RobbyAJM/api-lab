@@ -65,6 +65,7 @@ const UNSUPPORTED: &[(&str, &str)] = &[
     ("pm.sendRequest", USE_WORKFLOW),
     ("pm.execution", USE_WORKFLOW),
     ("pm.globals", USE_ENVIRONMENT),
+    ("pm.baseEnvironment", USE_ENVIRONMENT),
     ("pm.vault", "Use a sensitive environment variable."),
     ("pm.cookies", USE_HEADERS),
     ("pm.iterationData", ""),
@@ -252,6 +253,29 @@ pub fn check(code: &str) -> Vec<Issue> {
     let mut issues: Vec<(usize, Issue)> = found.into_values().collect();
     issues.sort_by_key(|(at, _)| *at);
     issues.into_iter().map(|(_, issue)| issue).collect()
+}
+
+/// The code with the global `from` called `to`: `from.x()` becomes `to.x()`. Text, comments,
+/// members (`a.from`) and names the script declares itself stay.
+#[must_use]
+pub fn rename_root(code: &str, from: &str, to: &str) -> String {
+    let bare = without_text(code);
+    let chains = chains(&bare);
+    if declared_names(&chains).contains(&from) {
+        return code.to_owned();
+    }
+    let mut out = String::with_capacity(code.len());
+    let mut copied = 0;
+    for chain in chains.iter().filter(|c| c.names[0] == from) {
+        let is_key = chain.next == Some(':') && chain.names.len() == 1;
+        if !is_key {
+            out.push_str(&code[copied..chain.start]);
+            out.push_str(to);
+            copied = chain.start + from.len();
+        }
+    }
+    out.push_str(&code[copied..]);
+    out
 }
 
 fn starts_with_path(path: &str, prefix: &str) -> bool {

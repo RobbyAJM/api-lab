@@ -154,6 +154,7 @@ dependencies = [
 name = "app-logic"
 version = "0.1.0"
 dependencies = [
+ "granit-parser",
  "sensitive-names",
  "serde",
  "serde_json",
@@ -1945,6 +1946,15 @@ dependencies = [
  "glib-sys",
  "libc",
  "system-deps",
+]
+
+[[package]]
+name = "granit-parser"
+version = "3.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0c0c9c8d86604ffb2ea33fd74af1c56902afeabd6570996f27088cd56cbcdaec"
+dependencies = [
+ "smallvec",
 ]
 
 [[package]]

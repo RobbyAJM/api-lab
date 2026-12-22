@@ -1,0 +1,260 @@
+type: collection.insomnia.rest/5.0
+schema_version: "5.1"
+name: Shop API
+meta:
+  id: wrk_1
+  created: 1700000000000
+  modified: 1700000000001
+  description: Orders and stock
+collection:
+  - name: Second
+    meta:
+      id: req_second
+      sortKey: 20
+    url: "{{ _['base-url'] }}/second?from=url&x=a%20b"
+    method: POST
+    parameters:
+      - id: pair_1
+        name: q
+        value: "{{ _.auth.user }}"
+        description: Who
+      - name: off
+        value: "1"
+        disabled: true
+    headers:
+      - name: Content-Type
+        value: application/json
+      - name: X-Id
+        value: "{% uuid 'v4' %}"
+    body:
+      mimeType: application/json
+      text: |-
+        {
+          "id": "{{ _.id }}", "n": {{ _.count | default(1) }}
+        }
+    authentication:
+      type: bearer
+      token: "{{ _.token }}"
+    scripts:
+      preRequest: |-
+        // insomnia.environment is not code here
+        insomnia.environment.set("id", "insomnia.x");
+        insomnia.baseEnvironment.set("a", 1);
+      afterResponse: insomnia.test("ok", () => insomnia.expect(insomnia.response.code).to.equal(200));
+    settings:
+      renderRequestBody: true
+      encodeUrl: true
+      followRedirects: "off"
+      cookies:
+        send: true
+        store: true
+      rebuildPath: true
+    examples:
+      - meta:
+          id: ex_1
+        name: Found
+        request:
+          method: POST
+        response:
+          statusCode: 201
+          headers:
+            - name: Content-Type
+              value: application/json
+          body: '{"raw":"{{ _.kept }}"}'
+  - name: First
+    meta:
+      id: fld_1
+      sortKey: 10
+      description: A folder
+    headers:
+      - name: X-Tenant
+        value: "{{ _.tenant }}"
+      - name: X-Off
+        value: "1"
+        disabled: true
+    authentication:
+      type: apikey
+      key: api_key
+      value: not-a-real-key
+      addTo: queryParams
+    scripts:
+      preRequest: insomnia.variables.get("a");
+    environment:
+      tenant: north
+      region: folder
+      only: here
+    children:
+      - name: Path
+        meta:
+          id: req_path
+        url: https://shop.example.test/a/:id/b/:line-no
+        method: GET
+        pathParameters:
+          - name: id
+            value: "7"
+          - name: line-no
+            value: "{{ _.count }}"
+      - name: Own auth
+        meta:
+          id: req_own
+        url: https://shop.example.test/own
+        method: GET
+        authentication:
+          type: none
+      - name: Call
+        meta:
+          id: greq_1
+        url: grpcb.example.test:9000
+        protoFileId: pf_1
+        protoMethodName: /shop.v1.Orders/Get
+        metadata:
+          - name: x-key
+            value: "{{ _.token }}"
+        body:
+          text: '{"id": "{{ _.id }}"}'
+        reflectionApi:
+          enabled: false
+      - name: Socket
+        meta:
+          id: ws-req_1
+        url: wss://shop.example.test/ws
+      - name: Events
+        meta:
+          id: socketio-req_1
+        url: https://shop.example.test
+        eventListeners: []
+  - name: Bodies
+    meta:
+      id: fld_2
+      sortKey: 30
+    children:
+      - name: Form
+        url: https://shop.example.test/form
+        method: POST
+        body: &form
+          mimeType: application/x-www-form-urlencoded
+          params:
+            - name: a b
+              value: "{{ _.x }}&"
+              description: note
+            - name: gone
+              value: "1"
+              disabled: true
+      - name: Form again
+        url: https://shop.example.test/form
+        method: POST
+        body: *form
+      - name: Multipart
+        url: https://shop.example.test/multi
+        method: POST
+        headers:
+          - name: Content-Type
+            value: multipart/form-data
+        body:
+          mimeType: multipart/form-data
+          params:
+            - name: text
+              value: v
+              type: text
+            - name: file
+              type: file
+              fileName: C:\files\photo.png
+      - name: Binary
+        url: https://shop.example.test/bin
+        method: PUT
+        body:
+          mimeType: application/octet-stream
+          fileName: /tmp/data.bin
+      - name: GraphQL
+        url: https://shop.example.test/graphql
+        method: POST
+        body:
+          mimeType: application/graphql
+          text: '{"query":"query A($id: ID) {\n  a\n}","variables":{"id":"{{ _.id }}"},"operationName":"A"}'
+      - name: Xml
+        url: https://shop.example.test/xml
+        method: POST
+        body:
+          mimeType: application/xml
+          text: <a/>
+      - name: Raw
+        url: https://shop.example.test/raw
+        method: POST
+        body:
+          mimeType: text/plain
+          text: "{{ _.id }}"
+        settings:
+          renderRequestBody: false
+          encodeUrl: false
+cookieJar:
+  name: Default Jar
+  meta:
+    id: jar_1
+  cookies:
+    - key: a
+      value: "1"
+environments:
+  name: Base Environment
+  meta:
+    id: env_base
+  data:
+    base-url: https://shop.example.test
+    region: base
+    count: 3
+    auth:
+      user: jane
+      roles:
+        - admin
+        - buyer
+    tenant: north
+    id: "1"
+    x: "2"
+    kept: "3"
+    token: ""
+  confidentialKeys:
+    - token
+  subEnvironments:
+    - name: Staging
+      meta:
+        id: env_1
+      data:
+        base-url: "{{ _['base-url'] }}/staging"
+        region: eu
+        token: not-a-real-token
+        __insomnia_vault:
+          pin: 5f3a
+      confidentialKeys:
+        - token
+    - name: Table
+      environmentType: kv
+      data:
+        plain: a
+      kvPairData:
+        - id: envPair_1
+          name: plain
+          value: a
+          type: str
+          enabled: true
+        - id: envPair_2
+          name: nested
+          value: '{"a": {"b": true}}'
+          type: json
+          enabled: true
+        - id: envPair_3
+          name: hidden
+          value: ciphertext
+          type: secret
+          enabled: true
+        - id: envPair_4
+          name: gone
+          value: x
+          type: str
+          enabled: false
+testSuites:
+  - name: Suite
+    tests:
+      - name: One
+        code: expect(1).to.equal(1);
+spec:
+  contents:
+    openapi: 3.0.0

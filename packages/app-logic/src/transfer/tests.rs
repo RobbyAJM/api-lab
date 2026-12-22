@@ -6,7 +6,7 @@ use crate::js::json::{self, Value};
 const SHOP: &str = include_str!("fixtures/shop.postman_collection.json");
 const STAGING: &str = include_str!("fixtures/staging.postman_environment.json");
 
-fn read(texts: &[&str]) -> Import {
+pub(super) fn read(texts: &[&str]) -> Import {
     let files: Vec<SourceFile> = texts
         .iter()
         .enumerate()
@@ -18,7 +18,7 @@ fn read(texts: &[&str]) -> Import {
     read_files(&files)
 }
 
-fn endpoint<'a>(import: &'a Import, name: &str) -> &'a Endpoint {
+pub(super) fn endpoint<'a>(import: &'a Import, name: &str) -> &'a Endpoint {
     import
         .bundle
         .collections
@@ -28,12 +28,12 @@ fn endpoint<'a>(import: &'a Import, name: &str) -> &'a Endpoint {
         .unwrap_or_else(|| panic!("no request {name}"))
 }
 
-fn request(import: &Import, name: &str) -> Request {
+pub(super) fn request(import: &Import, name: &str) -> Request {
     Request::from_config(&endpoint(import, name).config)
 }
 
 /// `(severity, code, detail)` of the warnings whose path ends with `name`.
-fn warnings<'a>(import: &'a Import, name: &str) -> Vec<(Severity, &'a str, &'a str)> {
+pub(super) fn warnings<'a>(import: &'a Import, name: &str) -> Vec<(Severity, &'a str, &'a str)> {
     import
         .warnings
         .iter()
@@ -42,11 +42,11 @@ fn warnings<'a>(import: &'a Import, name: &str) -> Vec<(Severity, &'a str, &'a s
         .collect()
 }
 
-fn codes<'a>(import: &'a Import, name: &str) -> Vec<&'a str> {
+pub(super) fn codes<'a>(import: &'a Import, name: &str) -> Vec<&'a str> {
     warnings(import, name).into_iter().map(|w| w.1).collect()
 }
 
-fn value(import: &Import, environment: &str, key: &str) -> Option<String> {
+pub(super) fn value(import: &Import, environment: &str, key: &str) -> Option<String> {
     import
         .bundle
         .environments
@@ -65,7 +65,7 @@ fn collection_of(items: &str) -> String {
     )
 }
 
-fn rows(list: &[request::Row]) -> Vec<(&str, &str, &str, bool)> {
+pub(super) fn rows(list: &[request::Row]) -> Vec<(&str, &str, &str, bool)> {
     list.iter()
         .map(|r| {
             (
@@ -605,7 +605,7 @@ fn files_that_cannot_be_read_say_why_and_do_not_stop_the_others() {
     let cases = [
         ("", "empty"),
         ("{\"info\":", "not valid JSON"),
-        ("hello", "not JSON"),
+        ("hello", "Unknown file"),
         ("[]", "Unknown file"),
         ("{}", "Unknown file"),
         (r#"{"requests":[],"order":[]}"#, "v1 collection"),
@@ -631,9 +631,8 @@ fn files_that_cannot_be_read_say_why_and_do_not_stop_the_others() {
     assert_eq!(read(&[&wrapped]).files[0].requests, 17);
 }
 
-/// Every value of the fixtures replaced by every kind of value, and every truncation.
-#[test]
-fn damaged_files_never_panic() {
+/// Reads a JSON file with every value replaced by every kind of value.
+pub(super) fn damage(fixture: &str) {
     fn mutate(value: &Value, at: &mut usize, with: &Value) -> Value {
         if *at == 0 {
             *at = usize::MAX;
@@ -660,18 +659,23 @@ fn damaged_files_never_panic() {
         Value::Array(vec![Value::Null, Value::from("y"), Value::Array(vec![])]),
         json::parse(r#"{"key":{},"item":[{}],"raw":5}"#).unwrap(),
     ];
-    for fixture in [SHOP, STAGING] {
-        let doc = json::parse(fixture).unwrap();
-        for with in &replacements {
-            for position in 0.. {
-                let mut at = position;
-                let damaged = mutate(&doc, &mut at, with);
-                if at != usize::MAX {
-                    break;
-                }
-                let _ = read(&[&json::stringify(&damaged)]);
+    let doc = json::parse(fixture).unwrap();
+    for with in &replacements {
+        for position in 0.. {
+            let mut at = position;
+            let damaged = mutate(&doc, &mut at, with);
+            if at != usize::MAX {
+                break;
             }
+            let _ = read(&[&json::stringify(&damaged)]);
         }
+    }
+}
+
+#[test]
+fn damaged_files_never_panic() {
+    for fixture in [SHOP, STAGING] {
+        damage(fixture);
         for end in (0..fixture.len())
             .step_by(97)
             .filter(|&i| fixture.is_char_boundary(i))
@@ -821,6 +825,7 @@ mod secret_names {
     #[test]
     fn values_that_reveal_nothing_are_not_secrets() {
         assert!(looks_secret("api_key", "abc"));
+        assert!(looks_secret("db.pass", "abc"));
         for (name, value) in [
             ("api_key", ""),
             ("api_key", " {{k}} "),

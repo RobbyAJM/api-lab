@@ -7,24 +7,32 @@ mod api_lab;
 pub mod detect;
 pub mod export;
 mod hints;
+mod insomnia;
+mod insomnia_text;
+mod insomnia_v4;
 pub mod model;
 mod postman;
 mod postman_write;
 pub mod prepare;
+mod reader;
 pub mod report;
 pub mod request;
 pub mod saved;
 pub mod scripts;
 pub mod secrets;
 mod variables;
+mod yaml;
 
 #[cfg(test)]
 mod export_tests;
+#[cfg(test)]
+mod insomnia_tests;
 #[cfg(test)]
 mod tests;
 
 use serde::{Deserialize, Serialize};
 
+use crate::js::json::Value;
 use detect::Format;
 use model::{Bundle, Place, Report, Warning};
 
@@ -112,6 +120,16 @@ fn read_file(
             bundle.collections.extend(read.collections);
             bundle.environments.extend(read.environments);
         }
+        Format::Insomnia5 | Format::Insomnia4 => {
+            let mut to = insomnia::Target {
+                bundle,
+                loose,
+                report,
+            };
+            let counts = read_insomnia(format, &doc, &mut to)?;
+            summary.requests = counts.requests;
+            summary.variables = counts.variables;
+        }
         Format::PostmanCollection21 | Format::PostmanCollection20 => {
             let index = bundle.collections.len();
             report.place.collection = Some(index);
@@ -134,4 +152,33 @@ fn read_file(
         }
     }
     Ok(())
+}
+
+fn read_insomnia(
+    format: Format,
+    doc: &Value,
+    to: &mut insomnia::Target<'_>,
+) -> Result<insomnia::Counts, String> {
+    if format == Format::Insomnia5 {
+        let kind = doc.get("type").and_then(Value::as_str).unwrap_or_default();
+        return Ok(if insomnia::check_type(kind)? {
+            insomnia::read_environments(doc, to)
+        } else {
+            insomnia::read_collection(doc, to)
+        });
+    }
+    let (docs, unreachable) = insomnia_v4::to_v5(doc);
+    let mut total = insomnia::Counts::default();
+    for doc in &docs {
+        let counts = insomnia::read_collection(doc, to);
+        total.requests += counts.requests;
+        total.variables += counts.variables;
+    }
+    if unreachable > 0 {
+        to.report.lost(
+            "item_unreadable",
+            format!("{unreachable} entries are in no reachable folder and were left out."),
+        );
+    }
+    Ok(total)
 }

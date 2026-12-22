@@ -140,7 +140,7 @@ Mostly. The common `pm.*` calls (`pm.test`, `pm.expect`, `pm.environment`, `pm.v
 Yes. **Export…** in the menu of a collection or folder, and **Export** on the environments page, save API Lab JSON (everything, for backups and git) or Postman v2.1 (HTTP requests). Secrets are left blank unless you include them, and Local values are never exported ([details](docs/migrating-from-postman.md#back-to-postman)).
 
 ### Can I import a Postman, Insomnia or Bruno collection?
-Postman: yes. **Import** in the sidebar reads Postman collections (v2.1 and v2.0), environments and globals, and lists everything it could not carry over ([details](docs/migrating-from-postman.md#bring-your-requests-over)). Insomnia and Bruno files can't be imported yet. You can also paste cURL commands, or generate a whole collection from an OpenAPI/Swagger spec or a gRPC reflection endpoint.
+Postman: yes. **Import** in the sidebar reads Postman collections (v2.1 and v2.0), environments and globals, and lists everything it could not carry over ([details](docs/migrating-from-postman.md#bring-your-requests-over)). Insomnia: yes, from v5 (`.yaml`) and v4 (JSON) exports ([details](docs/comparisons/insomnia-alternative.md#moving-from-insomnia)). Bruno files can't be imported yet. You can also paste cURL commands, or generate a whole collection from an OpenAPI/Swagger spec or a gRPC reflection endpoint.
 
 ### Does API Lab work offline?
 Your requests go straight from your machine to your APIs. Collections and environments are stored on the sync server, so the app needs that server to be reachable. It can run on `localhost` on the same machine.

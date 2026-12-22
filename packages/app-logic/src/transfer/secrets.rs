@@ -24,11 +24,13 @@ pub fn is_template_only(text: &str) -> bool {
 }
 
 /// Whether a variable holds a secret, judging by its name: not when the value is empty,
-/// another variable, an address, a number or a boolean.
+/// another variable, an address, a number or a boolean. Nested values have names such as
+/// `db.pass`, so the last part counts by itself too.
 #[must_use]
 pub fn looks_secret(name: &str, value: &str) -> bool {
     let value = value.trim();
-    is_sensitive_name(name)
+    let last = name.rsplit('.').next().unwrap_or(name);
+    (is_sensitive_name(name) || is_sensitive_name(last))
         && literal(value).is_some()
         && !value.contains("://")
         && value.parse::<f64>().is_err()

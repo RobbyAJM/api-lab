@@ -218,7 +218,7 @@ const ImportDialog: React.FC = () => {
               <button type="button" onClick={() => inputRef.current?.click()} disabled={!!busy} className={buttonCls}>
                 Choose files
               </button>
-              <span>{dragging ? 'Drop to add the files' : 'or drop them here: API Lab files, Postman collections (v2.1, v2.0), environments and globals'}</span>
+              <span>{dragging ? 'Drop to add the files' : 'or drop them here: files from API Lab, Postman (v2.1, v2.0) or Insomnia (v5, v4)'}</span>
               <input
                 ref={inputRef}
                 type="file"

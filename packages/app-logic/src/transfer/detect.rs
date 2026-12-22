@@ -1,5 +1,6 @@
 //! Tells what kind of file the user picked.
 
+use super::yaml;
 use crate::js::json::{self, Value};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -10,6 +11,8 @@ pub enum Format {
     PostmanCollection20,
     PostmanEnvironment,
     PostmanGlobals,
+    Insomnia5,
+    Insomnia4,
 }
 
 impl Format {
@@ -21,12 +24,14 @@ impl Format {
             Format::PostmanCollection20 => "Postman v2.0",
             Format::PostmanEnvironment => "Postman environment",
             Format::PostmanGlobals => "Postman globals",
+            Format::Insomnia5 => "Insomnia v5",
+            Format::Insomnia4 => "Insomnia v4",
         }
     }
 }
 
 const SUPPORTED: &str =
-    "API Lab imports its own files, Postman collections (v2.1 and v2.0) and Postman environments.";
+    "API Lab imports its own files, Postman collections (v2.1 and v2.0) and environments, and Insomnia exports (v5 and v4).";
 
 /// The format of a file and its parsed content.
 ///
@@ -39,6 +44,9 @@ pub fn detect(text: &str) -> Result<(Format, Value), String> {
         return Err("The file is empty.".to_owned());
     }
     if !text.starts_with(['{', '[']) {
+        if is_insomnia(text) {
+            return Ok((Format::Insomnia5, yaml::parse(text)?));
+        }
         return Err(not_json(text));
     }
     let doc =
@@ -82,6 +90,24 @@ fn classify(doc: &Value) -> Result<Format, String> {
             Format::PostmanEnvironment
         });
     }
+    if doc
+        .get("type")
+        .and_then(Value::as_str)
+        .is_some_and(|t| t.contains("insomnia"))
+    {
+        return Ok(Format::Insomnia5);
+    }
+    if has("__export_format") {
+        let version = doc.get("__export_format").and_then(Value::as_f64);
+        return if is_list("resources") && matches!(version, Some(3.0 | 4.0)) {
+            Ok(Format::Insomnia4)
+        } else {
+            Err(
+                "This Insomnia export version is not supported. Export the collection as v5 or v4."
+                    .to_owned(),
+            )
+        };
+    }
     if is_list("requests") && (is_list("order") || is_list("folders")) {
         return Err(
             "This is a Postman v1 collection. Export the collection as v2.1 JSON.".to_owned(),
@@ -98,6 +124,12 @@ fn classify(doc: &Value) -> Result<Format, String> {
     Err(format!("Unknown file. {SUPPORTED}"))
 }
 
+/// Insomnia v5 files name their type at the top level.
+fn is_insomnia(text: &str) -> bool {
+    text.lines()
+        .any(|l| l.starts_with("type:") && l.contains("insomnia"))
+}
+
 /// Why a file that is not JSON cannot be read.
 fn not_json(text: &str) -> String {
     let line = |start: &str| {
@@ -111,5 +143,5 @@ fn not_json(text: &str) -> String {
     if line("$kind:") {
         return "This is a Postman v3 collection. Export this collection as v2.1 JSON.".to_owned();
     }
-    format!("The file is not JSON. {SUPPORTED}")
+    format!("Unknown file. {SUPPORTED}")
 }
