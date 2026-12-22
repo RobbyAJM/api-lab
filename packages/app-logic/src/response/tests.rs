@@ -145,25 +145,6 @@ fn friendly_errors_fall_back_to_the_first_line() {
 }
 
 #[test]
-fn variables_substitute_with_a_case_insensitive_fallback() {
-    let vars = json(r#"{"NUCONNECTOR_GRPC_URL":"127.0.0.1:3100","ApiKey":"secret_123","n":5}"#);
-    let sub = |text: &str| substitute_variables(text, Some(&vars));
-    assert_eq!(sub("{{NUCONNECTOR_GRPC_URL}}"), "127.0.0.1:3100");
-    assert_eq!(
-        sub("http://{{nuconnector_grpc_url}}/api"),
-        "http://127.0.0.1:3100/api"
-    );
-    assert_eq!(sub("Bearer {{ apikey }}"), "Bearer secret_123");
-    assert_eq!(sub("{{\u{a0}ApiKey\t}}"), "secret_123");
-    assert_eq!(sub("{{MISSING_VAR}}"), "{{MISSING_VAR}}");
-    assert_eq!(sub("{{n}}"), "5");
-    assert_eq!(sub("{{{ApiKey}}}"), "{secret_123}");
-    assert_eq!(sub("{{a b}} {{}} {{ApiKey"), "{{a b}} {{}} {{ApiKey");
-    assert_eq!(substitute_variables("{{x}}", None), "{{x}}");
-    assert_eq!(substitute_variables("{{x}}", Some(&json("{}"))), "{{x}}");
-}
-
-#[test]
 fn addresses_from_transport_errors() {
     let raw = r#"failed to connect to gRPC server: transport error (ConnectError("tcp connect error", 127.0.0.1:3100, Os { code: 10061 }))"#;
     assert_eq!(address_from_error(raw).as_deref(), Some("127.0.0.1:3100"));

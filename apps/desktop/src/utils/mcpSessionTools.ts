@@ -40,8 +40,8 @@ import {
   grpcProtocol,
   requestScriptsFromConfig,
   runRequestPipeline,
-  substituteDeep,
 } from './requestPipeline.ts';
+import { freezeBuiltins, substituteDeep } from './template.ts';
 
 // ------------------------------------------------------------------------------ ring buffer
 
@@ -609,7 +609,7 @@ export function createSessionTools(deps: SessionToolDeps): McpToolDefinition[] {
               throw new Error('payload is not valid JSON.');
             }
           }
-          resolved = substituteDeep(message, s.variables);
+          resolved = substituteDeep(freezeBuiltins(message, s.variables), s.variables);
           try {
             await deps.sendGrpcStreamMessage(s.id, resolved);
           } catch (err) {

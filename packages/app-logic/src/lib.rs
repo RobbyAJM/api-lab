@@ -15,6 +15,7 @@ pub mod script_chain;
 pub mod sidebar;
 pub mod sync;
 pub mod url_query;
+pub mod variables;
 pub mod workflow;
 
 #[cfg(target_arch = "wasm32")]

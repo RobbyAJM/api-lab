@@ -125,7 +125,7 @@ describe('pm.workflow.variables', () => {
     assert.deepEqual(workflowUpdates, { ITERATION: '8' });
   });
 
-  it('workflow hook scripts expand nested values in get and replaceIn; plain sends do not', async () => {
+  it('workflow and plain-send scripts expand nested values in get and replaceIn', async () => {
     const req = { url: '', method: 'GET', headers: {} };
     const vars = { ITERATION: '7', EMAIL: 'qa_{{ITERATION}}@mail.test' };
     const script = `
@@ -146,8 +146,8 @@ describe('pm.workflow.variables', () => {
 
     const plain = await runBeforeHook(script, req, vars);
     assert.equal(plain.error, undefined);
-    assert.equal(plain.variables.a, 'qa_{{ITERATION}}@mail.test');
-    assert.equal(plain.variables.c, 'to=qa_{{ITERATION}}@mail.test');
+    assert.equal(plain.variables.a, 'qa_7@mail.test');
+    assert.equal(plain.variables.c, 'to=qa_7@mail.test');
   });
 
   it('workflow replaceIn and form fields read variables named trigger / prev', async () => {

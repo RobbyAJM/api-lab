@@ -1,0 +1,8 @@
+[package]
+name = "template"
+version.workspace = true
+edition.workspace = true
+description = "The {{variable}} scanner and resolver shared by the native sender and the desktop UI."
+
+# Dependency-free: rust-core (native) and app-logic (WebAssembly) both build on it.
+[dependencies]

@@ -87,7 +87,7 @@ const query = pm.request.url.query;
 const resolve = (text) => {
   const once = pm.variables.replaceIn(text ?? "");
   // The sender substitutes {{variables}} once more in what we send, so a value that would
-  // still change (a variable holding another {{placeholder}}) could not match the signature.
+  // still change (a variable that refers to itself) could not match the signature.
   if (pm.variables.replaceIn(once) !== once) {
     throw new Error("Query value " + JSON.stringify(text) + " resolves to another {{placeholder}}; it cannot be signed");
   }

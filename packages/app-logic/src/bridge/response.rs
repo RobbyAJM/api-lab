@@ -1,5 +1,5 @@
-//! The response viewer: sizes, times, status badges, friendly errors, `{{VAR}}`
-//! substitution and the copied trace.
+//! The response viewer: sizes, times, status badges, friendly errors and
+//! the copied trace.
 
 use serde::Deserialize;
 
@@ -58,15 +58,6 @@ pub fn response_grpc_status_label(code: f64, raw_message: &str) -> String {
 pub fn response_friendly_error(error: &str, status_code: Option<f64>) -> String {
     let code = status_code.map(Value::Number);
     ok(&response::friendly_error(error, code.as_ref()))
-}
-
-/// `variables_json`: an object of name → value, or `null`.
-#[must_use]
-pub fn response_substitute_variables(text: &str, variables_json: &str) -> String {
-    respond(
-        input::<Value>(variables_json, "variables")
-            .map(|vars| response::substitute_variables(text, Some(&vars))),
-    )
 }
 
 #[must_use]
@@ -184,18 +175,6 @@ mod tests {
         assert_eq!(
             friendly["value"],
             serde_json::json!({"title": "Execution Error", "summary": "boom"})
-        );
-        assert_eq!(
-            parsed(&response_substitute_variables("{{a}}", r#"{"A":"1"}"#))["value"],
-            "1"
-        );
-        assert_eq!(
-            parsed(&response_substitute_variables("{{a}}", "null"))["value"],
-            "{{a}}"
-        );
-        assert_eq!(
-            parsed(&response_substitute_variables("x", "{"))["ok"],
-            false
         );
         assert_eq!(
             parsed(&response_address_from_error("no address"))["value"],

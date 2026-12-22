@@ -5,11 +5,7 @@ import type {
   GrpcExecutionRequest,
 } from '@api-lab/api-types';
 import { applyInheritedHttpAuth, applyInheritedGrpcAuth } from './authInheritance.ts';
-
-function substitute(val: string, vars?: Record<string, string>): string {
-  if (!val || !vars) return val;
-  return val.replace(/\{\{([A-Za-z0-9_]+)\}\}/g, (_, key) => vars[key] ?? `{{${key}}}`);
-}
+import { substituteTemplate as substitute } from './template.ts';
 
 /**
  * Injects enabled collection-level headers into the request header dictionary

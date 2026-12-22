@@ -17,6 +17,7 @@ import {
 } from '../../utils/overlayMotion';
 import type { VariableResponse } from '@api-lab/api-types';
 import type { VariableSource } from '../../utils/variableHighlight';
+import { builtinVariables } from '../../utils/template';
 import { useWorkflowVariableContext } from './WorkflowVariableContext';
 import {
   Lock,
@@ -69,8 +70,12 @@ export const VariableHoverCard: React.FC<VariableHoverCardProps> = ({
       })
     : undefined;
 
+  const builtin = builtinVariables().get(varName);
+
   const cardWidth = 290;
-  const cardHeight = workflowVar
+  const cardHeight = builtin
+    ? 80
+    : workflowVar
     ? resolvedPreview !== undefined ? 144 : 120
     : meta.exists ? (meta.isLocal ? 150 : 130) : 110;
 
@@ -154,7 +159,9 @@ export const VariableHoverCard: React.FC<VariableHoverCardProps> = ({
           )}
         </div>
 
-        {workflowVar ? (
+        {builtin ? (
+          <span className="text-zinc-400 text-[10px] font-mono flex-shrink-0">built-in</span>
+        ) : workflowVar ? (
           <span className="text-zinc-400 text-[10px] font-mono flex-shrink-0">
             {workflowVar.type}
           </span>
@@ -167,7 +174,9 @@ export const VariableHoverCard: React.FC<VariableHoverCardProps> = ({
         )}
       </div>
 
-      {workflowVar ? (
+      {builtin ? (
+        <div className="p-2.5 text-[10px] text-zinc-400">{builtin}. Each use gets its own value on every send.</div>
+      ) : workflowVar ? (
         <div className="p-2.5 space-y-1.5">
           <div className="text-[10px] text-zinc-400">{describeWorkflowVariableSource(workflowVar)}</div>
           <div className="flex items-center justify-between bg-zinc-900/80 border border-zinc-800/80 rounded px-2 py-1 font-mono text-[11px] text-zinc-200">

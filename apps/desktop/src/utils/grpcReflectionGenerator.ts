@@ -5,6 +5,7 @@ import type {
   GrpcSamplePayloadResponse,
   GrpcServiceSummary,
 } from '@api-lab/api-types';
+import { substituteTemplate, templateTokens } from './template.ts';
 
 export interface PlannedEndpoint {
   name: string;
@@ -76,13 +77,13 @@ export function splitServiceName(serviceName: string): string[] {
  * Defaults to true for remote domain names (e.g. grpcb.in:9001), https, and :443.
  */
 export function shouldAutoDetectTls(addr: string, variables?: Record<string, string>): boolean {
-  let clean = (addr || '').trim().toLowerCase();
+  let clean = (addr || '').trim();
   if (variables) {
-    clean = clean.replace(/\{\{([A-Za-z0-9_]+)\}\}/g, (_, key) => {
-      const val = variables[key] ?? variables[key.toLowerCase()] ?? variables[key.toUpperCase()];
-      return (val || '').trim().toLowerCase();
-    });
+    clean = substituteTemplate(clean, variables);
+    // An unknown variable says nothing about the host.
+    for (const token of templateTokens(clean).reverse()) clean = clean.slice(0, token.start) + clean.slice(token.end);
   }
+  clean = clean.trim().toLowerCase();
   if (clean.startsWith('https://') || clean.startsWith('grpcs://') || clean.endsWith(':443')) {
     return true;
   }

@@ -6,6 +6,8 @@
  * pipeline is exactly what the script left behind.
  */
 
+import { replaceInTemplate } from './template.ts';
+
 /** Body types the HTTP runner understands (mirrors `HttpBodyType` in `httpRequest.ts`). */
 export type ScriptHttpBodyType = 'none' | 'json' | 'text' | 'form' | 'multipart' | 'binary';
 
@@ -34,20 +36,14 @@ export interface ScriptGrpcRequestShape {
 // ---------------------------------------------------------------------------
 
 /**
- * `pm.variables.replaceIn(text)`: resolves `{{NAME}}` with the same rules as the native
- * sender (`rust-core` `substitute_variables`): names are `[A-Za-z0-9_]+` with no spaces,
- * looked up exactly, then lower-cased, then upper-cased. Unknown names are left as-is
- * (Postman behaviour) instead of failing like the sender does. Objects are JSON-encoded first.
+ * `pm.variables.replaceIn(text)`: resolves `{{NAME}}` and built-ins (`{{$guid}}`) with the
+ * native sender's rules. Unknown names are left as-is (Postman behaviour) instead of failing
+ * like the sender does. Objects are JSON-encoded first.
  */
 export function replaceVariablesLikeSender(text: unknown, variables: Record<string, string>): string {
   const source =
     typeof text === 'string' ? text : text === undefined || text === null ? '' : typeof text === 'object' ? JSON.stringify(text) : String(text);
-  return source.replace(/\{\{([A-Za-z0-9_]+)\}\}/g, (match, key: string) => {
-    for (const candidate of [key, key.toLowerCase(), key.toUpperCase()]) {
-      if (Object.prototype.hasOwnProperty.call(variables, candidate)) return String(variables[candidate]);
-    }
-    return match;
-  });
+  return replaceInTemplate(source, variables);
 }
 
 // ---------------------------------------------------------------------------

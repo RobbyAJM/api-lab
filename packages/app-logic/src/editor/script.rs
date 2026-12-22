@@ -111,7 +111,7 @@ fn variable_store(root: &str, scope: &str) -> Vec<Entry> {
         e(format!("{root}.set"), Method, "set(key: string, value: any): void", format!("Writes a variable as a string; persisted to the {scope}."), ALL),
         e(format!("{root}.has"), Method, "has(key: string): boolean", "True when the variable is defined.", ALL),
         e(format!("{root}.toObject"), Method, "toObject(): Record<string, string>", "Copy of every variable as a plain object.", ALL),
-        e(format!("{root}.replaceIn"), Method, "replaceIn(text: string): string", "Resolves {{NAME}} like the sender does (workflow runs also resolve references nested in values); unknown names stay as-is. Use before encrypting a body.", HOOK),
+        e(format!("{root}.replaceIn"), Method, "replaceIn(text: string): string", "Resolves {{NAME}} and built-ins such as {{$guid}} like the sender does; unknown names stay as-is. Use before encrypting a body.", HOOK),
     ]
 }
 
@@ -401,6 +401,14 @@ fn build_catalog() -> Vec<Entry> {
         ALL,
     ));
     out.extend(variable_store("pm.environment", "active environment"));
+    out.push(e(
+        "pm.collectionVariables",
+        Namespace,
+        "pm.collectionVariables",
+        "Same as pm.environment (Postman name).",
+        ALL,
+    ));
+    out.extend(variable_store("pm.collectionVariables", "active environment"));
     out.push(e(
         "pm.workflow",
         Namespace,
@@ -1492,7 +1500,7 @@ impl Back<'_> {
     }
 }
 
-/// `pm.environment.get(`, `pm.variables.set (`, `pm.workflow.variables.has(` … with only
+/// `pm.environment.get(`, `pm.collectionVariables.get(`, `pm.variables.set (`, `pm.workflow.variables.has(` … with only
 /// whitespace after the `(`: the string being typed is a variable name.
 fn is_variable_argument(units: &[u16]) -> bool {
     let mut b = Back {
@@ -1512,7 +1520,7 @@ fn is_variable_argument(units: &[u16]) -> bool {
         return false;
     }
     b.spaces();
-    if b.word("environment") {
+    if b.word("environment") || b.word("collectionVariables") {
         b.spaces();
         return b.word(".") && {
             b.spaces();

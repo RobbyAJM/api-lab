@@ -86,22 +86,7 @@ import {
   getAuthHeaderRow,
 } from '../../utils/folderSettings';
 import { effectiveValue, NO_VARIABLES } from '../../utils/variableResolution';
-
-function substituteVars(obj: any, vars: Record<string, string>): any {
-  if (!obj || !vars) return obj;
-  if (typeof obj === 'string') {
-    return obj.replace(/\{\{([A-Za-z0-9_]+)\}\}/g, (_, k) => vars[k] ?? vars[k.toLowerCase()] ?? vars[k.toUpperCase()] ?? `{{${k}}}`);
-  }
-  if (Array.isArray(obj)) return obj.map((i) => substituteVars(i, vars));
-  if (typeof obj === 'object') {
-    const res: any = {};
-    for (const [k, v] of Object.entries(obj)) {
-      res[k] = substituteVars(v, vars);
-    }
-    return res;
-  }
-  return obj;
-}
+import { freezeBuiltins, substituteDeep } from '../../utils/template';
 
 export const GrpcRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }) => {
   const queryClient = useQueryClient();
@@ -1068,13 +1053,13 @@ export const GrpcRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
       }
 
       let finalReq = applyCollectionSettingsToGrpc(
-        beforeResult.request,
+        freezeBuiltins(beforeResult.request, beforeResult.variables),
         mergeFolderSettings(currentColl?.settings, sendFolders, endpoint.folder_id),
         beforeResult.variables
       );
 
       if (auth.auth_type === 'bearer' && auth.token) {
-        const token = substituteVars(auth.token.trim(), beforeResult.variables);
+        const token = substituteDeep(auth.token.trim(), beforeResult.variables);
         finalReq = {
           ...finalReq,
           metadata: {
@@ -1083,8 +1068,8 @@ export const GrpcRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
           },
         };
       } else if (auth.auth_type === 'custom' && auth.header_name && auth.header_value) {
-        const headerName = substituteVars(auth.header_name.trim(), beforeResult.variables);
-        const headerVal = substituteVars(auth.header_value.trim(), beforeResult.variables);
+        const headerName = substituteDeep(auth.header_name.trim(), beforeResult.variables);
+        const headerVal = substituteDeep(auth.header_value.trim(), beforeResult.variables);
         finalReq = {
           ...finalReq,
           metadata: {
@@ -1094,8 +1079,10 @@ export const GrpcRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
         };
       }
 
-      const streamResolvedAddress = substituteVars(finalReq.server_address, beforeResult.variables);
-      const streamResolvedMetadata = substituteVars(finalReq.metadata, beforeResult.variables);
+      // Built-ins get their values once, so the request shown is the one sent.
+      finalReq = freezeBuiltins(finalReq, beforeResult.variables);
+      const streamResolvedAddress = substituteDeep(finalReq.server_address, beforeResult.variables);
+      const streamResolvedMetadata = substituteDeep(finalReq.metadata, beforeResult.variables);
 
       streamSent = {
         timestamp: new Date().toISOString(),
@@ -1175,7 +1162,7 @@ export const GrpcRequestEditor: React.FC<{ endpoint: Endpoint }> = ({ endpoint }
       return;
     }
     const currentVars = await resolveVariables();
-    const finalPayload = substituteVars(parsedPayload, currentVars);
+    const finalPayload = substituteDeep(freezeBuiltins(parsedPayload, currentVars), currentVars);
     try {
       await sendNativeGrpcStreamMessage(activeStreamId, finalPayload);
       addStreamMessage(finalPayload, 'out');

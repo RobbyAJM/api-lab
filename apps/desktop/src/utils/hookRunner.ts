@@ -7,6 +7,7 @@ import {
   normalizeResponseBody,
   replaceVariablesLikeSender,
 } from './scriptMessageApi.ts';
+import { readVariable } from './template.ts';
 
 export interface HookTestResult {
   name: string;
@@ -628,12 +629,12 @@ function buildPmContext(
     currentAssertionCount++;
   };
 
-  // Workflow runs interpolate requests with nested `{{var}}` expansion, so script reads and
-  // replaceIn match that there. Plain sends keep the native sender's single pass.
+  // Reads and replaceIn give what the request will be sent with. Workflow runs also know
+  // `{{var.NAME}}` and `{{env.NAME}}`.
   const isWorkflow = workflowUpdates !== undefined;
   const getVariable = isWorkflow
     ? (key: string) => readExpandedVariable(varMap, key)
-    : (key: string) => varMap[key];
+    : (key: string) => readVariable(key, varMap);
   const replaceIn = isWorkflow
     ? (text: unknown) => replaceWorkflowVariablesIn(text, varMap)
     : (text: unknown) => replaceVariablesLikeSender(text, varMap);
@@ -682,6 +683,8 @@ function buildPmContext(
   const pm = {
     variables: pmVariables,
     environment: pmEnvironment,
+    // Collections imported from Postman keep their variables in the environment.
+    collectionVariables: pmEnvironment,
     request: pmRequest,
     response: pmResponse,
     context,

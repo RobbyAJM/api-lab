@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { GrpcExecutionRequest, HttpExecutionRequest, HttpExecutionResponse } from '@api-lab/api-types';
 import {
+  adHocVariables,
   applyHttpOverrides,
   assertSameDestination,
   createExecTools,
@@ -798,4 +799,17 @@ test('a saved target that resolves to no destination fails closed', async () => 
   const out = await ok(deps, 'send_endpoint', { endpoint_id: 'broken' });
   assert.equal(out.outcome, 'failed');
   assert.equal(httpCalls.length, 0);
+});
+
+test('variables inside other variables: secrets stay hidden and saved hosts stay put', async () => {
+  const env = {
+    id: 'env1',
+    variables: { url: 'https://{{host}}', host: 'a.test', token: 'abc-{{part}}', part: 'xyz-123', link: 'k={{API_KEY}}', API_KEY: 's3cret-value' },
+    maskedKeys: new Set(['token', 'API_KEY']),
+  };
+  assert.ok(secretValues(env.maskedKeys, env.variables).includes('abc-xyz-123'), 'hidden as sent');
+  assert.throws(() => adHocVariables(env, { url: 'https://b.test/?{{link}}' }), /API_KEY/);
+  const resolve = (t: string, v: Record<string, string>) => httpOrigin(t, v);
+  assert.deepEqual(savedTargetDestinations('{{url}}/x', env.variables, { ...env.variables, host: 'b.test' }, resolve), ['https://a.test']);
+  assert.deepEqual(unresolvedVariables('{{$guid}} {{ base-url }} {{$nope}}'), ['base-url', '$nope']);
 });

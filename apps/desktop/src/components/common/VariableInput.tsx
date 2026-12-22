@@ -7,6 +7,7 @@ import { tokenizeVariables, getVariableTokenClassName, type VariableSource } fro
 import { findHoveredVariableToken, createHoverTimerController, type BoundingBox } from '../../utils/variableHover';
 import { VariableHoverCard } from './VariableHoverCard';
 import { useWorkflowVariableContext } from './WorkflowVariableContext';
+import { builtinVariables, OPEN_TEMPLATE_RE } from '../../utils/template';
 import { withExtraVariableKeys } from '../../utils/variableResolution';
 import { CompletionMenu } from './CompletionMenu';
 import { filterCompletionItems, type CompletionItem } from '../../utils/specCompletion';
@@ -104,11 +105,14 @@ export const VariableInput: React.FC<VariableInputProps> = ({
   }
 
   function updateCompletion(nextValue: string, cursor: number) {
-    const varMatch = nextValue.slice(0, cursor).match(/\{\{([A-Za-z0-9_]*)$/);
+    const varMatch = nextValue.slice(0, cursor).match(OPEN_TEMPLATE_RE);
     if (varMatch) {
       const query = varMatch[1];
       const items = filterCompletionItems(
-        getVariableNames().map((name) => ({ label: name, kind: 'variable' as const, detail: 'variable' })),
+        [
+          ...getVariableNames().map((name) => ({ label: name, kind: 'variable' as const, detail: 'variable' })),
+          ...[...builtinVariables()].map(([name, detail]) => ({ label: name, kind: 'variable' as const, detail })),
+        ],
         query
       );
       setCompletionState(

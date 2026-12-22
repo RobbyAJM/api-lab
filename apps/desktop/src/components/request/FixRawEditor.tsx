@@ -28,6 +28,7 @@ import {
   findHoveredVariableToken,
   type BoundingBox,
 } from '../../utils/variableHover';
+import { builtinVariables, OPEN_TEMPLATE_RE } from '../../utils/template';
 import { VariableHoverCard } from '../common/VariableHoverCard';
 
 export interface FixRawEditorProps {
@@ -116,6 +117,7 @@ export const FixRawEditor: React.FC<FixRawEditorProps> = ({
       for (const key of Object.keys(effectiveVars)) names.add(key);
     }
     for (const item of envVars) names.add(item.key);
+    for (const name of builtinVariables().keys()) names.add(name);
     return Array.from(names);
   }, [effectiveVars, envVars]);
 
@@ -173,7 +175,7 @@ export const FixRawEditor: React.FC<FixRawEditorProps> = ({
   }
 
   function updateVariableCompletion(nextValue: string, cursor: number) {
-    const match = nextValue.slice(0, cursor).match(/\{\{([A-Za-z0-9_]*)$/);
+    const match = nextValue.slice(0, cursor).match(OPEN_TEMPLATE_RE);
     if (!match) {
       setCompletion(null);
       return;

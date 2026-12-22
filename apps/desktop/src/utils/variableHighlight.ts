@@ -1,5 +1,6 @@
 import type { VariableResponse } from '@api-lab/api-types';
 import { effectiveValue } from './variableResolution.ts';
+import { builtinVariables, TEMPLATE_PATTERN, templateTokens } from './template.ts';
 
 export interface VariableToken {
   text: string;
@@ -17,7 +18,14 @@ export type VariableSource =
   | null
   | undefined;
 
+const JSON_TOKEN_SOURCE = [
+  String.raw`("(\\u[a-zA-Z0-9]{4}|\\[^u]|[^\\"])*"(\s*:)?|\/\/.*|\/\*.*?\*\/`,
+  TEMPLATE_PATTERN.replace('(', '(?:'),
+  String.raw`\b(true|false|null)\b|-?\d+(?:\.\d*)?(?:[eE][+\-]?\d+)?|[{}[\],:])`,
+].join('|');
+
 function hasVariable(name: string, env?: VariableSource): { exists: boolean; value?: string } {
+  if (name.startsWith('$')) return { exists: builtinVariables().has(name) };
   if (!env) {
     return { exists: false };
   }
@@ -44,31 +52,27 @@ function hasVariable(name: string, env?: VariableSource): { exists: boolean; val
 export function tokenizeVariables(text: string, env?: VariableSource): VariableToken[] {
   if (!text) return [];
 
-  const regex = /\{\{([A-Za-z0-9_]+)\}\}/g;
   const tokens: VariableToken[] = [];
   let lastIndex = 0;
-  let match: RegExpExecArray | null;
 
-  while ((match = regex.exec(text)) !== null) {
-    if (match.index > lastIndex) {
+  for (const { start, end, name } of templateTokens(text)) {
+    if (start > lastIndex) {
       tokens.push({
-        text: text.substring(lastIndex, match.index),
+        text: text.substring(lastIndex, start),
         isVariable: false,
       });
     }
 
-    const varName = match[1];
-    const { exists, value } = hasVariable(varName, env);
-
+    const { exists, value } = hasVariable(name, env);
     tokens.push({
-      text: match[0],
+      text: text.substring(start, end),
       isVariable: true,
-      name: varName,
+      name,
       isDefined: exists,
       value,
     });
 
-    lastIndex = regex.lastIndex;
+    lastIndex = end;
   }
 
   if (lastIndex < text.length) {
@@ -93,8 +97,7 @@ export interface JsonSyntaxToken {
  * down so embedded `{{VAR}}` templates are highlighted distinctly as defined/undefined.
  */
 export function tokenizeJsonLine(line: string, env?: VariableSource): JsonSyntaxToken[] {
-  const mainRegex =
-    /("(\\u[a-zA-Z0-9]{4}|\\[^u]|[^\\"])*"(\s*:)?|\/\/.*|\/\*.*?\*\/|\{\{[A-Za-z0-9_]+\}\}|\b(true|false|null)\b|-?\d+(?:\.\d*)?(?:[eE][+\-]?\d+)?|[{}[\],:])/g;
+  const mainRegex = new RegExp(JSON_TOKEN_SOURCE, 'g');
 
   const tokens: JsonSyntaxToken[] = [];
   let lastIndex = 0;
@@ -116,7 +119,7 @@ export function tokenizeJsonLine(line: string, env?: VariableSource): JsonSyntax
         text: raw,
       });
     } else if (raw.startsWith('{{') && raw.endsWith('}}')) {
-      const varName = raw.slice(2, -2);
+      const varName = raw.slice(2, -2).trim();
       const { exists } = hasVariable(varName, env);
       tokens.push({
         type: 'variable',
@@ -132,28 +135,25 @@ export function tokenizeJsonLine(line: string, env?: VariableSource): JsonSyntax
       });
     } else if (raw.startsWith('"')) {
       // String literal: check if it embeds {{VAR}}
-      const varInsideRegex = /\{\{([A-Za-z0-9_]+)\}\}/g;
-      if (varInsideRegex.test(raw)) {
-        varInsideRegex.lastIndex = 0;
+      const inner = templateTokens(raw);
+      if (inner.length > 0) {
         let strLast = 0;
-        let innerMatch: RegExpExecArray | null;
 
-        while ((innerMatch = varInsideRegex.exec(raw)) !== null) {
-          if (innerMatch.index > strLast) {
+        for (const { start, end, name } of inner) {
+          if (start > strLast) {
             tokens.push({
               type: 'string',
-              text: raw.substring(strLast, innerMatch.index),
+              text: raw.substring(strLast, start),
             });
           }
-          const innerName = innerMatch[1];
-          const { exists } = hasVariable(innerName, env);
+          const { exists } = hasVariable(name, env);
           tokens.push({
             type: 'variable',
-            text: innerMatch[0],
-            varName: innerName,
+            text: raw.substring(start, end),
+            varName: name,
             isDefined: exists,
           });
-          strLast = varInsideRegex.lastIndex;
+          strLast = end;
         }
 
         if (strLast < raw.length) {

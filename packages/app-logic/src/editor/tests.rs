@@ -1005,6 +1005,10 @@ mod script_completion {
             labels_with("pm . workflow . variables . has ( `|", "any", &["x"]).unwrap(),
             ["x"]
         );
+        assert_eq!(
+            labels_with("pm.collectionVariables.get('|", "http-pre", &vars).unwrap(),
+            ["API_KEY", "AUTH_TOKEN", "BASE_URL"]
+        );
         assert_eq!(labels_with("console.log('|')", "http-pre", &vars), None);
         assert_eq!(
             labels_with("xpm.environment.get('|')", "http-pre", &vars),

@@ -13,6 +13,24 @@ Importing Postman collection files isn't supported yet. These are the quickest r
 | A gRPC service with reflection | Create a **reflection folder** from the server address. Every method is generated. |
 | Environments | Create an environment and use **bulk edit** to paste `KEY=value` lines. |
 
+## Variables
+
+`{{NAME}}` works in URLs, params, headers, bodies, auth, gRPC and FIX, as in Postman:
+
+- Names can contain letters, digits, `_`, `.` and `-`, with optional spaces inside the braces: `{{base-url}}`, `{{ user.id }}`. The exact name is used first, then the same name in another case.
+- A value can contain other variables (`baseUrl` = `https://{{host}}/v1`), up to 8 levels deep.
+- **A request with an undefined variable is not sent.** It fails with `undefined variable: NAME`, also when the text was not meant as a variable, for example `{{first-name}}` in a message template. A variable that refers to itself fails too.
+- Built-ins generate a new value for each use on every send, and the **Request** tab shows the value that was sent:
+
+| Built-in | Value |
+|---|---|
+| `{{$guid}}`, `{{$randomUUID}}` | random UUID (v4) |
+| `{{$timestamp}}` | current time in seconds since 1970 |
+| `{{$isoTimestamp}}` | current time as ISO 8601, in UTC |
+| `{{$randomInt}}` | random whole number from 0 to 1000 |
+
+Postman's other `{{$random…}}` names are not available and fail as undefined.
+
 ## Scripts: what's supported
 
 Scripts are JavaScript and can use `async`/`await`. Each request has three script phases, for both HTTP and gRPC (unary):
@@ -36,17 +54,19 @@ Collections and folders have a **Scripts** tab in their settings with the same t
 - Workflow request nodes (HTTP, gRPC unary) run the same chains. Their Scripts tab lists every script of the chain with a checkbox, checked by default; unchecked scripts are skipped on that node only. The node's Inherit / Override / Append / Disable mode only changes the request's own slot, so collection and folder scripts keep running under Override or Disable unless unchecked.
 - gRPC streams run the Pre-request and Post-response chains (no Before Response). Workflow gRPC stream nodes run the Pre-request chain only, so their Scripts tab shows only Pre-request.
 
-### `pm.environment` and `pm.variables`
+### `pm.environment`, `pm.variables` and `pm.collectionVariables`
 
 | Call | Supported |
 |---|---|
 | `get(key)`, `set(key, value)`, `has(key)`, `toObject()` | ✅ |
-| `replaceIn(text)`: resolves `{{NAME}}` with the sender's rules (letters, digits and `_`; exact, then lower-case, then upper-case match); unknown names stay as-is | ✅ |
+| `replaceIn(text)`: resolves `{{NAME}}` and [built-ins](#variables) with the sender's rules; unknown names stay as-is | ✅ |
 | `unset(key)`, `clear()` | ❌ |
 
 Values set by a script are saved to **your Local value** in the active environment, never to the Shared value. A login script can't overwrite a token your teammates rely on.
 
-`pm.globals` and `pm.collectionVariables` are not available. Use environment variables instead.
+`get` returns the value as requests use it, with any `{{NAME}}` inside it resolved.
+
+`pm.collectionVariables` is the same store as `pm.environment`: API Lab has no separate collection variables. `pm.globals` is not available. Use environment variables instead.
 
 ### `pm.context`
 

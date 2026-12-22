@@ -28,6 +28,7 @@ import {
   type RequestScript,
   type ScriptChainEntry,
 } from './scriptChain.ts';
+import { freezeBuiltins } from './template.ts';
 import {
   buildMergedVariableMap,
   interpolateWorkflowJson,
@@ -624,15 +625,19 @@ export function finalizeWorkflowHttpRequest(
     }
   }
 
-  return {
-    ...req,
-    url: interpolateWorkflowTemplate(req.url || '', ctx),
-    method: (req.method || 'GET').toUpperCase(),
-    headers,
-    query_params: queryParams,
-    body,
-    auth: interpolateAuth(req.auth, ctx),
-  };
+  // Built-ins ({{$guid}}, …) get their values here, so the step shows the request it sent.
+  return freezeBuiltins(
+    {
+      ...req,
+      url: interpolateWorkflowTemplate(req.url || '', ctx),
+      method: (req.method || 'GET').toUpperCase(),
+      headers,
+      query_params: queryParams,
+      body,
+      auth: interpolateAuth(req.auth, ctx),
+    },
+    buildMergedVariableMap(ctx)
+  );
 }
 
 export function buildWorkflowGrpcRequest(
@@ -780,7 +785,7 @@ export function finalizeWorkflowGrpcRequest(
 
   let payload: any = req.payload;
   if (typeof payload === 'string') {
-    const interpolated = interpolateWorkflowTemplate(payload, ctx);
+    const interpolated = freezeBuiltins(interpolateWorkflowTemplate(payload, ctx), mergedVars);
     try {
       payload = parseJsonWithComments(interpolated);
     } catch {
@@ -795,16 +800,24 @@ export function finalizeWorkflowGrpcRequest(
       ? req.use_tls
       : shouldAutoDetectTls(serverAddress, mergedVars);
 
-  return {
-    ...req,
-    server_address: serverAddress,
-    service: interpolateWorkflowTemplate(req.service || '', ctx),
-    method: interpolateWorkflowTemplate(req.method || '', ctx),
-    metadata,
-    payload,
-    use_tls: useTls,
-    auth: interpolateAuth(req.auth, ctx),
-  };
+  return freezeBuiltins(
+    {
+      ...req,
+      server_address: serverAddress,
+      service: interpolateWorkflowTemplate(req.service || '', ctx),
+      method: interpolateWorkflowTemplate(req.method || '', ctx),
+      metadata,
+      payload,
+      use_tls: useTls,
+      auth: interpolateAuth(req.auth, ctx),
+    },
+    mergedVars
+  );
+}
+
+/** A FIX message with its variables and built-ins resolved, as it is sent and logged. */
+export function buildWorkflowFixMessage(template: string, ctx: WorkflowExpressionContext): string {
+  return freezeBuiltins(interpolateWorkflowTemplate(template, ctx), buildMergedVariableMap(ctx));
 }
 
 export function buildWorkflowFixConnectRequest(

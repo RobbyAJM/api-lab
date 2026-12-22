@@ -19,9 +19,9 @@ import {
   keyValueRowsFromConfig,
   requestScriptsFromConfig,
   runRequestPipeline,
-  substituteDeep,
   type PipelineInput,
 } from './requestPipeline.ts';
+import { substituteDeep } from './template.ts';
 
 const collection = (settings: Record<string, unknown> = {}): Collection =>
   ({ id: 'c1', workspace_id: 'w1', name: 'Payments', sort_order: 0, created_at: '', updated_at: '', settings }) as Collection;
@@ -273,4 +273,36 @@ test('grpc pipeline resolves metadata and re-applies the request auth', async ()
 
 test('substituteDeep keeps unknown variables', () => {
   assert.deepEqual(substituteDeep({ a: ['{{X}}', '{{Y}}'], n: 1 }, { X: '1' }), { a: ['1', '{{Y}}'], n: 1 });
+});
+
+test('built-ins get one value per use: the request shown is the request sent', async () => {
+  const sent: HttpExecutionRequest[] = [];
+  const result = await runRequestPipeline(
+    httpInput(
+      {
+        url: 'https://x.dev/{{$guid}}/{{path-id}}',
+        method: 'POST',
+        headers: { 'X-Id': '{{$randomUUID}}' },
+        query_params: [['t', '{{$timestamp}}']],
+        body: '{"id":"{{$guid}}","host":"{{host}}"}',
+        body_type: 'json',
+      },
+      { variables: { 'path-id': 'n{{$randomInt}}', host: 'h' } },
+      collection({ auth: { auth_type: 'basic', username: '{{$guid}}', password: 'p' } })
+    ),
+    httpProtocol(async (req) => {
+      sent.push(req);
+      return okResponse('{}');
+    })
+  );
+  assert.equal(result.outcome, 'sent');
+  if (result.outcome !== 'sent') return;
+  const wire = sent[0];
+  assert.ok(!JSON.stringify(wire).includes('{{$'));
+  assert.match(wire.url, /^https:\/\/x\.dev\/[0-9a-f-]{36}\/n\d+$/);
+  assert.match(atob(wire.headers.Authorization.slice('Basic '.length)), /^[0-9a-f-]{36}:p$/);
+  assert.equal(result.executed.http!.url, wire.url);
+  assert.deepEqual(result.executed.http!.headers, wire.headers);
+  assert.deepEqual(result.executed.http!.queryParams, wire.query_params);
+  assert.match(wire.body!, /"host":"\{\{host\}\}"/, 'other variables are left to the sender');
 });

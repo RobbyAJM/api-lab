@@ -19,6 +19,7 @@ import {
   type AuthFormState,
   type AuthType,
 } from './folderAuth.ts';
+import { substituteTemplate } from './template.ts';
 
 /** Default auth type for spec fetching: no authentication. */
 export const DEFAULT_SPEC_AUTH_TYPE: AuthType = 'none';
@@ -76,15 +77,7 @@ export function resolveSpecFetchAuth(
 
 /** Replaces `{{VAR}}` placeholders (case-insensitive fallback); unknown variables are kept as-is. */
 export function substituteAuthVariables(text: string, variables?: Record<string, string>): string {
-  if (!text || !variables) return text || '';
-  return text.replace(/\{\{\s*([\w.-]+)\s*\}\}/g, (match, rawKey: string) => {
-    if (rawKey in variables) return variables[rawKey];
-    const lower = rawKey.toLowerCase();
-    for (const [k, v] of Object.entries(variables)) {
-      if (k.toLowerCase() === lower) return v;
-    }
-    return match;
-  });
+  return substituteTemplate(text || '', variables);
 }
 
 function encodeBase64Utf8(value: string): string {

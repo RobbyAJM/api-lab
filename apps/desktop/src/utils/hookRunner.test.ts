@@ -858,9 +858,23 @@ test('pm.variables.replaceIn uses the sender rules and leaves unknown names', as
     { USER: 'ann', 'a.b': 'dotted' }
   );
   assert.equal(result.error, undefined);
-  // `{{user}}` falls back to upper-case like rust-core; spaces / dots are not variable names for the sender.
-  assert.equal(result.variables.out, 'ann-ann-{{ missing }}-{{NOPE}}-{{a.b}}');
+  // `{{user}}` falls back to another case, like the sender.
+  assert.equal(result.variables.out, 'ann-ann-{{ missing }}-{{NOPE}}-dotted');
   assert.equal(result.variables.obj, '{"id":"ann"}');
+});
+
+test('pm.collectionVariables is the environment under its Postman name', async () => {
+  const result = await runBeforeHook(
+    `pm.collectionVariables.set('id', pm.collectionVariables.get('base-url') + '/1');
+     pm.variables.set('seen', String(pm.environment.get('id') && pm.collectionVariables.has('id')));
+     pm.variables.set('guid', pm.collectionVariables.replaceIn('{{$guid}}'));`,
+    baseHttpReq(),
+    { 'base-url': 'https://{{host}}', host: 'x.dev' }
+  );
+  assert.equal(result.error, undefined);
+  assert.deepEqual(result.environmentUpdates, { id: 'https://x.dev/1' });
+  assert.equal(result.variables.seen, 'true');
+  assert.match(result.variables.guid, /^[0-9a-f-]{36}$/);
 });
 
 test('pm.request.body.raw is the unresolved text in Pre Request', async () => {
@@ -1145,7 +1159,7 @@ test('Sign query snippet: inline URL + table rows are replaced by exactly the so
   assert.match(noSecret.error ?? '', /SIGNING_SECRET/);
 });
 
-test('Sign query snippet: templated keys resolving to ts / sig are dropped; nested placeholders are rejected', async () => {
+test('Sign query snippet: templated keys resolving to ts / sig are dropped; self-referencing values are rejected', async () => {
   const req: HttpRequestContext = {
     url: 'https://api.example.com/v1/items',
     method: 'GET',
@@ -1171,7 +1185,15 @@ test('Sign query snippet: templated keys resolving to ts / sig are dropped; nest
     { ...req, query_params: [['page', '{{PAGE}}']] },
     { SIGNING_SECRET: 's', PAGE: '{{FALLBACK}}', FALLBACK: '3' }
   );
-  assert.match(nested.error ?? '', /cannot be signed/);
+  assert.equal(nested.error, undefined);
+  assert.deepEqual(nested.request.query_params![0], ['page', '3']);
+
+  const looping = await runBeforeHook(
+    SIGN_QUERY_SNIPPET_CODE,
+    { ...req, query_params: [['page', '{{PAGE}}']] },
+    { SIGNING_SECRET: 's', PAGE: '1{{PAGE}}' }
+  );
+  assert.match(looping.error ?? '', /cannot be signed/);
 });
 
 test('Encrypt body snippet: form bodies pass through; a form request switched to raw JSON is sealed as JSON', async () => {
