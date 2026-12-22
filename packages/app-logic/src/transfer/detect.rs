@@ -4,6 +4,7 @@ use crate::js::json::{self, Value};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Format {
+    ApiLab,
     /// v2.1, or a collection that does not say.
     PostmanCollection21,
     PostmanCollection20,
@@ -15,6 +16,7 @@ impl Format {
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
+            Format::ApiLab => "API Lab",
             Format::PostmanCollection21 => "Postman v2.1",
             Format::PostmanCollection20 => "Postman v2.0",
             Format::PostmanEnvironment => "Postman environment",
@@ -24,7 +26,7 @@ impl Format {
 }
 
 const SUPPORTED: &str =
-    "API Lab imports Postman collections (v2.1 and v2.0) and Postman environments.";
+    "API Lab imports its own files, Postman collections (v2.1 and v2.0) and Postman environments.";
 
 /// The format of a file and its parsed content.
 ///
@@ -55,6 +57,9 @@ fn classify(doc: &Value) -> Result<Format, String> {
     let has = |key: &str| doc.get(key).is_some_and(|v| !v.is_null());
     let is_list = |key: &str| doc.get(key).is_some_and(|v| v.as_array().is_some());
 
+    if doc.get("format").and_then(Value::as_str) == Some(super::api_lab::FORMAT) {
+        return Ok(Format::ApiLab);
+    }
     if is_list("item") && doc.get("info").is_some_and(|i| i.as_object().is_some()) {
         let schema = doc
             .get("info")

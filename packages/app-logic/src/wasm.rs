@@ -990,6 +990,18 @@ pub fn transfer_prepare(bundle_json: &str, choice_json: &str, warnings_json: &st
     bridge::transfer::transfer_prepare(bundle_json, choice_json, warnings_json)
 }
 
+#[wasm_bindgen(js_name = transferExportCollection)]
+#[must_use]
+pub fn transfer_export_collection(collection_json: &str, options_json: &str) -> String {
+    bridge::transfer::transfer_export_collection(collection_json, options_json)
+}
+
+#[wasm_bindgen(js_name = transferExportEnvironment)]
+#[must_use]
+pub fn transfer_export_environment(environment_json: &str, options_json: &str) -> String {
+    bridge::transfer::transfer_export_environment(environment_json, options_json)
+}
+
 #[wasm_bindgen(js_name = transferReport)]
 #[must_use]
 pub fn transfer_report(title: &str, warnings_json: &str) -> String {

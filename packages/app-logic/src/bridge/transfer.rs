@@ -3,6 +3,7 @@
 use serde::Serialize;
 
 use super::{input, ok, respond};
+use crate::transfer::export::{self, Options};
 use crate::transfer::model::{Bundle, Warning};
 use crate::transfer::prepare::{self, About, Choice, Outline};
 use crate::transfer::report::{self, Line};
@@ -39,6 +40,30 @@ pub fn transfer_prepare(bundle_json: &str, choice_json: &str, warnings_json: &st
         let choice: Choice = input(choice_json, "choice")?;
         let warnings: Vec<About> = input(warnings_json, "warnings")?;
         Ok(prepare::prepare(&bundle, &choice, &warnings))
+    })())
+}
+
+/// The file for a collection as the API returns it, with its `folders` and `endpoints`.
+#[must_use]
+pub fn transfer_export_collection(collection_json: &str, options_json: &str) -> String {
+    respond((|| {
+        let options: Options = input(options_json, "options")?;
+        Ok(export::collection(
+            input(collection_json, "collection")?,
+            &options,
+        ))
+    })())
+}
+
+/// The file for an environment: `{ name, variables: [{ key, value, is_sensitive, has_local }] }`.
+#[must_use]
+pub fn transfer_export_environment(environment_json: &str, options_json: &str) -> String {
+    respond((|| {
+        let options: Options = input(options_json, "options")?;
+        Ok(export::environment(
+            input(environment_json, "environment")?,
+            &options,
+        ))
     })())
 }
 
@@ -81,7 +106,29 @@ mod tests {
     }
 
     #[test]
+    fn exports_what_the_api_returns() {
+        let options = r#"{"format":"api-lab","app_version":"1.0.0"}"#;
+        let exported = value(&transfer_export_collection(
+            r#"{"id":"1","name":"C","settings":null,"created_at":"x","endpoints":[{"id":"2","name":"R","protocol":"http"}]}"#,
+            options,
+        ));
+        assert_eq!(
+            exported.get("file_name").unwrap().as_str(),
+            Some("C.api-lab.json")
+        );
+        let exported = value(&transfer_export_environment(
+            r#"{"name":"E","variables":[{"key":"a","value":"1","is_sensitive":false}]}"#,
+            r#"{"format":"postman","include_secrets":true}"#,
+        ));
+        assert_eq!(exported.get("variables").and_then(Value::as_f64), Some(1.0));
+    }
+
+    #[test]
     fn wrong_input_is_an_error() {
+        assert!(transfer_export_collection("{}", r#"{"format":"other"}"#).contains("options"));
+        assert!(
+            transfer_export_environment("{}", r#"{"format":"postman"}"#).contains(r#""ok":false"#)
+        );
         assert!(transfer_read("{}").contains(r#""ok":false"#));
         assert!(transfer_prepare("[]", "{}", "[]").contains(r#""ok":false"#));
         assert!(transfer_report("", "1").contains(r#""ok":false"#));

@@ -390,7 +390,7 @@ fn suggested_name(slot: Slot<'_>) -> String {
     match slot.kind {
         Kind::FixPassword => return "fix_password".to_owned(),
         Kind::UrlPassword => return slot.name.to_owned(),
-        Kind::Auth | Kind::Header | Kind::Query => {}
+        Kind::Auth | Kind::Header | Kind::Query | Kind::Path => {}
     }
     let lower = slot.name.trim().to_ascii_lowercase();
     if matches!(lower.as_str(), "token" | "authorization") {

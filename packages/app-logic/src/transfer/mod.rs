@@ -1,18 +1,25 @@
-//! Brings collections and environments of other tools into API Lab.
+//! Brings collections and environments of other tools into API Lab, and writes them to files.
 //!
 //! [`read_files`] turns files into one [`Bundle`] plus a list of [`Warning`]s. Nothing is
 //! dropped without a warning.
 
+mod api_lab;
 pub mod detect;
+pub mod export;
+mod hints;
 pub mod model;
 mod postman;
+mod postman_write;
 pub mod prepare;
 pub mod report;
 pub mod request;
+pub mod saved;
 pub mod scripts;
 pub mod secrets;
 mod variables;
 
+#[cfg(test)]
+mod export_tests;
 #[cfg(test)]
 mod tests;
 
@@ -96,6 +103,15 @@ fn read_file(
     report.path.clear();
     report.place = Place::default();
     match format {
+        Format::ApiLab => {
+            let read = api_lab::read(&doc, report)?;
+            let first = (bundle.collections.len(), bundle.environments.len());
+            api_lab::report_blanks(&read, first, report);
+            summary.requests = read.collections.iter().map(|c| c.endpoints.len()).sum();
+            summary.variables = read.environments.iter().map(|e| e.variables.len()).sum();
+            bundle.collections.extend(read.collections);
+            bundle.environments.extend(read.environments);
+        }
         Format::PostmanCollection21 | Format::PostmanCollection20 => {
             let index = bundle.collections.len();
             report.place.collection = Some(index);

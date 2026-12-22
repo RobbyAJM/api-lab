@@ -29,6 +29,7 @@ import {
   FolderPlus,
   ChevronsDownUp,
   Download,
+  Upload,
   RefreshCw,
   Search,
   Copy,
@@ -588,6 +589,7 @@ const CollectionNode = React.memo(function CollectionNode({
   >('http');
 
   // Narrow store subscriptions: rows must not re-render on unrelated app-store churn.
+  const setExportTarget = useAppStore((s) => s.setExportTarget);
   const activeEnvironmentId = useAppStore((s) => s.activeEnvironmentId);
   const activeEndpointId = useAppStore((s) => s.activeEndpointId);
   const isCollHighlighted = useAppStore((s) => isCollectionHighlighted(collection.id, s.activeEndpoint));
@@ -858,6 +860,17 @@ const CollectionNode = React.memo(function CollectionNode({
         <button
           onClick={() => {
             setContextMenuPos(null);
+            setExportTarget({ kind: 'collection', id: collection.id, name: collection.name });
+          }}
+          className={menuItemClass}
+        >
+          <Upload size={12} className="text-zinc-400" />
+          <span>Export…</span>
+        </button>
+        <div className="h-px bg-zinc-800 my-1" />
+        <button
+          onClick={() => {
+            setContextMenuPos(null);
             onDelete({ id: collection.id, name: collection.name });
           }}
           className={menuDangerClass}
@@ -1086,6 +1099,7 @@ const FolderTreeNodeComponent = React.memo(function FolderTreeNodeComponent({
   const openReflectionSettingsModal = useAppStore((s) => s.openReflectionSettingsModal);
   const openSwaggerSettingsModal = useAppStore((s) => s.openSwaggerSettingsModal);
   const openFolderSettingsModal = useAppStore((s) => s.openFolderSettingsModal);
+  const setExportTarget = useAppStore((s) => s.setExportTarget);
   const clearRevealedFolder = useAppStore((s) => s.clearRevealedFolder);
   const isTargetRevealed = useAppStore((s) => s.revealedFolderId === node.folder.id);
   const nodeKey = sidebarItemKey('folder', node.folder.id);
@@ -1397,6 +1411,17 @@ const FolderTreeNodeComponent = React.memo(function FolderTreeNodeComponent({
         >
           <Folder size={12} className="text-amber-400" />
           <span>Add Subfolder</span>
+        </button>
+        <div className="h-px bg-zinc-800 my-1" />
+        <button
+          onClick={() => {
+            setFolderContextMenuPos(null);
+            setExportTarget({ kind: 'collection', id: collectionId, name: node.folder.name, folderId: node.folder.id });
+          }}
+          className="w-full px-3 py-1.5 text-left text-zinc-200 hover:bg-zinc-800 flex items-center gap-2"
+        >
+          <Upload size={12} className="text-zinc-400" />
+          <span>Export…</span>
         </button>
         <div className="h-px bg-zinc-800 my-1" />
         <button

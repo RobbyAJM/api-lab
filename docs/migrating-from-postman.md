@@ -20,6 +20,15 @@ In Postman, export the collection as **Collection v2.1** and each environment as
 
 An import creates everything or nothing, and never overwrites: a name that is taken gets ` (2)`. One import can have 5,000 requests, 1,000 folders and files of 25 MB. The server has to be 0.1.291 or later.
 
+### Back to Postman
+
+Right-click a collection or folder and choose **Export…**, or use **Export** on the environments page. The dialog lists what the file will not contain before you save it.
+
+- **Postman v2.1** has the HTTP requests, folders, scripts, auth and, if you want, saved responses. gRPC and FIX requests are left out. Postman has no default headers, so those of the collection and folders are copied to each request. Attached files have to be chosen again.
+- **API Lab JSON** keeps everything, and **Import** reads it again. Use it for backups, git, or another workspace.
+- **Secrets** (tokens, passwords, and Shared values of sensitive variables) are left blank unless you turn on *Include secrets*. Your Local values are never exported. Scripts and bodies are exported as they are, and the dialog names the ones that seem to contain a secret.
+- The export has what is saved, not unsaved changes in open tabs.
+
 Other ways to bring requests over:
 
 | You have | Do this in API Lab |

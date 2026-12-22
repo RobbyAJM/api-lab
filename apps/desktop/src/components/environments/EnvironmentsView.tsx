@@ -18,6 +18,7 @@ import {
   Layers,
   CircleDot,
   Download,
+  Upload,
   Rows3,
   FileText,
   RotateCcw,
@@ -45,7 +46,7 @@ const inputCls =
 const iconBtnCls =
   'p-1 rounded-[3px] text-zinc-500 hover:text-zinc-200 hover:bg-zinc-800 transition disabled:opacity-40';
 const barBtnCls =
-  'flex items-center gap-1.5 h-6 px-2 rounded-[3px] text-xs text-zinc-300 hover:text-zinc-100 hover:bg-zinc-800 transition disabled:opacity-40';
+  'flex flex-shrink-0 items-center gap-1.5 h-6 px-2 rounded-[3px] text-xs text-zinc-300 hover:text-zinc-100 hover:bg-zinc-800 transition disabled:opacity-40';
 
 type BulkScope = 'shared' | 'local';
 
@@ -146,6 +147,7 @@ export const EnvironmentsView: React.FC = () => {
     environmentsFocusId,
     clearEnvironmentsFocus,
     setImportModalOpen,
+    setExportTarget,
   } = useAppStore(
     useShallow((s) => ({
       activeWorkspaceId: s.activeWorkspaceId,
@@ -154,6 +156,7 @@ export const EnvironmentsView: React.FC = () => {
       environmentsFocusId: s.environmentsFocusId,
       clearEnvironmentsFocus: s.clearEnvironmentsFocus,
       setImportModalOpen: s.setImportModalOpen,
+      setExportTarget: s.setExportTarget,
     }))
   );
 
@@ -748,13 +751,13 @@ export const EnvironmentsView: React.FC = () => {
                 </button>
               )}
 
-              <span className="text-[11px] text-zinc-500 font-mono ml-1 select-none whitespace-nowrap">
+              <span className="text-[11px] text-zinc-500 font-mono ml-1 select-none truncate min-w-0">
                 {variables.length} var{variables.length === 1 ? '' : 's'}
                 {localCount > 0 && ` · ${localCount} local`}
                 {sensitiveCount > 0 && ` · ${sensitiveCount} encrypted`}
               </span>
 
-              <div className="w-px h-4 bg-zinc-800 mx-2" />
+              <div className="w-px h-4 flex-shrink-0 bg-zinc-800 mx-2" />
 
               {isActiveEnv ? (
                 <span className="flex items-center gap-1.5 h-6 px-2 text-xs text-emerald-400 select-none">
@@ -784,6 +787,17 @@ export const EnvironmentsView: React.FC = () => {
                 <Copy size={12} />
                 Duplicate
               </button>
+              <button
+                type="button"
+                onClick={() =>
+                  setExportTarget({ kind: 'environment', id: selectedEnvironment.id, name: selectedEnvironment.name })
+                }
+                className={barBtnCls}
+                title="Save the variables to a file"
+              >
+                <Upload size={12} />
+                Export
+              </button>
               {duplicateMessage && (
                 <span className="text-[11px] text-red-400 truncate max-w-[320px]" title={duplicateMessage}>
                   {duplicateMessage}
@@ -802,14 +816,14 @@ export const EnvironmentsView: React.FC = () => {
               <div className="flex-1" />
 
               {mode === 'table' && (
-                <div className="relative flex items-center">
+                <div className="relative flex items-center w-56 min-w-24 shrink-[100]">
                   <Search size={12} className="absolute left-2 text-zinc-500 pointer-events-none" />
                   <input
                     type="text"
                     value={varSearchQuery}
                     onChange={(e) => setVarSearchQuery(e.target.value)}
                     placeholder="Filter variables"
-                    className={`${inputCls} w-56 pl-6 pr-6`}
+                    className={`${inputCls} w-full pl-6 pr-6`}
                   />
                   {varSearchQuery && (
                     <button
@@ -823,7 +837,7 @@ export const EnvironmentsView: React.FC = () => {
                 </div>
               )}
 
-              <div className="flex items-center ml-2 border border-zinc-800 rounded-[3px] overflow-hidden">
+              <div className="flex flex-shrink-0 items-center ml-2 border border-zinc-800 rounded-[3px] overflow-hidden">
                 <button
                   type="button"
                   onClick={() => setMode('table')}

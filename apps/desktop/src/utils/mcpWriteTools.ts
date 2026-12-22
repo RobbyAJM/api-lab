@@ -32,6 +32,7 @@ import {
   cascadeDeleteFolder,
   getDescendantFolderIds,
   getFolderGrpcUrl,
+  getFolderGrpcUseTls,
   getFolderSwaggerConfig,
   isReflectionFolder,
   isSwaggerFolder,
@@ -1269,8 +1270,7 @@ export function createWriteTools(deps: WriteToolDeps): McpToolDefinition[] {
         const address = getFolderGrpcUrl(root, settings);
         if (!address) throw new Error(`Folder "${root.name}" has no server address. Set grpc_url with update_folder.`);
         const variables = await specVariables(args.environment_id);
-        const savedTls = settings?.grpc_sources?.[root.id]?.use_tls;
-        const useTls = args.use_tls ?? (typeof savedTls === 'boolean' ? savedTls : shouldAutoDetectTls(address, variables));
+        const useTls = args.use_tls ?? getFolderGrpcUseTls(root, settings) ?? shouldAutoDetectTls(address, variables);
         const form = specAuthFormFromSettings(getStoredSpecAuth(root, settings, 'grpc'));
         const metadata = buildSpecAuthHeaders(resolveSpecFetchAuth(form, collection, folders, root.id), variables);
         const res = await deps.discoverGrpc(

@@ -41,7 +41,7 @@ const nextPaint = () => new Promise((resolve) => setTimeout(resolve, 0));
 const buttonCls =
   'px-3 py-1.5 bg-zinc-800 hover:bg-zinc-700 disabled:opacity-50 text-zinc-200 rounded text-xs font-medium transition';
 
-/** Import of Postman files: pick, review, import, and what to check afterwards. */
+/** Import of files: pick, review, import, and what to check afterwards. */
 export const ImportModal: React.FC = () => {
   const isOpen = useAppStore((s) => s.importModalOpen);
   // Mounted only while open, so every import starts from an empty dialog.
@@ -218,7 +218,7 @@ const ImportDialog: React.FC = () => {
               <button type="button" onClick={() => inputRef.current?.click()} disabled={!!busy} className={buttonCls}>
                 Choose files
               </button>
-              <span>{dragging ? 'Drop to add the files' : 'or drop them here: Postman collections (v2.1, v2.0), environments and globals'}</span>
+              <span>{dragging ? 'Drop to add the files' : 'or drop them here: API Lab files, Postman collections (v2.1, v2.0), environments and globals'}</span>
               <input
                 ref={inputRef}
                 type="file"

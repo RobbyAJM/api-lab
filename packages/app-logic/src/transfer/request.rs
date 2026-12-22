@@ -458,7 +458,7 @@ fn multipart_text(fields: &[MultipartField]) -> String {
     json::stringify(&Value::Array(rows))
 }
 
-fn multipart_fields(body: &str) -> Vec<MultipartField> {
+pub(super) fn multipart_fields(body: &str) -> Vec<MultipartField> {
     let Ok(Value::Array(rows)) = json::parse(body) else {
         return Vec::new();
     };

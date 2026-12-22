@@ -30,6 +30,7 @@
 | GraphQL / WebSocket | ❌ | ✅ |
 | Test scripts | `pm.*` subset | Full `pm.*` sandbox |
 | Visual workflows | ✅ Across HTTP, gRPC and FIX | ✅ Postman Flows |
+| Import and export | Postman v2.1, API Lab JSON | Postman v2.1 and more |
 | OpenAPI / Swagger | Sync folders with diffs and autofill | Import and spec editing |
 | Where data is stored | Your self-hosted server | Postman cloud (local only in the signed-out lightweight client) |
 | Real-time collaboration | ✅ On your server | ✅ In Postman cloud |
@@ -39,10 +40,12 @@
 
 ## Moving from Postman
 
-1. Copy each request as cURL from Postman's code snippet panel and paste it into a new API Lab tab.
+1. Export each collection as Collection v2.1 and each environment as JSON from Postman, and add the files to **Import** in API Lab. It lists everything it could not carry over ([details](../migrating-from-postman.md#bring-your-requests-over)).
 2. For APIs with an OpenAPI or Swagger spec, create a Swagger sync folder to generate every endpoint at once.
 3. For gRPC services, create a reflection folder from the server address.
-4. Copy your scripts over. `pm.test`, `pm.expect`, `pm.environment`, `pm.variables`, `pm.request` and `pm.response` work as you'd expect. Check the [supported API](../migrating-from-postman.md) for gaps.
+4. Check your scripts. `pm.test`, `pm.expect`, `pm.environment`, `pm.variables`, `pm.request` and `pm.response` work as you'd expect. The import lists calls that are missing; see the [supported API](../migrating-from-postman.md).
+
+You can go back: **Export…** on a collection saves it as Postman v2.1.
 
 ## FAQ
 

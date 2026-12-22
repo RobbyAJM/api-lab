@@ -68,6 +68,7 @@ import {
   SIDEBAR_COLLAPSED_STORAGE_KEY,
 } from '../utils/sidebarLayout';
 import type { ExecutedRequestMeta } from '../utils/responseViewerUtils';
+import type { ExportTarget } from '../utils/exportFiles';
 import { pairResponse } from '../utils/responsePairing';
 
 export { pairResponse };
@@ -235,6 +236,9 @@ interface AppState {
   setThemeModalOpen: (open: boolean) => void;
   importModalOpen: boolean;
   setImportModalOpen: (open: boolean) => void;
+  /** What the export dialog is open for. */
+  exportTarget: ExportTarget | null;
+  setExportTarget: (target: ExportTarget | null) => void;
   setTheme: (themeId: string) => void;
   editVariableModal: {
     isOpen: boolean;
@@ -503,6 +507,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   setThemeModalOpen: (open: boolean) => set({ themeModalOpen: open }),
   importModalOpen: false,
   setImportModalOpen: (open: boolean) => set({ importModalOpen: open }),
+  exportTarget: null,
+  setExportTarget: (target: ExportTarget | null) => set({ exportTarget: target }),
   setTheme: (themeId: string) => {
     applyTheme(getThemeById(themeId));
     if (typeof window !== 'undefined') {

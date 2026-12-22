@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use template::builtin::is_builtin;
 
-use super::model::{clean_name, Bundle, Collection, Environment, Place, Report, Variable};
+use super::model::{clean_name, listed, Bundle, Collection, Environment, Place, Report, Variable};
 use crate::js::json::Value;
 
 /// Variables that do not belong to an environment in the tool they come from.
@@ -115,20 +115,6 @@ fn at_collection(report: &mut Report, index: usize, name: &str) {
     };
 }
 
-/// `a, b, c and 4 more`.
-fn listed<'a>(names: impl IntoIterator<Item = &'a str>) -> String {
-    const SHOWN: usize = 12;
-    let names: Vec<&str> = names.into_iter().collect();
-    if names.len() <= SHOWN {
-        return names.join(", ");
-    }
-    format!(
-        "{} and {} more",
-        names[..SHOWN].join(", "),
-        names.len() - SHOWN
-    )
-}
-
 /// Warns about templates that will not resolve: built-ins API Lab does not have, names it
 /// cannot write, and variables no imported environment defines. A request with an undefined
 /// variable is not sent, where Postman sends the text as it is.
@@ -206,7 +192,7 @@ fn check_collection(
             }
         }
         if !unknown.is_empty() {
-            report.path = endpoint_path(collection, at);
+            report.path = collection.endpoint_path(at);
             report.place = Place {
                 collection: Some(index),
                 folder: endpoint.folder,
@@ -282,23 +268,4 @@ fn each_text(value: &Value, visit: &mut impl FnMut(&str)) {
         Value::Object(map) => map.iter().for_each(|(_, v)| each_text(v, visit)),
         _ => {}
     }
-}
-
-/// Collection, folder and request names down to an endpoint.
-#[must_use]
-pub fn endpoint_path(collection: &Collection, endpoint: usize) -> Vec<String> {
-    let endpoint = &collection.endpoints[endpoint];
-    let mut path = vec![endpoint.name.clone()];
-    let mut folder = endpoint.folder;
-    while let Some(found) = folder.and_then(|key| collection.folders.iter().find(|f| f.key == key))
-    {
-        if path.len() > collection.folders.len() {
-            break;
-        }
-        path.push(found.name.clone());
-        folder = found.parent;
-    }
-    path.push(collection.name.clone());
-    path.reverse();
-    path
 }

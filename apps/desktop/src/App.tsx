@@ -27,6 +27,7 @@ import { EndpointSearchModal } from './components/common/EndpointSearchModal';
 import { ShortcutsHelpModal } from './components/common/ShortcutsHelpModal';
 import { ThemePickerModal } from './components/common/ThemePickerModal';
 import { ImportModal } from './components/transfer/ImportModal';
+import { ExportModal } from './components/transfer/ExportModal';
 import { SystemTabView } from './components/common/SystemTabView';
 import { TopBar } from './components/topbar/TopBar';
 import { BackendUnavailableModal } from './components/common/BackendUnavailableModal';
@@ -509,6 +510,7 @@ export const App: React.FC = () => {
       <ShortcutsHelpModal />
       <ThemePickerModal />
       <ImportModal />
+      <ExportModal />
       <ContextMenuHost />
       <ErrorToastStack />
 

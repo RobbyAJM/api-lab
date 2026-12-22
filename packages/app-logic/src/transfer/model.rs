@@ -95,6 +95,37 @@ pub struct Variable {
     pub is_sensitive: bool,
 }
 
+impl Collection {
+    /// Names from the collection down to a folder.
+    #[must_use]
+    pub fn folder_path(&self, at: usize) -> Vec<String> {
+        self.path_to(Some(self.folders[at].key))
+    }
+
+    /// Names from the collection down to a request.
+    #[must_use]
+    pub fn endpoint_path(&self, at: usize) -> Vec<String> {
+        let endpoint = &self.endpoints[at];
+        let mut path = self.path_to(endpoint.folder);
+        path.push(endpoint.name.clone());
+        path
+    }
+
+    fn path_to(&self, mut folder: Option<u32>) -> Vec<String> {
+        let mut path = Vec::new();
+        while let Some(found) = folder.and_then(|key| self.folders.iter().find(|f| f.key == key)) {
+            if path.len() >= self.folders.len() {
+                break;
+            }
+            path.push(found.name.clone());
+            folder = found.parent;
+        }
+        path.push(self.name.clone());
+        path.reverse();
+        path
+    }
+}
+
 /// How much a warning matters, least first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -186,4 +217,19 @@ pub fn clean_name(raw: &str, fallback: &str, report: &mut Report) -> String {
     );
     let short: String = name.chars().take(MAX_NAME_CHARS).collect();
     short.trim_end().to_owned()
+}
+
+/// `a, b, c and 4 more`.
+#[must_use]
+pub fn listed<'a>(names: impl IntoIterator<Item = &'a str>) -> String {
+    const SHOWN: usize = 12;
+    let names: Vec<&str> = names.into_iter().collect();
+    if names.len() <= SHOWN {
+        return names.join(", ");
+    }
+    format!(
+        "{} and {} more",
+        names[..SHOWN].join(", "),
+        names.len() - SHOWN
+    )
 }

@@ -73,6 +73,8 @@ pub enum Kind {
     Header,
     /// The value is encoded as in a URL.
     Query,
+    /// `:name` in the path.
+    Path,
     /// `https://user:password@host`
     UrlPassword,
     FixPassword,
@@ -101,7 +103,7 @@ pub fn visit_collection(collection: &mut Collection, visit: &mut Visitor<'_>) {
     }
 }
 
-fn visit_folder(folder: &mut Folder, visit: &mut Visitor<'_>) {
+pub(super) fn visit_folder(folder: &mut Folder, visit: &mut Visitor<'_>) {
     for text in [&mut folder.grpc_url, &mut folder.swagger_url]
         .into_iter()
         .flatten()
@@ -114,7 +116,7 @@ fn visit_folder(folder: &mut Folder, visit: &mut Visitor<'_>) {
 }
 
 /// Settings of a collection or folder, including those of the specs it is synced from.
-fn visit_settings(settings: &mut Object, visit: &mut Visitor<'_>) {
+pub(super) fn visit_settings(settings: &mut Object, visit: &mut Visitor<'_>) {
     for key in ["auth", "spec_auth"] {
         visit_auth(settings.get_mut(key), visit);
     }
@@ -158,6 +160,7 @@ fn visit_url_fields(object: &mut Object, visit: &mut Visitor<'_>) {
     for key in [
         "swagger_url",
         "base_url",
+        "swagger_base_url",
         "swagger_path",
         "grpc_url",
         "server_address",
@@ -213,6 +216,7 @@ pub fn visit_config(protocol: Protocol, config: &mut Object, visit: &mut Visitor
         Protocol::Http => {
             visit_name_value_rows(config, "headers", "header", visit);
             visit_request_url(config, visit);
+            visit_path_variables(config, visit);
         }
         Protocol::Grpc => {
             visit_name_value_rows(config, "metadata", "metadata", visit);
@@ -272,6 +276,28 @@ fn visit_request_url(config: &mut Object, visit: &mut Visitor<'_>) {
         set_query(config, new_base.as_deref().unwrap_or(&url), &rows);
     } else if let Some(new) = new_base {
         config.insert("url", Value::from(new));
+    }
+}
+
+fn visit_path_variables(config: &mut Object, visit: &mut Visitor<'_>) {
+    let Some(Value::Array(rows)) = config.get_mut("path_variables") else {
+        return;
+    };
+    for row in rows {
+        let Value::Array(cells) = row else { continue };
+        let text = |i: usize| cells.get(i).and_then(Value::as_str).unwrap_or_default();
+        let new = if is_sensitive_name(text(0)) {
+            visit(Slot {
+                kind: Kind::Path,
+                name: text(0),
+                value: text(1),
+            })
+        } else {
+            None
+        };
+        if let (Some(new), Some(cell)) = (new, cells.get_mut(1)) {
+            *cell = Value::from(new);
+        }
     }
 }
 

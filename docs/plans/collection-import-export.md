@@ -328,6 +328,26 @@ Each step is one PR, useful on its own, with a version bump and tests.
 - 5,000 requests (3.8 MB) are read in 130 to 250 ms and prepared in about 0.6 s, so parsing stays
   on the main thread. The WebAssembly module grew from 2.61 to 3.08 MB with steps 2 to 4.
 
+### Notes on step 5
+
+- A folder is exported with its collection's settings and its parent folders, because its requests
+  inherit auth, headers and scripts from them.
+- Blanked by default as well: variables that look like a secret but are not marked as one, and
+  path variables with such a name. The latter are also protected on import now.
+- Collections keep OpenAPI and gRPC sources by folder id. The file has no ids, so they move to the
+  folder's settings, with a new key `grpc_use_tls`, which the reflection sync reads too.
+- API Lab files contain attached files; the dialog says so. Blank secrets are listed on re-import.
+- Saved responses have their own checkbox, off by default: they can contain personal data.
+- Postman check: 15 requests exported and run with Postman CLI 1.73.0 (no login) against a local
+  server, and sent with API Lab's own runner. 10 were identical. The others: Postman adds
+  `Content-Type: text/plain` to text bodies, writes a space in a query as `%20` instead of `+`,
+  encodes variables in form bodies, and sends the content type of a multipart text field, which
+  API Lab ignores. In the fifth the sample had `{id}` in a synced path, which API Lab stores as
+  `:id`; the export converts it.
+- Saving uses the same `downloadBlob` as saved response bodies. It was tried in a browser, not in
+  the built app.
+- The WebAssembly module is 3.31 MB.
+
 ---
 
 ## 8. Tests
