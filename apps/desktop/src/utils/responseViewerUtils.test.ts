@@ -11,6 +11,7 @@ import {
   extractAddressFromError,
   RESPONSE_PROGRESS_BAR_CONTAINER_CLASS,
   selectDisplayedResponse,
+  headerRows,
   resolveViewerContentType,
   bodyBeforeScriptsMeta,
 } from './responseViewerUtils.ts';
@@ -136,6 +137,28 @@ test('selectDisplayedResponse: shows the modified response and the original on R
   assert.deepEqual(raw.headers, { a: '1' });
   assert.equal(raw.sizeBytes, 11);
   assert.equal(raw.showingOriginal, true);
+});
+
+test('selectDisplayedResponse: carries the bytes of a binary body, per view', () => {
+  const binary = {
+    status_code: 200,
+    status_text: 'OK',
+    response_time_ms: 1,
+    response_size_bytes: 4,
+    headers: {},
+    body: 'text now',
+    original_response: { headers: {}, body: '\uFFFD', body_base64: 'iVBORw==', response_size_bytes: 4 },
+  };
+  assert.equal(selectDisplayedResponse(binary, false)!.bodyBase64, undefined);
+  assert.equal(selectDisplayedResponse(binary, true)!.bodyBase64, 'iVBORw==');
+});
+
+test('headerRows lists each cookie on its own row', () => {
+  assert.deepEqual(headerRows({ 'content-type': 'text/plain', 'set-cookie': 'a=1; Expires=Wed, 01 Jan 2031\nb=2' }), [
+    ['content-type', 'text/plain'],
+    ['set-cookie', 'a=1; Expires=Wed, 01 Jan 2031'],
+    ['set-cookie', 'b=2'],
+  ]);
 });
 
 test('selectDisplayedResponse: unmodified and gRPC responses', () => {

@@ -670,9 +670,14 @@ pub struct HttpExecutionResponse {
     pub status_code: u16,
     pub status_text: String,
     pub response_time_ms: u64,
+    /// Body size after undoing any `Content-Encoding`.
     pub response_size_bytes: usize,
+    /// One value per name. Repeated headers are joined with `", "`, `Set-Cookie` with a newline.
     pub headers: HashMap<String, String>,
     pub body: String,
+    /// Exact bytes of a binary body, as Base64; `body` is then only a lossy rendering.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body_base64: Option<String>,
     pub error: Option<String>,
 }
 

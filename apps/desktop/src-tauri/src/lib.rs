@@ -1,5 +1,6 @@
 pub mod fix_runner;
 pub mod grpc_runner;
+pub mod http_body;
 pub mod http_runner;
 pub mod logging;
 pub mod mcp;

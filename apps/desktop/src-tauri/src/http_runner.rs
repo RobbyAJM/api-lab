@@ -5,6 +5,8 @@ use reqwest::Method;
 use rust_core::dto::{HttpExecutionRequest, HttpExecutionResponse};
 use rust_core::variable::substitute_variables;
 
+use crate::http_body;
+
 #[must_use]
 pub fn normalize_http_url(raw: &str) -> String {
     let trimmed = raw.trim();
@@ -82,6 +84,7 @@ pub async fn run_http(
                 response_size_bytes: 0,
                 headers: HashMap::new(),
                 body: String::new(),
+                body_base64: None,
                 error: Some(e.to_string()),
             };
         }
@@ -99,6 +102,7 @@ pub async fn run_http(
                     response_size_bytes: 0,
                     headers: HashMap::new(),
                     body: String::new(),
+                    body_base64: None,
                     error: Some(e.to_string()),
                 };
             }
@@ -113,6 +117,7 @@ pub async fn run_http(
                     response_size_bytes: 0,
                     headers: HashMap::new(),
                     body: String::new(),
+                    body_base64: None,
                     error: Some(e.to_string()),
                 };
             }
@@ -132,6 +137,7 @@ pub async fn run_http(
                     response_size_bytes: 0,
                     headers: HashMap::new(),
                     body: String::new(),
+                    body_base64: None,
                     error: Some(e.to_string()),
                 };
             }
@@ -146,6 +152,7 @@ pub async fn run_http(
                     response_size_bytes: 0,
                     headers: HashMap::new(),
                     body: String::new(),
+                    body_base64: None,
                     error: Some(e.to_string()),
                 };
             }
@@ -169,6 +176,7 @@ pub async fn run_http(
                         response_size_bytes: 0,
                         headers: HashMap::new(),
                         body: String::new(),
+                        body_base64: None,
                         error: Some(e.to_string()),
                     };
                 }
@@ -196,6 +204,7 @@ pub async fn run_http(
                 response_size_bytes: 0,
                 headers: HashMap::new(),
                 body: String::new(),
+                body_base64: None,
                 error: Some(format!("Failed to build HTTP client: {e}")),
             };
         }
@@ -217,6 +226,7 @@ pub async fn run_http(
                 response_size_bytes: 0,
                 headers: HashMap::new(),
                 body: String::new(),
+                body_base64: None,
                 error: Some(format!("Unsupported HTTP method: {other}")),
             };
         }
@@ -296,6 +306,7 @@ pub async fn run_http(
                             response_size_bytes: 0,
                             headers: HashMap::new(),
                             body: String::new(),
+                            body_base64: None,
                             error: Some(format!("Multipart body must be valid JSON: {e}")),
                         };
                     }
@@ -310,6 +321,7 @@ pub async fn run_http(
                             response_size_bytes: 0,
                             headers: HashMap::new(),
                             body: String::new(),
+                            body_base64: None,
                             error: Some(err_msg),
                         };
                     }
@@ -339,6 +351,7 @@ pub async fn run_http(
                             response_size_bytes: 0,
                             headers: HashMap::new(),
                             body: String::new(),
+                            body_base64: None,
                             error: Some(format!("Binary body must be valid Base64: {e}")),
                         };
                     }
@@ -360,27 +373,33 @@ pub async fn run_http(
             let status_code = status.as_u16();
             let status_text = status.canonical_reason().unwrap_or("").to_string();
 
-            let mut resp_headers = HashMap::new();
-            for (k, v) in res.headers() {
-                if let Ok(v_str) = v.to_str() {
-                    resp_headers.insert(k.as_str().to_string(), v_str.to_string());
-                }
-            }
+            let raw_headers = res.headers().clone();
+            let headers = http_body::collect_headers(&raw_headers);
 
             match res.bytes().await {
                 Ok(bytes) => {
                     let elapsed = start.elapsed().as_millis() as u64;
-                    let size = bytes.len();
-                    let body_str = String::from_utf8_lossy(&bytes).into_owned();
-
+                    let decoded = http_body::decode_content(
+                        &raw_headers,
+                        &bytes,
+                        http_body::MAX_DECODED_BODY_BYTES,
+                    );
+                    // An undecodable body is still returned, exactly as received.
+                    let (decoded, error) = match decoded {
+                        Ok(decoded) => (decoded, None),
+                        Err(e) => (None, Some(format!("Failed to decode response body: {e}"))),
+                    };
+                    let body = decoded.as_deref().unwrap_or(&bytes);
+                    let content = http_body::body_content(&raw_headers, body);
                     HttpExecutionResponse {
                         status_code,
                         status_text,
                         response_time_ms: elapsed,
-                        response_size_bytes: size,
-                        headers: resp_headers,
-                        body: body_str,
-                        error: None,
+                        response_size_bytes: body.len(),
+                        headers,
+                        body: content.text,
+                        body_base64: content.base64,
+                        error,
                     }
                 }
                 Err(e) => HttpExecutionResponse {
@@ -388,8 +407,9 @@ pub async fn run_http(
                     status_text,
                     response_time_ms: start.elapsed().as_millis() as u64,
                     response_size_bytes: 0,
-                    headers: resp_headers,
+                    headers,
                     body: String::new(),
+                    body_base64: None,
                     error: Some(format!("Failed to read response body: {e}")),
                 },
             }
@@ -401,6 +421,7 @@ pub async fn run_http(
             response_size_bytes: 0,
             headers: HashMap::new(),
             body: String::new(),
+            body_base64: None,
             error: Some(format!("{e}")),
         },
     }
@@ -755,8 +776,61 @@ mod tests {
         assert!(second.to_lowercase().contains("x-api-key: secret"));
     }
 
+    /// Sends one GET to a local server answering with `head` (header lines) and `body`.
+    async fn fetch(head: &str, body: &[u8]) -> (HttpExecutionResponse, String) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let mut raw = format!(
+            "HTTP/1.1 200 OK\r\n{head}content-length: {}\r\nconnection: close\r\n\r\n",
+            body.len()
+        )
+        .into_bytes();
+        raw.extend_from_slice(body);
+        let server = tokio::spawn(async move { respond_once_on(&listener, raw).await });
+        let res = run_http(spec_request(format!("http://{addr}/")), HashMap::new()).await;
+        (res, server.await.expect("server task"))
+    }
+
+    #[tokio::test]
+    async fn compressed_response_is_decoded_and_its_headers_are_kept() {
+        use std::io::Write;
+        let json = br#"{"ok":true}"#;
+        let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        enc.write_all(json).expect("gzip");
+        let gz = enc.finish().expect("gzip");
+
+        let (res, sent) = fetch("content-type: application/json\r\ncontent-encoding: gzip\r\n", &gz).await;
+        assert_eq!(res.error, None);
+        assert_eq!(res.body.as_bytes(), json);
+        assert_eq!(res.body_base64, None);
+        assert_eq!(res.response_size_bytes, json.len());
+        assert_eq!(res.headers["content-encoding"], "gzip");
+        assert_eq!(res.headers["content-length"], gz.len().to_string());
+        assert!(!sent.to_lowercase().contains("accept-encoding"), "no header the user did not set");
+    }
+
+    #[tokio::test]
+    async fn undecodable_response_keeps_its_status_and_bytes() {
+        let (res, _) = fetch("content-encoding: gzip\r\n", b"\x00\x01oops").await;
+        assert_eq!(res.status_code, 200);
+        assert!(res.error.expect("error").contains("Failed to decode response body"));
+        assert_eq!(res.body_base64.as_deref(), Some("AAFvb3Bz"));
+    }
+
+    #[tokio::test]
+    async fn every_cookie_and_binary_byte_reaches_the_ui() {
+        let (res, _) = fetch(
+            "content-type: image/png\r\nset-cookie: a=1\r\nset-cookie: b=2\r\n",
+            b"\x89PNG\x00",
+        )
+        .await;
+        assert_eq!(res.headers["set-cookie"], "a=1\nb=2");
+        assert_eq!(res.body_base64.as_deref(), Some("iVBORwA="));
+        assert_eq!(res.response_size_bytes, 5);
+    }
+
     /// Serves one request on a shared listener with a fixed raw HTTP response.
-    async fn respond_once_on(listener: &tokio::net::TcpListener, response: String) -> String {
+    async fn respond_once_on(listener: &tokio::net::TcpListener, response: impl AsRef<[u8]>) -> String {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let (mut sock, _) = listener.accept().await.expect("accept");
         let mut buf = Vec::new();
@@ -768,7 +842,7 @@ mod tests {
             }
             buf.extend_from_slice(&chunk[..n]);
         }
-        sock.write_all(response.as_bytes()).await.expect("write");
+        sock.write_all(response.as_ref()).await.expect("write");
         String::from_utf8_lossy(&buf).to_string()
     }
 }

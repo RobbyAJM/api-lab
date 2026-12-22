@@ -722,6 +722,17 @@ test('Before Response: withOriginalResponse keeps the wire response next to the 
   });
 });
 
+test('Before Response: a rewritten binary body drops the received bytes, Raw keeps them', async () => {
+  const res = { ...baseHttpRes(), body: '\uFFFDPNG', body_base64: 'iVBORw==' };
+  const rewritten = withOriginalResponse(res, await runBeforeResponseHook(`pm.response.body = 'text';`, baseHttpReq(), res, {}));
+  assert.equal(rewritten.body, 'text');
+  assert.equal(rewritten.body_base64, undefined);
+  assert.equal(rewritten.original_response?.body_base64, 'iVBORw==');
+
+  const headerOnly = await runBeforeResponseHook(`pm.response.headers.upsert({ key: 'X-A', value: '1' });`, baseHttpReq(), res, {});
+  assert.equal(headerOnly.response.body_base64, 'iVBORw==', 'a header change leaves the body alone');
+});
+
 test('Before Response: errors are prefixed and partial changes are kept', async () => {
   const result = await runBeforeResponseHook(
     `pm.response.body = 'x'; throw new Error('boom');`,

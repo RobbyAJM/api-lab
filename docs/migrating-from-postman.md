@@ -106,6 +106,10 @@ pm.request.headers.remove("X-Debug");
 | Before Response only: `body = "text" \| { ... }`, `setBody(x)`, `headers['X'] = v`, `headers.upsert / set / add / remove` | ✅ |
 | `pm.response.to.be.ok`, `pm.response.to.have.header()`, `pm.response.to.have.jsonBody()` | ❌ Use `pm.expect(pm.response.code).to.equal(200)` |
 
+Repeated response headers are read as one value joined with `, `. `Set-Cookie` is joined with a newline instead, because cookie dates contain commas: `pm.response.headers.get("Set-Cookie").split("\n")` gives every cookie.
+
+`text()` and `body` of a binary response (an image, PDF or archive) are only an approximate rendering of its bytes. Use the viewer's **Save to file** to get the exact content.
+
 In Before Response an object body becomes JSON text for HTTP (gRPC keeps the message object) and the response size is recomputed. The response viewer shows the modified response with a **Modified by script** badge; **Raw** shows it as received.
 
 ```js

@@ -1,8 +1,11 @@
 //! Response viewer logic: sizes and times, status badges, friendly gRPC / transport errors,
 //! `{{VAR}}` substitution and the plain-text trace copied from the response viewer.
 
+mod file_name;
 #[cfg(test)]
 mod tests;
+
+pub use file_name::response_file_name;
 
 use serde::Serialize;
 

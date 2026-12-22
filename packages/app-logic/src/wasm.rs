@@ -802,6 +802,12 @@ pub fn response_body_before_scripts(input_json: &str) -> String {
     bridge::response::response_body_before_scripts(input_json)
 }
 
+#[wasm_bindgen(js_name = responseFileName)]
+#[must_use]
+pub fn response_file_name(content_disposition: &str, content_type: &str, url: &str) -> String {
+    bridge::response::response_file_name(content_disposition, content_type, url)
+}
+
 #[wasm_bindgen(js_name = scriptChainFolderAncestry)]
 #[must_use]
 pub fn script_chain_folder_ancestry(folders_json: &str, folder_id: Option<String>) -> String {

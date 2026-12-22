@@ -170,6 +170,8 @@ export function formatCopyTrace(options: FormatCopyTraceOptions): string {
 export interface DisplayedResponseParts {
   /** Body to render (string for HTTP, any JSON value for gRPC). */
   body: any;
+  /** Exact bytes of a binary HTTP body; `body` is then only a lossy rendering. */
+  bodyBase64?: string;
   /** Headers (HTTP) or metadata (gRPC) to render. */
   headers: Record<string, string>;
   sizeBytes: number;
@@ -195,6 +197,7 @@ export function selectDisplayedResponse(
   if (showingOriginal && original) {
     return {
       body: original.body,
+      bodyBase64: (original as { body_base64?: string }).body_base64,
       headers: (isHttp ? (original as { headers?: Record<string, string> }).headers : (original as { metadata?: Record<string, string> }).metadata) || {},
       sizeBytes: Number(original.response_size_bytes || 0),
       isModified,
@@ -203,11 +206,21 @@ export function selectDisplayedResponse(
   }
   return {
     body: response.body,
+    bodyBase64: (response as HttpExecutionResponse).body_base64,
     headers: (isHttp ? (response as HttpExecutionResponse).headers : (response as GrpcExecutionResponse).metadata) || {},
     sizeBytes: Number(response.response_size_bytes || 0),
     isModified,
     showingOriginal: false,
   };
+}
+
+/** Header rows to list: several cookies in one `Set-Cookie` value (one per line) get a row each. */
+export function headerRows(headers: Record<string, string>): [string, string][] {
+  return Object.entries(headers).flatMap(([name, value]) =>
+    name.toLowerCase() === 'set-cookie'
+      ? String(value).split('\n').map((cookie): [string, string] => [name, cookie])
+      : [[name, value] as [string, string]]
+  );
 }
 
 function looksLikeJsonText(text: string): boolean {

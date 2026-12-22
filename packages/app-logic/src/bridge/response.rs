@@ -154,6 +154,12 @@ pub fn response_body_before_scripts(input_json: &str) -> String {
     )
 }
 
+/// Empty strings for a missing header or URL.
+#[must_use]
+pub fn response_file_name(content_disposition: &str, content_type: &str, url: &str) -> String {
+    response::response_file_name(content_disposition, content_type, url)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -170,6 +176,10 @@ mod tests {
             "14 UNAVAILABLE"
         );
         assert_eq!(response_grpc_status_label(42.0, ""), "CODE_42");
+        assert_eq!(
+            response_file_name("", "image/png", "http://h/a"),
+            "a.png"
+        );
         let friendly = parsed(&response_friendly_error("boom", None));
         assert_eq!(
             friendly["value"],

@@ -64,7 +64,7 @@ API Lab uses the operating system's built-in WebView (WebView2 on Windows, WebKi
 ## Features
 
 ### HTTP / REST client
-GET, POST, PUT, PATCH, DELETE, HEAD and OPTIONS. Path variables (`:id`), a query editor that stays in sync with the URL, and JSON, text, form-urlencoded, multipart and binary bodies. Auth can be Bearer, Basic, a custom header (API key), or inherited from the folder or collection. Paste a cURL command to create a request.
+GET, POST, PUT, PATCH, DELETE, HEAD and OPTIONS. Path variables (`:id`), a query editor that stays in sync with the URL, and JSON, text, form-urlencoded, multipart and binary bodies. Auth can be Bearer, Basic, a custom header (API key), or inherited from the folder or collection. Paste a cURL command to create a request. Responses compressed with gzip, deflate, Brotli or Zstandard are decoded, images are previewed, and any body can be saved to a file.
 
 ### gRPC client with server reflection
 Discovers services through gRPC Server Reflection (`grpc.reflection.v1alpha`), with no `.proto` files to manage. Supports unary, server-streaming, client-streaming and bidirectional calls, dynamic Protobuf ↔ JSON transcoding, metadata, deadlines and TLS detection. Sample payloads understand well-known types and enums. More: [docs/grpc-client.md](docs/grpc-client.md).
