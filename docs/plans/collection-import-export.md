@@ -61,6 +61,7 @@ one reader. The API Lab JSON file is the `Bundle` itself plus a header.
 | Piece | Location |
 |---|---|
 | `{{variable}}` scanner and resolver | **new** `packages/template`, dependency-free. Used by `rust-core` and `app-logic` (`rust-core` itself pulls in crypto crates that do not belong in the WASM build) |
+| Sensitive header, parameter and field names | **new** `packages/sensitive-names`, dependency-free, used by `redact.rs` and `app-logic`. `redact.ts` keeps its copy (the logger runs before WebAssembly is loaded); a test compares the two |
 | Bundle model, readers, writers, script checks, secret scrub | **new** `packages/app-logic/src/transfer/` (`model`, `detect`, `postman`, `insomnia`, `bruno`, `api_lab`, `scripts`, `secrets`) |
 | WASM bridge | `packages/app-logic/src/bridge/transfer.rs`, `wasm.rs` |
 | Import DTOs | `packages/rust-core/src/dto.rs`, mirrored in `packages/api-types` |
@@ -202,7 +203,7 @@ Default: **Include secrets** is off.
 
 Scripts and bodies cannot be scrubbed reliably, so the dialog says so and lists requests whose
 script or body looks like it holds a credential. The sensitive-name list is the one in
-`redact.ts` / `redact.rs`; put a shared Rust copy in place rather than adding a third.
+`redact.ts` / `redact.rs`, shared through `packages/sensitive-names`.
 
 ---
 
@@ -292,6 +293,22 @@ Each step is one PR, useful on its own, with a version bump and tests.
 - MCP: a sensitive variable reached through another variable is withheld and masked too, and a
   saved host built from several variables is protected as a whole.
 - Check every send path: both editors, workflow nodes, MCP tools, gRPC streams and FIX.
+
+### Notes on step 2
+
+- A request description has no field in the editor. It is kept in the config (`description`), so
+  it survives saving and an export.
+- `:order-id` path variables are renamed to `:order_id`, with a note: the editor accepts letters,
+  digits and `_`.
+- Methods the native sender does not know (`COPY`, `PURGE`, …) are imported and flagged.
+- Folders deeper than 20 levels are flattened into the last level, with a warning.
+- Globals files are read too; they rank below collection variables.
+- Variables used by a request and defined in no imported file are listed once per collection,
+  because API Lab does not send a request with an undefined variable. So are unknown built-ins
+  such as `{{$randomFirstName}}`, per request.
+- A variable that looks like a secret but is not marked as one is flagged, not hidden.
+- Supported assertions are read from the editor's catalog; everything else is in the tables of
+  `transfer/scripts.rs`.
 
 ---
 

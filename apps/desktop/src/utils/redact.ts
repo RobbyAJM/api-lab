@@ -1,12 +1,15 @@
 /**
  * Redaction for anything written to the log file, the DevTools console via the logger,
  * or a diagnostics report. Mirrors `src-tauri/src/redact.rs`; keep the two in sync.
+ *
+ * The sensitive names are also in `packages/sensitive-names` (Rust). This copy exists because
+ * the logger runs before the WebAssembly module is loaded; `redact.test.ts` compares them.
  */
 
 export const REDACTED = '[redacted]';
 
-const SENSITIVE_EXACT = new Set(['key', 'sig', 'pwd', 'pass', 'jwt', 'otp', 'mfa']);
-const SENSITIVE_PARTS = [
+export const SENSITIVE_EXACT = new Set(['key', 'sig', 'pwd', 'pass', 'jwt', 'otp', 'mfa']);
+export const SENSITIVE_PARTS = [
   'token',
   'secret',
   'password',

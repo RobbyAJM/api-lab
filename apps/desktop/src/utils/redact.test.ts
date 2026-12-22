@@ -1,7 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import {
   REDACTED,
+  SENSITIVE_EXACT,
+  SENSITIVE_PARTS,
   isSensitiveName,
   isSensitiveQueryName,
   redactHeader,
@@ -30,6 +33,16 @@ test('sensitive names match the Rust rules', () => {
     assert.equal(isSensitiveName(name), false, name);
   }
   assert.equal(isSensitiveQueryName('code'), true);
+});
+
+test('the lists equal those of packages/sensitive-names', () => {
+  const source = readFileSync(new URL('../../../../packages/sensitive-names/src/lib.rs', import.meta.url), 'utf8');
+  const list = (name: string) => {
+    const body = source.split(`const ${name}: &[&str] = &[`)[1].split(']')[0];
+    return [...body.matchAll(/"([^"]+)"/g)].map((m) => m[1]);
+  };
+  assert.deepEqual([...SENSITIVE_EXACT], list('SENSITIVE_EXACT'));
+  assert.deepEqual(SENSITIVE_PARTS, list('SENSITIVE_PARTS'));
 });
 
 test('redactHeader hides sensitive header values only', () => {

@@ -1,0 +1,8 @@
+[package]
+name = "sensitive-names"
+version.workspace = true
+edition.workspace = true
+description = "Which header, parameter and field names carry a secret."
+
+# Dependency-free: the native log redaction and app-logic (WebAssembly) both use it.
+[dependencies]

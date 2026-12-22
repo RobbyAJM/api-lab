@@ -9,6 +9,7 @@ members = [
     "packages/mcp-stdio-bridge",
     "packages/app-logic",
     "packages/template",
+    "packages/sensitive-names",
 ]
 
 [workspace.package]
@@ -58,6 +59,7 @@ tokio-util = "0.7"
 rust-core = { path = "packages/rust-core" }
 app-logic = { path = "packages/app-logic" }
 template = { path = "packages/template" }
+sensitive-names = { path = "packages/sensitive-names" }
 grpc-client = { path = "packages/grpc-client" }
 fix-client = { path = "packages/fix-client" }
 

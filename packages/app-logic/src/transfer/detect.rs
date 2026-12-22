@@ -1,0 +1,110 @@
+//! Tells what kind of file the user picked.
+
+use crate::js::json::{self, Value};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Format {
+    /// v2.1, or a collection that does not say.
+    PostmanCollection21,
+    PostmanCollection20,
+    PostmanEnvironment,
+    PostmanGlobals,
+}
+
+impl Format {
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Format::PostmanCollection21 => "Postman v2.1",
+            Format::PostmanCollection20 => "Postman v2.0",
+            Format::PostmanEnvironment => "Postman environment",
+            Format::PostmanGlobals => "Postman globals",
+        }
+    }
+}
+
+const SUPPORTED: &str =
+    "API Lab imports Postman collections (v2.1 and v2.0) and Postman environments.";
+
+/// The format of a file and its parsed content.
+///
+/// # Errors
+///
+/// A message for the user: what the file is, or what is supported.
+pub fn detect(text: &str) -> Result<(Format, Value), String> {
+    let text = text.trim_start_matches('\u{feff}').trim();
+    if text.is_empty() {
+        return Err("The file is empty.".to_owned());
+    }
+    if !text.starts_with(['{', '[']) {
+        return Err(not_json(text));
+    }
+    let doc =
+        json::parse(text).map_err(|e| format!("The file is not valid JSON, or is cut off: {e}"))?;
+    // The Postman API wraps what its app exports.
+    let doc = match (doc.get("collection"), doc.get("environment")) {
+        (Some(inner), _) if inner.get("item").is_some() => inner.clone(),
+        (_, Some(inner)) if inner.get("values").is_some() => inner.clone(),
+        _ => doc,
+    };
+    let format = classify(&doc)?;
+    Ok((format, doc))
+}
+
+fn classify(doc: &Value) -> Result<Format, String> {
+    let has = |key: &str| doc.get(key).is_some_and(|v| !v.is_null());
+    let is_list = |key: &str| doc.get(key).is_some_and(|v| v.as_array().is_some());
+
+    if is_list("item") && doc.get("info").is_some_and(|i| i.as_object().is_some()) {
+        let schema = doc
+            .get("info")
+            .and_then(|i| i.get("schema"))
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        return if schema.contains("/v2.0") {
+            Ok(Format::PostmanCollection20)
+        } else if schema.is_empty() || schema.contains("/v2.") {
+            Ok(Format::PostmanCollection21)
+        } else {
+            Err("This Postman collection version is not supported. Export the collection as v2.1 JSON.".to_owned())
+        };
+    }
+    if is_list("values") && (has("name") || has("_postman_variable_scope")) {
+        let scope = doc.get("_postman_variable_scope").and_then(Value::as_str);
+        return Ok(if scope == Some("globals") {
+            Format::PostmanGlobals
+        } else {
+            Format::PostmanEnvironment
+        });
+    }
+    if is_list("requests") && (is_list("order") || is_list("folders")) {
+        return Err(
+            "This is a Postman v1 collection. Export the collection as v2.1 JSON.".to_owned(),
+        );
+    }
+    if is_list("collections") && is_list("environments") {
+        return Err(
+            "This is a Postman data backup. Export each collection as v2.1 JSON.".to_owned(),
+        );
+    }
+    if has("openapi") || has("swagger") {
+        return Err("This is an OpenAPI document. Use Generate Swagger on a collection to turn it into requests.".to_owned());
+    }
+    Err(format!("Unknown file. {SUPPORTED}"))
+}
+
+/// Why a file that is not JSON cannot be read.
+fn not_json(text: &str) -> String {
+    let line = |start: &str| {
+        text.lines()
+            .take(50)
+            .any(|l| l.trim_start().starts_with(start))
+    };
+    if line("openapi:") || line("swagger:") {
+        return "This is an OpenAPI document. Use Generate Swagger on a collection to turn it into requests.".to_owned();
+    }
+    if line("$kind:") {
+        return "This is a Postman v3 collection. Export this collection as v2.1 JSON.".to_owned();
+    }
+    format!("The file is not JSON. {SUPPORTED}")
+}

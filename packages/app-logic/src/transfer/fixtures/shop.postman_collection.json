@@ -1,0 +1,103 @@
+{
+  "info": {
+    "_postman_id": "00000000-0000-4000-8000-000000000001",
+    "name": "Shop API",
+    "description": "Sample shop",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{access-token}}", "type": "string" }] },
+  "event": [
+    { "listen": "prerequest", "script": { "type": "text/javascript", "exec": ["// collection", "pm.collectionVariables.set('trace', '1');"] } },
+    { "listen": "test", "script": { "exec": "pm.test('fast', () => pm.expect(pm.response.responseTime).to.be.below(900));" } }
+  ],
+  "variable": [
+    { "key": "base-url", "value": "https://{{host}}/v1" },
+    { "key": "host", "value": "shop.example.test" },
+    { "key": "page.size", "value": 20 },
+    { "key": "old", "value": "x", "disabled": true },
+    { "key": "client_secret", "value": "planted-looking-value" }
+  ],
+  "item": [
+    {
+      "name": "Orders",
+      "description": { "content": "Order calls", "type": "text/markdown" },
+      "auth": { "type": "apikey", "apikey": [{ "key": "in", "value": "query" }, { "key": "key", "value": "api_key" }, { "key": "value", "value": "{{order-key}}" }] },
+      "variable": [{ "key": "host", "value": "orders.example.test" }, { "key": "region", "value": "eu" }],
+      "event": [{ "listen": "test", "script": { "exec": ["tests['ok'] = responseCode.code === 200;"] } }],
+      "item": [
+        {
+          "name": "Search",
+          "request": {
+            "method": "GET",
+            "description": "Finds orders",
+            "header": [
+              { "key": "Accept", "value": "application/json", "description": "wanted type" },
+              { "key": "X-Old", "value": "1", "disabled": true },
+              { "key": "X-Tag", "value": "a" },
+              { "key": "x-tag", "value": "b" }
+            ],
+            "url": {
+              "raw": "{{base-url}}/orders/:order-id/lines?q=a%20b&size={{page.size}}",
+              "host": ["{{base-url}}"],
+              "path": ["orders", ":order-id", "lines"],
+              "query": [
+                { "key": "q", "value": "a%20b", "description": "text" },
+                { "key": "size", "value": "{{page.size}}" },
+                { "key": "debug", "value": null, "disabled": true }
+              ],
+              "variable": [{ "key": "order-id", "value": "42", "description": "the order" }]
+            }
+          },
+          "response": [
+            { "name": "ok", "code": 200, "status": "OK", "responseTime": 12, "header": [{ "key": "Content-Type", "value": "application/json" }, { "key": "Set-Cookie", "value": "a=1" }, { "key": "Set-Cookie", "value": "b=2" }], "body": "{\"items\":[]}" },
+            { "name": "missing", "code": 404, "status": "Not Found", "header": null, "body": null }
+          ]
+        },
+        {
+          "name": "Export",
+          "protocolProfileBehavior": { "followRedirects": false, "disableBodyPruning": true, "strictSSL": true },
+          "request": {
+            "auth": { "type": "awsv4", "awsv4": [{ "key": "accessKey", "value": "x" }] },
+            "method": "COPY",
+            "url": "https://files.example.test/export"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Bodies",
+      "item": [
+        { "name": "Json", "request": { "method": "POST", "header": [], "url": { "raw": "{{base-url}}/json" }, "body": { "mode": "raw", "raw": "{\"id\": \"{{$guid}}\", \"who\": \"{{$randomFirstName}}\", \"n\": {{count}}}", "options": { "raw": { "language": "json" } } } } },
+        { "name": "Xml", "request": { "method": "POST", "url": { "raw": "{{base-url}}/xml" }, "body": { "mode": "raw", "raw": "<a/>", "options": { "raw": { "language": "xml" } } } } },
+        { "name": "Plain json header", "request": { "method": "PUT", "header": "Content-Type: application/json\nX-Two: 2", "url": { "raw": "{{base-url}}/plain" }, "body": { "mode": "raw", "raw": "[1]" } } },
+        { "name": "Form", "request": { "method": "POST", "url": { "raw": "{{base-url}}/form" }, "body": { "mode": "urlencoded", "urlencoded": [{ "key": "a b", "value": "1&2" }, { "key": "t", "value": "{{access-token}}", "description": "note" }, { "key": "off", "value": "x", "disabled": true }] } } },
+        { "name": "Upload", "request": { "method": "POST", "url": { "raw": "{{base-url}}/upload" }, "body": { "mode": "formdata", "formdata": [{ "key": "title", "value": "hi", "type": "text" }, { "key": "files", "type": "file", "src": ["/tmp/one.png", "C:\\two.png"] }, { "key": "skip", "value": "x", "type": "text", "disabled": true }] } } },
+        { "name": "Binary", "request": { "method": "POST", "url": { "raw": "{{base-url}}/bin" }, "body": { "mode": "file", "file": { "src": "/tmp/data.bin" } } } },
+        { "name": "GraphQL", "request": { "method": "POST", "url": { "raw": "{{base-url}}/graphql" }, "body": { "mode": "graphql", "graphql": { "query": "query Q($id: ID!) {\n  order(id: $id) { id }\n}", "variables": "{\"id\": {{count}}}", "operationName": "Q" } } } },
+        { "name": "Disabled body", "request": { "method": "POST", "url": { "raw": "{{base-url}}/none" }, "body": { "mode": "raw", "raw": "x", "disabled": true } } }
+      ]
+    },
+    {
+      "name": "Auth kinds",
+      "auth": { "type": "noauth" },
+      "item": [
+        { "name": "None", "request": { "auth": { "type": "noauth" }, "method": "GET", "url": "https://a.example.test?x=1" } },
+        { "name": "Basic", "request": { "auth": { "type": "basic", "basic": [{ "key": "username", "value": "{{user}}" }, { "key": "password", "value": "literal-password" }] }, "method": "GET", "url": "https://a.example.test/basic" } },
+        { "name": "Key header", "request": { "auth": { "type": "apikey", "apikey": [{ "key": "key", "value": "X-Api-Key" }, { "key": "value", "value": "literal-key" }] }, "method": "GET", "url": "https://a.example.test/key" } },
+        { "name": "Key query", "request": { "auth": { "type": "apikey", "apikey": [{ "key": "in", "value": "query" }, { "key": "key", "value": "k" }, { "key": "value", "value": "v" }] }, "method": "GET", "url": "https://a.example.test/keyq" } },
+        { "name": "OAuth", "request": { "auth": { "type": "oauth2", "oauth2": [{ "key": "accessToken", "value": "tok" }, { "key": "addTokenTo", "value": "header" }] }, "method": "GET", "url": "https://a.example.test/oauth" } },
+        { "name": "OAuth prefix", "request": { "auth": { "type": "oauth2", "oauth2": [{ "key": "accessToken", "value": "tok" }, { "key": "headerPrefix", "value": "Token" }] }, "method": "GET", "url": "https://a.example.test/oauth" } }
+      ]
+    },
+    {
+      "name": "Scripted",
+      "certificate": { "name": "ignored here" },
+      "event": [
+        { "listen": "prerequest", "script": { "exec": ["pm.environment.set('count', 3);"] } },
+        { "listen": "test", "script": { "exec": ["const data = pm.response.json();", "pm.sendRequest('https://x.example.test');", "pm.expect(data.id).to.exist;"] } }
+      ],
+      "request": { "method": "delete", "url": { "protocol": "https", "host": ["api", "example", "test"], "port": "8443", "path": ["a", { "type": "string", "value": ":id" }], "query": [], "variable": [{ "key": "id", "value": "7" }] }, "proxy": { "host": "proxy.example.test" } }
+    },
+    { "name": "Broken" }
+  ]
+}

@@ -105,6 +105,7 @@ dependencies = [
  "rmcp",
  "rust-core",
  "ruzstd",
+ "sensitive-names",
  "serde",
  "serde_json",
  "tauri",
@@ -153,6 +154,7 @@ dependencies = [
 name = "app-logic"
 version = "0.1.0"
 dependencies = [
+ "sensitive-names",
  "serde",
  "serde_json",
  "template",
@@ -4526,6 +4528,10 @@ dependencies = [
  "serde",
  "serde_core",
 ]
+
+[[package]]
+name = "sensitive-names"
+version = "0.1.0"
 
 [[package]]
 name = "serde"
