@@ -246,23 +246,15 @@ jobs:
 
       - name: Create macOS DMG
         if: runner.os == 'macOS'
-        working-directory: apps/desktop
         shell: bash
         env:
           RELEASE_VERSION: ${{ env.RELEASE_TAG }}
         run: |
-          VERSION="${RELEASE_VERSION#v}"
-          APP="../../target/${{ matrix.target }}/release/bundle/macos/API Lab.app"
-          DMG_DIR="../../target/${{ matrix.target }}/release/bundle/dmg"
-          mkdir -p "${DMG_DIR}"
-          test -d "${APP}"
-          hdiutil create \
-            -volname "API Lab" \
-            -srcfolder "${APP}" \
-            -ov \
-            -format UDZO \
-            -imagekey zlib-level=9 \
-            "${DMG_DIR}/API.Lab_${VERSION}_universal.dmg"
+          BUNDLE_DIR="target/${{ matrix.target }}/release/bundle"
+          df -h .
+          node scripts/create-macos-dmg.mjs \
+            "${BUNDLE_DIR}/macos/API Lab.app" \
+            "${BUNDLE_DIR}/dmg/API.Lab_${RELEASE_VERSION#v}_universal.dmg"
 
       - name: Collect Linux bundles
         if: runner.os == 'Linux'
