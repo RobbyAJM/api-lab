@@ -141,7 +141,9 @@ jobs:
             bundles: msi,nsis
             artifact: windows-x86_64
           - name: macOS Universal
-            os: macos-latest
+            # Intel: GitHub often had no arm64 runner free, which blocked whole releases. The
+            # universal target builds for both architectures on either machine.
+            os: macos-15-intel
             target: universal-apple-darwin
             bundles: app
             artifact: macos-universal
