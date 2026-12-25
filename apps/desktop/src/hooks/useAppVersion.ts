@@ -1,7 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { getBuildTimeAppVersion, resolveClientVersion } from '../utils/appVersion';
 import { fetchServerVersion, getServerUrl, type ServerVersionInfo } from '../utils/serverConfig';
+import { serverMismatch, type ServerMismatch } from '../utils/serverCompatibility';
 
 let cachedClientVersionPromise: Promise<string> | null = null;
 
@@ -38,4 +39,11 @@ export function useServerVersion(serverUrl?: string) {
     staleTime: 60_000,
     retry: false,
   });
+}
+
+/** How the app and the server it uses do not match, or null. */
+export function useServerMismatch(): ServerMismatch | null {
+  const clientVersion = useClientVersion();
+  const { data: server } = useServerVersion();
+  return useMemo(() => serverMismatch(clientVersion, server?.version), [clientVersion, server?.version]);
 }

@@ -1013,3 +1013,15 @@ pub fn transfer_export_environment(environment_json: &str, options_json: &str) -
 pub fn transfer_report(title: &str, warnings_json: &str) -> String {
     bridge::transfer::transfer_report(title, warnings_json)
 }
+
+#[wasm_bindgen(js_name = versionServerMismatch)]
+#[must_use]
+pub fn version_server_mismatch(app: &str, server: &str, min_server: &str) -> String {
+    bridge::version::version_server_mismatch(app, server, min_server)
+}
+
+#[wasm_bindgen(js_name = versionUpdateWarning)]
+#[must_use]
+pub fn version_update_warning(update: &str, min_server: &str, server: &str) -> String {
+    bridge::version::version_update_warning(update, min_server, server)
+}

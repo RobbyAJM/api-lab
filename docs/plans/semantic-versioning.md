@@ -5,7 +5,7 @@ Goal: make API Lab's version number say what changed. Today it is a CI counter. 
 release happens when we decide to make one, and the app warns when it and the server do not match.
 
 Checked against `origin/main` at `24c5eb1` (v0.1.298) on 2026-12-25. Decided: the first SemVer
-release is **1.0.0** (D1). Steps 1 and 2 are on `main`.
+release is **1.0.0** (D1). Steps 1 to 3 are on `main`.
 
 ## 0. Requirements
 
@@ -167,17 +167,23 @@ The app updates itself, but servers are upgraded by hand. A new app with an old 
 therefore the normal case, and a major release is where it breaks.
 
 **Rule:** each app version knows the oldest server it works with, `MIN_SERVER_VERSION`. It is
-stored next to the version in `Cargo.toml` (`[workspace.metadata.api-lab]`) and starts at
-`0.1.298`. Raising it is a breaking change.
+`min-server-version` in `[workspace.metadata.api-lab]`, next to the version in `Cargo.toml`, and
+starts at `0.1.298`. Raising it is a breaking change. The `version` job refuses a value that is
+higher than the version itself.
 
 | Situation | What the user sees |
 |---|---|
 | Server is at least `MIN_SERVER_VERSION`, same major or lower | Nothing |
 | Server is older than that | "This server (0.1.283) may be too old for API Lab 1.0.0. Upgrade it to 0.1.298 or later." |
-| Server has a higher major | "This server (2.0.0) is newer than your app. Update API Lab." |
+| Server has a higher major | "This server (2.0.0) is newer than your app (1.0.0). Update API Lab." |
 | An update needs a newer server than the connected one | Settings → Updates: "Version 2.0.0 needs server 2.0.0 or later. Yours is 1.4.2. Upgrade the server first." |
 | Server version unknown | Nothing, as today |
 
+The two server warnings show as a button in the top bar ("Server outdated" or "App outdated") and
+in Settings, where the button leads.
+
+- **`0.1.0` counts as unknown.** Servers up to 0.1.298 reported it when they were built without
+  git tags, whatever their age. The release v0.1.0 had no version endpoint, so nothing is missed.
 - **Warnings only, never a block.** Servers built from source between tags report an older number
   than they are, and nobody should be locked out of their data.
 - The update warning needs `min_server_version` in `latest.json`. The updater plugin already

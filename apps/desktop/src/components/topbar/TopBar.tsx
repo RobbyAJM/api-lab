@@ -5,6 +5,7 @@ import {
   ArrowRight,
   Search,
   UserPlus,
+  AlertTriangle,
   ArrowUpCircle,
   RefreshCw,
 } from 'lucide-react';
@@ -13,6 +14,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { useShallow } from 'zustand/react/shallow';
 import { useAppStore } from '../../store/useAppStore';
 import { useUpdateStore } from '../../store/useUpdateStore';
+import { useServerMismatch } from '../../hooks/useAppVersion';
 import { formatVersionLabel } from '../../utils/appVersion';
 import { WorkspaceDropdown } from './WorkspaceDropdown';
 import { OnlineUsersPopover } from './OnlineUsersPopover';
@@ -32,6 +34,7 @@ export const TopBar: React.FC = () => {
       downloadProgress: s.downloadProgress,
     }))
   );
+  const serverMismatch = useServerMismatch();
   const lastToggleRef = useRef(0);
 
   const showUpdateButton =
@@ -134,7 +137,7 @@ export const TopBar: React.FC = () => {
       className="h-9 w-full bg-zinc-950 border-b border-zinc-800/80 flex items-center justify-between px-2 select-none flex-shrink-0 cursor-default"
     >
       {/* Left: Navigation & Workspace */}
-      <div className="flex items-center gap-1 min-w-0" data-tauri-no-drag>
+      <div className="flex items-center gap-1 flex-shrink-0" data-tauri-no-drag>
         {/* Navigation arrows */}
         <div className="flex items-center text-zinc-500 mr-1">
           <button
@@ -173,7 +176,7 @@ export const TopBar: React.FC = () => {
       />
 
       {/* Center: Global Search Bar */}
-      <div className="w-80 max-w-sm mx-2" data-tauri-no-drag>
+      <div className="w-80 min-w-0 mx-2" data-tauri-no-drag>
         <button
           type="button"
           onClick={() => setEndpointSearchOpen(true)}
@@ -196,7 +199,7 @@ export const TopBar: React.FC = () => {
       />
 
       {/* Right: Presence, Invite, Notification, Profile, Window Controls */}
-      <div className="flex items-center gap-1.5 h-full" data-tauri-no-drag>
+      <div className="flex items-center gap-1.5 h-full flex-shrink-0" data-tauri-no-drag>
         {/* Online users in workspace */}
         <OnlineUsersPopover />
 
@@ -210,6 +213,24 @@ export const TopBar: React.FC = () => {
           >
             <UserPlus size={12} className="text-zinc-400" />
             <span>Invite</span>
+          </button>
+        )}
+
+        {/* Shown while the app and its server do not match */}
+        {serverMismatch && (
+          <button
+            type="button"
+            onClick={() =>
+              openSystemTab('settings', {
+                section: serverMismatch.outdated === 'server' ? 'general' : 'update',
+              })
+            }
+            className="flex items-center gap-1 px-2 py-0.5 rounded text-xs font-medium text-amber-200 bg-amber-950/20 hover:bg-amber-950/40 border border-amber-700/70 transition whitespace-nowrap"
+            title={serverMismatch.message}
+            aria-label={serverMismatch.message}
+          >
+            <AlertTriangle size={12} className="text-amber-400" />
+            <span>{serverMismatch.outdated === 'server' ? 'Server outdated' : 'App outdated'}</span>
           </button>
         )}
 

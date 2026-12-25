@@ -155,6 +155,7 @@ name = "app-logic"
 version = "0.1.298"
 dependencies = [
  "granit-parser",
+ "semver",
  "sensitive-names",
  "serde",
  "serde_json",

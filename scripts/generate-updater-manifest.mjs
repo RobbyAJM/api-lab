@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { minServerVersion as readMinServerVersion } from "./release-version.mjs";
 
 export const DEFAULT_REQUIRED_PLATFORMS = [
   "windows-x86_64",
@@ -123,7 +124,8 @@ export function resolvePlatformEntries({
 }
 
 /**
- * Builds the complete Tauri v2 static updater manifest (`latest.json`).
+ * Builds the complete Tauri v2 static updater manifest (`latest.json`). The updater ignores
+ * `min_server_version` and hands it to the app, which warns when its server is older.
  */
 export function buildUpdaterManifest({
   dir,
@@ -131,6 +133,7 @@ export function buildUpdaterManifest({
   repo,
   notes = "",
   pubDate = new Date().toISOString(),
+  minServerVersion = readMinServerVersion(),
   requiredPlatforms = DEFAULT_REQUIRED_PLATFORMS,
 }) {
   const { tag, version } = normalizeReleaseVersion(rawTag);
@@ -156,6 +159,7 @@ export function buildUpdaterManifest({
     version,
     notes: cleanNotes,
     pub_date: pubDate,
+    min_server_version: minServerVersion,
     platforms,
   };
 }

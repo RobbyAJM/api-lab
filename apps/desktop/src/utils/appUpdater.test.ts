@@ -96,6 +96,7 @@ test('checkForAppUpdate returns up-to-date or normalized available info in Tauri
     currentVersion: '0.1.175',
     date: '2026-12-02T03:00:00Z',
     body: '  Added auto updater  ',
+    rawJson: { version: 'v0.1.176', min_server_version: '0.1.170' },
     downloadAndInstall: async () => {},
     close: async () => {},
   };
@@ -114,6 +115,7 @@ test('checkForAppUpdate returns up-to-date or normalized available info in Tauri
       currentVersion: '0.1.175',
       date: '2026-12-02T03:00:00Z',
       notes: 'Added auto updater',
+      minServerVersion: '0.1.170',
       releases: [
         { version: '0.1.176', date: '2026-12-02T03:00:00Z', notes: 'Added auto updater' },
       ],

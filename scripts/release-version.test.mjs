@@ -10,6 +10,7 @@ import {
   parseRemoteTags,
   parseVersion,
   planRelease,
+  minServerVersion,
   readWorkspaceVersion,
   releaseNotes,
   workspaceVersion,
@@ -86,10 +87,28 @@ test('a version below the newest tag is refused, compared as numbers', () => {
   assert.throws(() => plan('1.0.0-rc.1'), /MAJOR\.MINOR\.PATCH/);
 });
 
+const cargoToml = (version, minimum) =>
+  `[workspace.package]\nversion = "${version}"\n\n[workspace.metadata.api-lab]\nmin-server-version = "${minimum}"\n`;
+
+test('the oldest supported server is a version that exists', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'min-server-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const read = (text) => {
+    fs.writeFileSync(path.join(root, 'Cargo.toml'), text);
+    return minServerVersion(root);
+  };
+  assert.equal(read(cargoToml('1.4.0', '0.1.298')), '0.1.298');
+  assert.equal(read(cargoToml('2.0.0', '2.0.0')), '2.0.0');
+  assert.throws(() => read(cargoToml('1.4.0', '1.5.0')), /higher than the version/);
+  assert.throws(() => read(cargoToml('1.4.0', '1.4')), /not MAJOR\.MINOR\.PATCH/);
+  assert.throws(() => read('[workspace.package]\nversion = "1.0.0"\n'), /no \[workspace\.metadata\.api-lab\]/);
+  assert.match(minServerVersion(), /^\d+\.\d+\.\d+$/);
+});
+
 test('check writes the decision for the workflow, and needs notes for a new version', (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'release-version-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  fs.writeFileSync(path.join(root, 'Cargo.toml'), '[workspace.package]\nversion = "1.0.0"\n');
+  fs.writeFileSync(path.join(root, 'Cargo.toml'), cargoToml('1.0.0', '0.1.298'));
   const output = path.join(root, 'output');
   const env = { ...MAIN_PUSH, GITHUB_OUTPUT: output };
   const changelog = path.join(root, 'CHANGELOG.md');

@@ -19,6 +19,8 @@ import { apiRequest } from '../../api/client';
 import { AvatarPlayground } from './avatar/AvatarPlayground';
 import { SecuritySettingsTab } from './SecuritySettingsTab';
 import { UpdateSettingsTab } from './UpdateSettingsTab';
+import { CompatibilityWarning } from './CompatibilityWarning';
+import { serverMismatch } from '../../utils/serverCompatibility';
 import { DiagnosticsSettingsTab } from './DiagnosticsSettingsTab';
 import { McpSettingsTab } from './McpSettingsTab';
 import { THEMES } from '../../utils/theme';
@@ -130,6 +132,11 @@ export const SettingsView: React.FC = () => {
   const clientVersion = useClientVersion();
   const { data: serverVersionInfo, isFetching: isFetchingServerVersion } = useServerVersion(
     getServerUrl()
+  );
+
+  const mismatch = serverMismatch(
+    clientVersion,
+    testedServerVersion?.version ?? serverVersionInfo?.version
   );
 
   const hasAvailableUpdate = useUpdateStore(
@@ -465,6 +472,7 @@ export const SettingsView: React.FC = () => {
                       </span>
                     </div>
                   </div>
+                  {mismatch && <CompatibilityWarning message={mismatch.message} />}
                 </div>
               </div>
             )}

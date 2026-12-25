@@ -58,6 +58,8 @@ Not covered, because nothing outside this repository uses them: the Rust crates,
 
 A fix that changes behaviour is a patch when the old behaviour was clearly wrong, and major when people could reasonably depend on it. If in doubt, choose major.
 
+The app warns when its server is older than `min-server-version` in the root `Cargo.toml`, and before an update that needs a newer server. If the app starts to depend on a route or field that the server at that version doesn't have, and can't do without it, raise `min-server-version` to the version that adds it. That is a breaking change.
+
 Commit messages decide the next version:
 
 | Commit | Raises |

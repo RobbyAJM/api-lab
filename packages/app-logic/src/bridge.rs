@@ -12,6 +12,7 @@ pub mod script_chain;
 pub mod sidebar;
 pub mod transfer;
 pub mod variables;
+pub mod version;
 pub mod workflow;
 
 use serde::de::DeserializeOwned;

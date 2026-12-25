@@ -9,7 +9,7 @@ import {
 } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
 import { useUpdateStore } from '../../store/useUpdateStore';
-import { useClientVersion } from '../../hooks/useAppVersion';
+import { useClientVersion, useServerMismatch, useServerVersion } from '../../hooks/useAppVersion';
 import { formatVersionLabel } from '../../utils/appVersion';
 import {
   GITHUB_REPO_SLUG,
@@ -21,6 +21,8 @@ import {
   formatLastCheckedLabel,
   formatNextCheckLabel,
 } from '../../utils/updateScheduler';
+import { updateServerWarning } from '../../utils/serverCompatibility';
+import { CompatibilityWarning } from './CompatibilityWarning';
 
 function formatReleaseDate(raw?: string): string | null {
   if (!raw) return null;
@@ -35,6 +37,8 @@ function formatReleaseDate(raw?: string): string | null {
 
 export const UpdateSettingsTab: React.FC = () => {
   const clientVersion = useClientVersion();
+  const { data: serverVersion } = useServerVersion();
+  const mismatch = useServerMismatch();
   const {
     status,
     availableUpdate,
@@ -93,6 +97,11 @@ export const UpdateSettingsTab: React.FC = () => {
       : [{ version: availableUpdate.version, date: availableUpdate.date, notes: availableUpdate.notes }]
     : [];
 
+  // The update's own warning first: it says what to do before pressing Install.
+  const compatibilityWarning =
+    updateServerWarning(availableUpdate, serverVersion?.version) ??
+    (mismatch?.outdated === 'app' ? mismatch.message : null);
+
   const handleOpenReleases = () => {
     void openExternalUrl(releaseUrl);
   };
@@ -150,6 +159,8 @@ export const UpdateSettingsTab: React.FC = () => {
           </span>
         </div>
       </div>
+
+      {compatibilityWarning && <CompatibilityWarning message={compatibilityWarning} />}
 
       {/* Action Buttons */}
       <div className="flex flex-wrap items-center gap-2">

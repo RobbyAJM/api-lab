@@ -16,6 +16,7 @@ serde_json = { workspace = true, features = ["unbounded_depth"] }
 granit-parser = { version = "3.1", default-features = false, features = ["error_messages"] }
 template = { workspace = true }
 sensitive-names = { workspace = true }
+semver = "1.0"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wasm-bindgen = "=0.2.130"

@@ -33,19 +33,40 @@ export function compareParsed(a, b) {
   return a[0] - b[0] || a[1] - b[1] || a[2] - b[2];
 }
 
+/** The string at `key` in `[section]`, from the text of the root Cargo.toml. */
+function readCargoString(cargoToml, section, key) {
+  let current = null;
+  for (const line of cargoToml.split(/\r?\n/)) {
+    current = /^\s*\[+([^\]]+)\]/.exec(line)?.[1].trim() ?? current;
+    const match = current === section && /^\s*([\w-]+)\s*=\s*"([^"]*)"/.exec(line);
+    if (match && match[1] === key) return match[2];
+  }
+  throw new Error(`Cargo.toml has no [${section}] ${key}.`);
+}
+
 /** `[workspace.package] version` from the text of the root Cargo.toml. */
 export function readWorkspaceVersion(cargoToml) {
-  let inSection = false;
-  for (const line of cargoToml.split(/\r?\n/)) {
-    if (/^\s*\[/.test(line)) inSection = /^\s*\[workspace\.package\]/.test(line);
-    const match = inSection && /^\s*version\s*=\s*"([^"]*)"/.exec(line);
-    if (match) return match[1];
-  }
-  throw new Error('Cargo.toml has no [workspace.package] version.');
+  return readCargoString(cargoToml, 'workspace.package', 'version');
 }
 
 export function workspaceVersion(root = ROOT) {
   return readWorkspaceVersion(fs.readFileSync(path.join(root, 'Cargo.toml'), 'utf8'));
+}
+
+/**
+ * The oldest server this version of the app works with. The app compares its server with it, and
+ * `latest.json` carries it so that installed apps can warn before they update.
+ */
+export function minServerVersion(root = ROOT) {
+  const cargoToml = fs.readFileSync(path.join(root, 'Cargo.toml'), 'utf8');
+  const minimum = readCargoString(cargoToml, 'workspace.metadata.api-lab', 'min-server-version');
+  const parsed = parseVersion(minimum);
+  if (!parsed) throw new Error(`Cargo.toml min-server-version "${minimum}" is not MAJOR.MINOR.PATCH.`);
+  const version = parseVersion(readWorkspaceVersion(cargoToml));
+  if (version && compareParsed(parsed, version) > 0) {
+    throw new Error(`Cargo.toml min-server-version ${minimum} is higher than the version itself.`);
+  }
+  return minimum;
 }
 
 /**
@@ -126,6 +147,7 @@ export function check({ root = ROOT, env = process.env, exec = execFileSync, log
     commit: env.GITHUB_SHA,
     isMainPush: isMainPush(env),
   });
+  minServerVersion(root); // Throws when it is wrong, before anything is built.
   if (!tags.has(plan.tag)) {
     const changelog = fs.readFileSync(path.join(root, 'CHANGELOG.md'), 'utf8');
     const error = changelogError({ changelog, version: plan.version, newest: newestVersion(tags) });

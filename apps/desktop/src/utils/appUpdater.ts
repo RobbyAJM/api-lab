@@ -17,6 +17,8 @@ export interface AvailableUpdateInfo {
   currentVersion: string;
   date?: string;
   notes?: string;
+  /** The oldest server this release works with, when its `latest.json` says so. */
+  minServerVersion?: string;
   /**
    * Every release newer than `currentVersion` up to and including `version`, newest first.
    * Always contains at least the latest release.
@@ -55,6 +57,8 @@ export interface NativeUpdateHandle {
   currentVersion: string;
   date?: string;
   body?: string;
+  /** The whole `latest.json`. */
+  rawJson?: Record<string, unknown>;
   downloadAndInstall: (
     onEvent?: (event: UpdateDownloadEvent) => void
   ) => Promise<void>;
@@ -365,6 +369,7 @@ export async function checkForAppUpdate(
   const currentVersion = normalizeVersion(update.currentVersion) ?? update.currentVersion;
   const notes = update.body?.trim() ? update.body.trim() : undefined;
   const latestEntry: ReleaseChangelogEntry = { version, date: update.date, notes };
+  const minServerVersion = update.rawJson?.min_server_version;
 
   // `latest.json` only carries the newest release's notes; pull the rest from GitHub so
   // users who skipped several releases see everything they are about to get.
@@ -383,6 +388,7 @@ export async function checkForAppUpdate(
       currentVersion,
       date: update.date,
       notes,
+      minServerVersion: typeof minServerVersion === 'string' ? minServerVersion : undefined,
       releases: mergeLatestIntoChangelog(history, latestEntry),
     },
     handle: update,

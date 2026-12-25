@@ -99,3 +99,5 @@ cargo build --release -p api-lab-server
 ```
 
 Re-applying migrations that already ran is safe. The command works the same in bash and PowerShell. Desktop apps update themselves from GitHub Releases.
+
+The app and the server have the same version numbers. They don't have to be equal, but upgrade the server first when a release needs a newer one: the app says so in **Settings → Updates** before you install it, and shows **Server outdated** in the top bar when it is connected to a server that may be too old. These are warnings; nothing is blocked.

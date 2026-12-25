@@ -17,6 +17,7 @@ pub mod sync;
 pub mod transfer;
 pub mod url_query;
 pub mod variables;
+pub mod version;
 pub mod workflow;
 
 #[cfg(target_arch = "wasm32")]

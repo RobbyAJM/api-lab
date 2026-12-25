@@ -10,6 +10,7 @@ import {
   parseCliArgs,
   resolvePlatformEntries,
 } from "./generate-updater-manifest.mjs";
+import { minServerVersion } from "./release-version.mjs";
 
 describe("generate-updater-manifest", () => {
   it("normalizes tags with or without leading v", () => {
@@ -140,6 +141,7 @@ describe("generate-updater-manifest", () => {
 
       assert.equal(manifest.version, "0.1.176");
       assert.equal(manifest.pub_date, "2026-12-02T03:00:00.000Z");
+      assert.equal(manifest.min_server_version, minServerVersion());
       assert.match(manifest.notes, /Added daily auto-update check/);
 
       const onDisk = JSON.parse(fs.readFileSync(outputPath, "utf8"));

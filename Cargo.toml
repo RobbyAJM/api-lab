@@ -16,6 +16,11 @@ members = [
 version = "0.1.298"
 edition = "2021"
 
+# The oldest server the desktop app works with. The app warns when its server is older. Raising it
+# is a breaking change (CONTRIBUTING.md, "Versioning").
+[workspace.metadata.api-lab]
+min-server-version = "0.1.298"
+
 [workspace.dependencies]
 tokio = { version = "1.43", features = ["full"] }
 serde = { version = "1.0", features = ["derive"] }
