@@ -11,6 +11,7 @@ import {
   parseVersion,
   planRelease,
   readWorkspaceVersion,
+  releaseNotes,
   workspaceVersion,
 } from './release-version.mjs';
 
@@ -85,13 +86,21 @@ test('a version below the newest tag is refused, compared as numbers', () => {
   assert.throws(() => plan('1.0.0-rc.1'), /MAJOR\.MINOR\.PATCH/);
 });
 
-test('check writes the decision for the workflow', (t) => {
+test('check writes the decision for the workflow, and needs notes for a new version', (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'release-version-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   fs.writeFileSync(path.join(root, 'Cargo.toml'), '[workspace.package]\nversion = "1.0.0"\n');
   const output = path.join(root, 'output');
   const env = { ...MAIN_PUSH, GITHUB_OUTPUT: output };
+  const changelog = path.join(root, 'CHANGELOG.md');
 
+  fs.writeFileSync(changelog, '# Changelog\n');
+  assert.throws(() => check({ root, env, exec: () => REMOTE, log: () => {} }), /no notes for 1\.0\.0/);
+  assert.throws(() => releaseNotes(root), /no notes for 1\.0\.0/);
+  assert.equal(fs.existsSync(output), false);
+
+  fs.writeFileSync(changelog, '# Changelog\n\n## 1.0.0 - 2026-12-25\n\n### Upgrading\n\nNothing.\n');
+  assert.equal(releaseNotes(root), '### Upgrading\n\nNothing.');
   check({ root, env, exec: () => REMOTE, log: () => {} });
   assert.equal(fs.readFileSync(output, 'utf8'), 'version=1.0.0\ntag=v1.0.0\nrelease=true\n');
 

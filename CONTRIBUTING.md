@@ -36,15 +36,48 @@ pnpm run lint:design    # design-quality rules for the UI
 - Keep logic in small, standalone functions with unit tests, so behaviour can be tested without launching the app.
 - Rust: no `.unwrap()` in production paths, `thiserror` in packages and `anyhow` in apps, and never hold a lock across `.await`.
 - UI: follow [DESIGN.md](DESIGN.md) and [PRODUCT.md](PRODUCT.md). The UI is dense and keyboard-first, with 1px hairlines, no nested cards, no decorative gradients and no thick side borders.
-- Use [Conventional Commits](https://www.conventionalcommits.org/) style for commit and pull request titles, e.g. `feat(grpc): …`, `fix(fix): …`, `docs: …`. Release notes are generated from pull request titles.
+- Use [Conventional Commits](https://www.conventionalcommits.org/) style for commit and pull request titles, e.g. `feat(grpc): …`, `fix(fix): …`, `docs: …`. They decide the next version, and CI checks the title. Mark a [breaking change](#versioning) with `!`.
+
+## Versioning
+
+API Lab follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH`. The desktop app and the server share one version, `[workspace.package] version` in the root `Cargo.toml`. Leave it alone in feature and fix pull requests.
+
+What people rely on, and what breaks it:
+
+| Area | Breaking (major) | Compatible (minor or patch) |
+|---|---|---|
+| Sending requests | A saved request that worked is now refused or sent differently | New options that are off by default |
+| Scripts and workflows | A `pm.*` function, built-in variable or `{{…}}` expression is removed or changes meaning | New functions, variables or nodes |
+| Server API and WebSocket | A route or field is removed or renamed, a new field is required, or the app stops working with a server it supported | New routes, new optional fields |
+| Files | The app can no longer read an older export or a format it used to import | A new format, or a higher `format_version` that still reads the old ones |
+| MCP | A tool or argument is removed or renamed | New tools, new optional arguments |
+| Running a server | A new required variable, a removed variable, a higher minimum PostgreSQL version | New optional variables, new migrations |
+| Desktop | An operating system is dropped, or the app identifier or data folder changes | Layout, shortcuts, themes |
+
+Not covered, because nothing outside this repository uses them: the Rust crates, the WebAssembly module, `packages/api-types`, log text and the database schema. `/api/v1`, the export `format_version` and the migration timestamps keep their own numbers.
+
+A fix that changes behaviour is a patch when the old behaviour was clearly wrong, and major when people could reasonably depend on it. If in doubt, choose major.
+
+Commit messages decide the next version:
+
+| Commit | Raises |
+|---|---|
+| `feat!: …`, `fix!: …`, any other type with `!`, or a `BREAKING CHANGE: …` footer | major |
+| `feat: …` | minor |
+| `fix: …`, `perf: …`, `revert: …` | patch |
+| `docs`, `ci`, `chore`, `refactor`, `test`, `build`, `style` | nothing; they go out with the next release |
+
+Put the `!` on the commit **and** on the pull request title. The title of a stacked pull request does not always reach `main`, and then only the commit counts.
 
 ## Releasing
 
-The version is `[workspace.package] version` in the root `Cargo.toml`. The desktop app and the server share it. Leave it alone in feature and fix pull requests: when `main` gets a version that has no tag yet, CI builds the installers and publishes the release.
+When `main` gets a version that has no tag yet, CI builds the installers and publishes the release. Any other merge publishes nothing.
 
-1. Optional: test the packaging with a dry run, which publishes nothing: `gh workflow run ci-release.yml --ref <branch>`.
-2. In a pull request of its own, raise the version (always `MAJOR.MINOR.PATCH`, higher than the last release) and run `cargo update --workspace`, which updates `Cargo.lock`.
-3. Merge it. If the build fails there is no tag, so merging the fix tries the same version again. If only the last step, publishing, fails, re-run the workflow.
+1. Start a branch from the latest `main` and run `pnpm release:prepare`. It picks the next version from the commits and shows which ones caused it, then updates `Cargo.toml`, `Cargo.lock` and `CHANGELOG.md`. To choose yourself, add `major`, `minor` or `patch`.
+2. Edit the new section in `CHANGELOG.md`. It is what people read before they update, so write it for them. A major version needs an `### Upgrading` part; CI fails while a `TODO` is left.
+3. Open a pull request titled `chore(release): v1.2.3`.
+4. Optional, and worth it after a change to the packaging: build the installers without publishing them, with `gh workflow run ci-release.yml --ref <branch>`.
+5. Merge it. If the build fails there is no tag, so merging the fix tries the same version again. If only the last step, publishing, fails, re-run the workflow.
 
 ## Keeping the docs honest
 

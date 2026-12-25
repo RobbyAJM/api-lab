@@ -69,7 +69,12 @@ Vendored skills live under `.opencode/skills/`:
 
 - Ensure every implemented or modified function is independently testable without launching the app. Refactor into standalone functions when necessary.
 - Run relevant tests and verify the changes work correctly.
-- **Client / Server Versioning:** The client, the server and every crate share one version: `[workspace.package] version` in the root `Cargo.toml`. **Do not change it in a feature or fix.** Merging a new version to `main` publishes a release, so only a release PR changes it (see "Releasing" in `CONTRIBUTING.md`). Never add a `version` to `tauri.conf.json`.
+- **You decide the version change, on every commit.** Whenever you commit, determine whether the change is **major**, **minor**, **patch** or **none**, using the tables in "Versioning" in `CONTRIBUTING.md`. Decide it yourself from what the change does; do not leave it to the user. Then:
+  - Record it in the commit type, which decides the next version: `!` for major (`feat!: …`), `feat` for minor, `fix` / `perf` / `revert` for patch, any other type for none.
+  - For a major change, put `!` on the commit **and** the PR title, and say in the commit body what stops working and what to do about it.
+  - Tell the user which one you chose, and why, in your summary.
+- **Keep the client and server versions in sync.** The desktop app, the server and every crate share one version: `[workspace.package] version` in the root `Cargo.toml`, with `Cargo.lock` updated in the same commit. Never set a version anywhere else, such as `tauri.conf.json`.
+- **A new version on `main` publishes a release**, so change the number only when preparing one, not in a feature or fix. Run `pnpm release:prepare` with the largest change since the last release; you determine that too (see "Releasing" in `CONTRIBUTING.md`).
 
 ---
 

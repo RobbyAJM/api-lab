@@ -8,6 +8,7 @@
     "build:desktop:exe": "pnpm run build:mcp-sidecar && pnpm --filter @api-lab/desktop run tauri build --no-bundle --features desktop --config src-tauri/tauri.sidecar.conf.json",
     "build:mcp-sidecar": "node scripts/build-mcp-sidecar.mjs",
     "build:app-logic": "node scripts/build-app-logic.mjs",
+    "release:prepare": "node scripts/release-prepare.mjs",
     "server:run": "cargo run -p api-lab-server",
     "test:rust": "cargo test --workspace",
     "test:ts": "node scripts/build-app-logic.mjs && node --experimental-strip-types --import ./scripts/app-logic-node-init.mjs --test apps/desktop/src/utils/*.test.ts scripts/*.test.mjs",

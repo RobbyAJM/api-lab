@@ -5,7 +5,7 @@ Goal: make API Lab's version number say what changed. Today it is a CI counter. 
 release happens when we decide to make one, and the app warns when it and the server do not match.
 
 Checked against `origin/main` at `24c5eb1` (v0.1.298) on 2026-12-25. Decided: the first SemVer
-release is **1.0.0** (D1).
+release is **1.0.0** (D1). Steps 1 and 2 are on `main`.
 
 ## 0. Requirements
 
@@ -59,7 +59,7 @@ every installed app.
 
 ## 3. The versioning rules
 
-These go into `CONTRIBUTING.md`, and `AGENTS.md` links to them.
+Since step 2 these are in `CONTRIBUTING.md`, which is the version to follow. `AGENTS.md` links to it.
 
 ### 3.1 What the version covers
 
@@ -125,10 +125,10 @@ pnpm release:prepare          # suggests the bump and shows which commits caused
 pnpm release:prepare major    # or choose it yourself
 ```
 
-`scripts/release-version.mjs` (from step 1) reads **every** commit since the last tag, then
-updates `Cargo.toml`, `Cargo.lock` (`cargo update --workspace`) and a new `CHANGELOG.md` section.
-It lists commits it could not classify, and never commits or pushes. You edit the changelog, then
-open a PR titled `chore(release): v1.1.0`. A major release needs an **Upgrading** paragraph.
+`scripts/release-prepare.mjs` reads **every** commit since the last tag, then updates `Cargo.toml`,
+`Cargo.lock` (`cargo update --workspace`) and a new `CHANGELOG.md` section. It lists commits it
+could not classify, and never commits or pushes. You edit the changelog, then open a PR titled
+`chore(release): v1.1.0`. A major release needs an **Upgrading** paragraph.
 
 It is JavaScript because it only edits files and calls git, next to the other tested release
 scripts, and CI can run it without compiling anything.
@@ -153,8 +153,9 @@ Workflow changes that go with it:
   `github.token` may not be allowed to tag an older commit, and `main` can move on during a build.)
 - An error while looking up the tag stops the job. It used to count as "no tag".
 - Accept only `X.Y.Z` that is higher than the newest tag.
-- With step 2, the changelog section goes first in the release notes and in `latest.json`.
-  GitHub's list of PRs stays below it.
+- The changelog section goes first in the release notes, above GitHub's list of PRs, and is what
+  `latest.json` carries. A new version without finished notes fails the `version` job, so a release
+  PR shows it before merging.
 - `workflow_dispatch` builds all platforms without publishing. Normal merges no longer build the
   installers, so this is how to test packaging before a release.
 
@@ -215,13 +216,15 @@ Each step is one PR. After step 1, merging does not release anything until step 
 
 ### Notes on step 2
 
-- Step 1 already replaced the `AGENTS.md` rule "every commit includes version updates". Add: *mark
-  breaking changes with `!`, on the commit and the PR title.*
+- `AGENTS.md`: the agent determines major, minor, patch or none on every commit, records it in the
+  commit type, and keeps the client and server on one version.
 - The PR title check is its own small workflow, because it must also run when a title is edited.
   4 of the 97 merged PRs would have failed it.
 
 ### Notes on step 4
 
+- Run `pnpm release:prepare major`. The commits since 0.1.298 ask for less, so without `major` it
+  prepares 0.2.0.
 - Correct "0.1.291 or later" in `docs/migrating-from-postman.md` to 0.1.298.
 - `docs/self-hosting.md`: upgrade to a release tag (`git checkout v1.0.0`) instead of `git pull`,
   read **Upgrading** before a major version, and back up first. A server cannot go back to an
@@ -239,7 +242,7 @@ Each step is one PR. After step 1, merging does not release anything until step 
 | What | How |
 |---|---|
 | Reading and writing the version | `scripts/release-version.test.mjs`: keeps the rest of `Cargo.toml`, rejects `1.0`, `v1.0.0-rc.1` and anything not higher than the newest tag |
-| Choosing the bump | Same file: `feat!`, footer, `feat`, `fix`, docs only, unclassified. The real v0.1.283–v0.1.298 commits give minor as written, and major once PR 93 has its `!` |
+| Choosing the bump | `scripts/conventional-commits.test.mjs` and `scripts/release-prepare.test.mjs`: `feat!`, footer, `feat`, `fix`, docs only, unclassified. The real v0.1.283–v0.1.298 commits give minor as written, and major once PR 93 has its `!` |
 | Release decision | Tag exists, tag missing, lookup failed |
 | One source | `tauri.conf.json` has no `version` |
 | Server | The existing `/api/v1/version` tests, plus: equals `CARGO_PKG_VERSION` |
