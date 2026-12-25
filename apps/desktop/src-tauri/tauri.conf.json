@@ -1,7 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "API Lab",
-  "version": "0.1.297",
   "identifier": "com.apilab.desktop",
   "build": {
     "beforeDevCommand": "pnpm dev",

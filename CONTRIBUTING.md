@@ -31,13 +31,20 @@ Repository layout:
 pnpm run test:ts        # frontend unit tests
 cargo test --workspace  # Rust tests (needs the database from docker compose)
 pnpm run lint:design    # design-quality rules for the UI
-pnpm run version:sync   # keep the desktop version in step with the latest release tag
 ```
 
 - Keep logic in small, standalone functions with unit tests, so behaviour can be tested without launching the app.
 - Rust: no `.unwrap()` in production paths, `thiserror` in packages and `anyhow` in apps, and never hold a lock across `.await`.
 - UI: follow [DESIGN.md](DESIGN.md) and [PRODUCT.md](PRODUCT.md). The UI is dense and keyboard-first, with 1px hairlines, no nested cards, no decorative gradients and no thick side borders.
 - Use [Conventional Commits](https://www.conventionalcommits.org/) style for commit and pull request titles, e.g. `feat(grpc): …`, `fix(fix): …`, `docs: …`. Release notes are generated from pull request titles.
+
+## Releasing
+
+The version is `[workspace.package] version` in the root `Cargo.toml`. The desktop app and the server share it. Leave it alone in feature and fix pull requests: when `main` gets a version that has no tag yet, CI builds the installers and publishes the release.
+
+1. Optional: test the packaging with a dry run, which publishes nothing: `gh workflow run ci-release.yml --ref <branch>`.
+2. In a pull request of its own, raise the version (always `MAJOR.MINOR.PATCH`, higher than the last release) and run `cargo update --workspace`, which updates `Cargo.lock`.
+3. Merge it. If the build fails there is no tag, so merging the fix tries the same version again. If only the last step, publishing, fails, re-run the workflow.
 
 ## Keeping the docs honest
 

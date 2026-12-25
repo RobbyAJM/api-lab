@@ -45,7 +45,7 @@ export interface ResolveClientVersionOptions {
 /**
  * Resolves the authoritative client version:
  * 1. Inside Tauri desktop runtime: reads live `getVersion()` from `@tauri-apps/api/app`
- *    (which honors CI `--config '{"version":"..."}'` overrides and `tauri.conf.json`).
+ *    (the version in the root `Cargo.toml` that the app was built from).
  * 2. Outside Tauri (browser dev mode / tests) or on IPC failure: falls back to build-time `__APP_VERSION__`.
  */
 export async function resolveClientVersion(
