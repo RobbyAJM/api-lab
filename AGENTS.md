@@ -69,7 +69,7 @@ Vendored skills live under `.opencode/skills/`:
 
 - Ensure every implemented or modified function is independently testable without launching the app. Refactor into standalone functions when necessary.
 - Run relevant tests and verify the changes work correctly.
-- **Client / Server Versioning:** Version increments apply to both **client and server**. Whenever committing changes, always include client/server version updates (`apps/desktop/src-tauri/tauri.conf.json`, synced via `pnpm run version:sync` and consumed by both Tauri and `apps/desktop/vite.config.ts`, as well as workspace/server version updates in `Cargo.toml` / git tags consumed by `apps/server/build.rs` when applicable). Do not omit or leave version changes unstaged.
+- **Client / Server Versioning:** The client, the server and every crate share one version: `[workspace.package] version` in the root `Cargo.toml`. **Do not change it in a feature or fix.** Merging a new version to `main` publishes a release, so only a release PR changes it (see "Releasing" in `CONTRIBUTING.md`). Never add a `version` to `tauri.conf.json`.
 
 ---
 
@@ -89,9 +89,6 @@ Migrations live in the root `migrations/` directory and are embedded by `sqlx::m
 ## Development & Verification Commands
 
 ```bash
-# Sync Client / Server Version (apps/desktop/src-tauri/tauri.conf.json from latest git tag)
-pnpm run version:sync
-
 # Build packages/app-logic as WebAssembly into apps/desktop/src/wasm/ (git-ignored).
 # Needs: rustup target add wasm32-unknown-unknown; cargo install wasm-bindgen-cli --version 0.2.130 --locked
 # test:ts, build:desktop and the desktop dev server run it first.

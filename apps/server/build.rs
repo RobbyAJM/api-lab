@@ -1,20 +1,6 @@
 use std::path::Path;
 use std::process::Command;
 
-fn normalize_version(raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
-    let stripped = trimmed
-        .strip_prefix('v')
-        .or_else(|| trimmed.strip_prefix('V'))
-        .unwrap_or(trimmed)
-        .trim();
-    if stripped.is_empty() {
-        None
-    } else {
-        Some(stripped.to_string())
-    }
-}
-
 fn run_git(args: &[&str]) -> Option<String> {
     let output = Command::new("git")
         .args(args)
@@ -33,36 +19,23 @@ fn run_git(args: &[&str]) -> Option<String> {
     }
 }
 
-fn emit_git_rerun_hints() {
-    for rel in [
-        "../../.git/HEAD",
-        "../../.git/packed-refs",
-        "../../.git/refs/tags",
-    ] {
-        if Path::new(rel).exists() {
-            println!("cargo:rerun-if-changed={rel}");
-        }
+/// Rebuilds when the checked-out commit changes. Git appends to `logs/HEAD` on every commit, pull
+/// and checkout; `HEAD` itself keeps its content while the branch stays the same.
+fn emit_git_rerun_hint() {
+    let Some(log) = run_git(&["rev-parse", "--git-path", "logs/HEAD"]) else {
+        return;
+    };
+    // Relative to the repository root, or absolute in a linked worktree.
+    let path = Path::new("../..").join(log);
+    if path.exists() {
+        println!("cargo:rerun-if-changed={}", path.display());
     }
 }
 
 fn main() {
     println!("cargo:rerun-if-changed=../../migrations");
-    println!("cargo:rerun-if-env-changed=API_LAB_SERVER_VERSION");
     println!("cargo:rerun-if-env-changed=API_LAB_GIT_SHA");
-    emit_git_rerun_hints();
-
-    let version = std::env::var("API_LAB_SERVER_VERSION")
-        .ok()
-        .and_then(|v| normalize_version(&v))
-        .or_else(|| {
-            run_git(&["describe", "--tags", "--abbrev=0"]).and_then(|tag| normalize_version(&tag))
-        })
-        .or_else(|| {
-            std::env::var("CARGO_PKG_VERSION")
-                .ok()
-                .and_then(|v| normalize_version(&v))
-        })
-        .unwrap_or_else(|| "0.1.0".to_string());
+    emit_git_rerun_hint();
 
     let git_sha = std::env::var("API_LAB_GIT_SHA")
         .ok()
@@ -71,6 +44,5 @@ fn main() {
         .or_else(|| run_git(&["rev-parse", "--short", "HEAD"]))
         .unwrap_or_else(|| "unknown".to_string());
 
-    println!("cargo:rustc-env=API_LAB_SERVER_VERSION={version}");
     println!("cargo:rustc-env=API_LAB_GIT_SHA={git_sha}");
 }

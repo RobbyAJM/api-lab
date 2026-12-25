@@ -3,7 +3,9 @@ use serde::Serialize;
 
 pub const SERVICE_NAME: &str = "api-lab-server";
 pub const API_VERSION: &str = "v1";
-pub const SERVER_VERSION: &str = env!("API_LAB_SERVER_VERSION");
+/// `[workspace.package] version` in the root Cargo.toml, shared with the desktop app. Servers built
+/// between two releases report the same version; `SERVER_GIT_SHA` tells them apart.
+pub const SERVER_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const SERVER_GIT_SHA: &str = env!("API_LAB_GIT_SHA");
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -82,8 +84,9 @@ mod tests {
         let info = server_version_info();
         assert_eq!(info.service, "api-lab-server");
         assert_eq!(info.api_version, "v1");
-        assert!(!info.version.is_empty());
-        assert!(!info.version.starts_with('v'));
+        assert_eq!(info.version, env!("CARGO_PKG_VERSION"));
+        let parts: Vec<_> = info.version.split('.').map(str::parse::<u32>).collect();
+        assert!(parts.len() == 3 && parts.iter().all(Result::is_ok));
         assert!(!info.git_sha.is_empty());
     }
 

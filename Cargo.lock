@@ -90,7 +90,7 @@ checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
 
 [[package]]
 name = "api-lab-desktop"
-version = "0.1.0"
+version = "0.1.298"
 dependencies = [
  "axum 0.8.9",
  "base64 0.22.1",
@@ -124,7 +124,7 @@ dependencies = [
 
 [[package]]
 name = "api-lab-server"
-version = "0.1.0"
+version = "0.1.298"
 dependencies = [
  "aes-gcm",
  "axum 0.8.9",
@@ -152,7 +152,7 @@ dependencies = [
 
 [[package]]
 name = "app-logic"
-version = "0.1.0"
+version = "0.1.298"
 dependencies = [
  "granit-parser",
  "sensitive-names",
@@ -1498,7 +1498,7 @@ checksum = "1c66915cc5391097de7a2b0b972e8505aa33c0df401fd3a6811dbdb32881ba48"
 
 [[package]]
 name = "fix-client"
-version = "0.1.0"
+version = "0.1.298"
 dependencies = [
  "chrono",
  "rust-core",
@@ -1959,7 +1959,7 @@ dependencies = [
 
 [[package]]
 name = "grpc-client"
-version = "0.1.0"
+version = "0.1.298"
 dependencies = [
  "futures",
  "http",
@@ -2880,7 +2880,7 @@ checksum = "47e1ffaa40ddd1f3ed91f717a33c8c0ee23fff369e3aa8772b9605cc1d22f4c3"
 
 [[package]]
 name = "mcp-stdio-bridge"
-version = "0.1.0"
+version = "0.1.298"
 dependencies = [
  "libc",
  "reqwest 0.12.28",
@@ -4247,7 +4247,7 @@ dependencies = [
 
 [[package]]
 name = "rust-core"
-version = "0.1.0"
+version = "0.1.298"
 dependencies = [
  "aes-gcm",
  "argon2",
@@ -4541,7 +4541,7 @@ dependencies = [
 
 [[package]]
 name = "sensitive-names"
-version = "0.1.0"
+version = "0.1.298"
 
 [[package]]
 name = "serde"
@@ -5696,7 +5696,7 @@ dependencies = [
 
 [[package]]
 name = "template"
-version = "0.1.0"
+version = "0.1.298"
 
 [[package]]
 name = "tendril"
